@@ -16,6 +16,8 @@ import {
   showToast,
   loadAssetsOverview,
   refreshWorkspace,
+  toThumbUrl,
+  toPlayableVideoUrl,
 } from "../state.js";
 
 // ==================== 业务元数据与常量 ====================
@@ -144,6 +146,7 @@ function emptyFilters() {
     manual_override: "",
     tag_id: "",
     eliminated_model_hit: "",
+    include_drafts: false,
     q: "",
     sort: "uploaded_desc",
   };
@@ -161,7 +164,7 @@ function ensureDamState() {
       activeCollectionId: "builtin_all",
       activeViewId: "",
       filters: emptyFilters(),
-      limit: Number(prev.limit || 60),
+      limit: Number(prev.limit || 24),
       offset: Number(prev.offset || 0),
       total: 0,
       items: [],
@@ -616,7 +619,12 @@ function queryDemoDam(dam) {
     : null;
 
   let filtered = all.filter((item) => {
-    if (f.prefix && !String(item.r2_key || "").startsWith(f.prefix)) return false;
+    const k = String(item.r2_key || "");
+    const pfx = String(f.prefix || "");
+    if (!f.include_drafts && !pfx.startsWith("drafts/") && !pfx.startsWith("archive/trash/")) {
+      if (k.startsWith("drafts/") || k.startsWith("archive/trash/")) return false;
+    }
+    if (pfx && !k.startsWith(pfx)) return false;
     if (f.asset_kind && item.asset_kind !== f.asset_kind) return false;
     if (kindsSet && !kindsSet.has(item.asset_kind)) return false;
     if (f.media_type && item.media_type !== f.media_type) return false;
@@ -745,9 +753,10 @@ async function loadDamAssets({ resetOffset = false, silent = false } = {}) {
       manual_override: f.manual_override,
       tag_id: f.tag_id,
       eliminated_model_hit: f.eliminated_model_hit,
+      include_drafts: f.include_drafts ? "1" : "0",
       q: f.q,
       sort: f.sort,
-      limit: String(dam.limit || 60),
+      limit: String(dam.limit || 24),
       offset: String(dam.offset || 0),
     };
     Object.entries(paramMap).forEach(([k, v]) => {
@@ -766,7 +775,7 @@ async function loadDamAssets({ resetOffset = false, silent = false } = {}) {
     dam.tags = Array.isArray(res.tags) ? res.tags : [];
     dam.rules = Array.isArray(res.rules) ? res.rules : [];
     dam.offset = Number(res.offset ?? dam.offset ?? 0);
-    dam.limit = Number(res.limit ?? dam.limit ?? 60);
+    dam.limit = Number(res.limit ?? dam.limit ?? 24);
     dam.initialized = true;
     dam.loading = false;
 
@@ -1208,9 +1217,16 @@ function applySmartCollection(col) {
   dam.activeViewId = "";
   const parsed = col.filter || parseJsonSafe(col.filter_json, {});
   const keepSort = dam.filters.sort || "uploaded_desc";
+  const needsDrafts =
+    Boolean(parsed.include_drafts) ||
+    col.id === "builtin_black" ||
+    parsed.qc_status === "black_frame" ||
+    String(parsed.prefix || "").startsWith("drafts/") ||
+    String(parsed.prefix || "").startsWith("archive/trash/");
   dam.filters = {
     ...emptyFilters(),
     ...parsed,
+    include_drafts: needsDrafts,
     sort: parsed.sort || keepSort,
   };
   loadDamAssets({ resetOffset: true });
@@ -1582,6 +1598,11 @@ function renderDamToolbarAndFilters(dam) {
             .join("")}
         </select>
 
+        <label class="dam-drafts-toggle" title="默认隐藏 drafts/ 草稿与 archive/trash/ 废图目录，勾选后按需显示">
+          <input type="checkbox" class="dam-checkbox" id="damIncludeDraftsChk" ${f.include_drafts ? "checked" : ""} />
+          <span>显示 drafts/ 与 archive/trash/</span>
+        </label>
+
         ${
           showReset
             ? `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" id="damResetFiltersBtn">✕ 清空筛选</button>`
@@ -1596,6 +1617,7 @@ function renderDamToolbarAndFilters(dam) {
           <span>全选本页 (${dam.items.length} 项)</span>
         </label>
         <div class="flex-row flex-wrap text-xxs text-muted" style="gap:10px;">
+          ${!f.include_drafts && !String(f.prefix || "").startsWith("drafts/") && !String(f.prefix || "").startsWith("archive/trash/") ? `<span class="ws-badge">已隐藏 drafts/ · archive/trash/</span>` : ""}
           ${f.prefix ? `<span class="ws-badge ws-badge-gold mono">目录: ${escHtml(f.prefix)}</span>` : ""}
           ${f.asset_kinds ? `<span class="ws-badge ws-badge-gold">组合类型: ${escHtml(f.asset_kinds)}</span>` : ""}
           ${f.eliminated_model_hit === "1" ? `<span class="ws-badge ws-badge-err">淘汰模特审计只读排查</span>` : ""}
@@ -1623,7 +1645,7 @@ function renderDamMainContent(dam) {
           ${
             isElimCheck
               ? "望舒当前全部在线资产均遵循在役模特白名单（EU-03 / EU-01 / AS-03）。"
-              : "可尝试清空筛选条件、切换左侧智能集合，或点击顶部「↻ 扫描 R2 全桶对账」同步最新存储桶文件。"
+              : "可尝试清空筛选条件、勾选「显示 drafts/ 与 archive/trash/」、切换左侧智能集合，或点击顶部「↻ 扫描 R2 全桶对账」。"
           }
         </div>
       </div>
@@ -1661,14 +1683,19 @@ function renderDamGallery(dam) {
               <div class="dam-card-media ${item.media_type === "video" ? "aspect-9-16" : "aspect-4-5"} ${isAlpha ? "alpha-checker contain-mode" : ""}">
                 ${
                   item.media_type === "video"
-                    ? `<video src="${escHtml(item.r2_url)}" muted playsinline preload="metadata"></video>
-                       <div class="dam-media-type-chip">▶ 视频${item.duration_sec ? ` · ${escHtml(formatDuration(item.duration_sec))}` : ""}</div>`
+                    ? `<div class="ws-video-lazy-wrap">
+                         <video data-src="${escHtml(toPlayableVideoUrl(item.r2_url))}" muted playsinline preload="none"></video>
+                         <button type="button" class="ws-video-play-overlay" data-dam-lazy-play="1" data-stop-peek="1" title="点击加载并播放视频流">
+                           <span class="ws-video-play-circle">▶</span>
+                           <span class="ws-video-play-label">点击播放${item.duration_sec ? ` · ${escHtml(formatDuration(item.duration_sec))}` : ""}</span>
+                         </button>
+                       </div>`
                     : item.media_type === "audio"
                     ? `<div class="dam-audio-thumb">
                          <div class="dam-audio-icon">♪</div>
                          <span class="ws-badge ws-badge-gold">音频资产${item.duration_sec ? ` · ${escHtml(formatDuration(item.duration_sec))}` : ""}</span>
                        </div>`
-                    : `<img src="${escHtml(item.r2_url)}" alt="${escHtml(title)}" loading="lazy" />`
+                    : `<img src="${escHtml(toThumbUrl(item.r2_url, 480))}" alt="${escHtml(title)}" loading="lazy" decoding="async" />`
                 }
 
                 <div class="dam-card-overlay-top">
@@ -1785,10 +1812,10 @@ function renderDamTable(dam) {
                       <div class="dam-table-thumb ${isAlpha ? "alpha-checker" : ""}">
                         ${
                           item.media_type === "video"
-                            ? `<video src="${escHtml(item.r2_url)}" muted preload="metadata"></video>`
+                            ? `<span class="text-gold" title="点击打开侧栏播放视频">▶</span>`
                             : item.media_type === "audio"
                             ? `<span class="text-gold">♪</span>`
-                            : `<img src="${escHtml(item.r2_url)}" alt="${escHtml(title)}" loading="lazy" />`
+                            : `<img src="${escHtml(toThumbUrl(item.r2_url, 160))}" alt="${escHtml(title)}" loading="lazy" decoding="async" />`
                         }
                       </div>
                       <div style="min-width:0;">
@@ -1964,15 +1991,21 @@ function renderDamBoard(dam) {
                             <div class="dam-board-thumb ${isAlpha ? "alpha-checker contain-mode" : ""}">
                               ${
                                 item.media_type === "video"
-                                  ? `<video src="${escHtml(item.r2_url)}" muted preload="metadata"></video>`
+                                  ? `<div class="ws-video-lazy-wrap">
+                                       <video data-src="${escHtml(toPlayableVideoUrl(item.r2_url))}" muted playsinline preload="none"></video>
+                                       <button type="button" class="ws-video-play-overlay is-compact" data-dam-lazy-play="1" data-stop-peek="1" title="点击加载并播放视频流">
+                                         <span class="ws-video-play-circle">▶</span>
+                                         <span class="ws-video-play-label">点击播放</span>
+                                       </button>
+                                     </div>`
                                   : item.media_type === "audio"
                                   ? `<div class="dam-audio-thumb" style="height:100%;">♪ 音频</div>`
-                                  : `<img src="${escHtml(item.r2_url)}" alt="${escHtml(title)}" loading="lazy" />`
+                                  : `<img src="${escHtml(toThumbUrl(item.r2_url, 480))}" alt="${escHtml(title)}" loading="lazy" decoding="async" />`
                               }
-                              <label class="dam-card-check-wrap" data-stop-peek="1" style="position:absolute;top:6px;left:6px;">
+                              <label class="dam-card-check-wrap" data-stop-peek="1" style="position:absolute;top:6px;left:6px;z-index:6;">
                                 <input type="checkbox" class="dam-checkbox" data-dam-select-key="${escHtml(item.r2_key)}" ${isSelected ? "checked" : ""} />
                               </label>
-                              ${isBlack ? `<span class="ws-badge ws-badge-err" style="position:absolute;top:6px;right:6px;">⚠ 黑帧</span>` : ""}
+                              ${isBlack ? `<span class="ws-badge ws-badge-err" style="position:absolute;top:6px;right:6px;z-index:6;">⚠ 黑帧</span>` : ""}
                             </div>
                             <div class="dam-board-card-body">
                               <div class="text-xs text-ivory dam-board-card-title">${escHtml(title)}</div>
@@ -1999,7 +2032,7 @@ function renderDamBoard(dam) {
 // ==================== 3D. 分页控制栏 ====================
 
 function renderDamPagination(dam) {
-  const limit = Math.max(1, Number(dam.limit || 60));
+  const limit = Math.max(1, Number(dam.limit || 24));
   const total = Number(dam.total || 0);
   const totalPages = Math.max(1, Math.ceil(total / limit));
   const curPage = Math.min(totalPages, Math.floor(Number(dam.offset || 0) / limit) + 1);
@@ -2069,13 +2102,13 @@ function renderSidePeek(dam) {
           <div class="dam-peek-stage ${isAlpha ? "alpha-checker" : ""}">
             ${
               asset.media_type === "video"
-                ? `<video src="${escHtml(asset.r2_url)}" controls playsinline preload="metadata" style="max-height:360px;width:100%;border-radius:10px;"></video>`
+                ? `<video src="${escHtml(toPlayableVideoUrl(asset.r2_url))}" controls playsinline preload="metadata" style="max-height:360px;width:100%;border-radius:10px;"></video>`
                 : asset.media_type === "audio"
                 ? `<div class="stack-sm" style="width:100%;padding:24px;align-items:center;">
                      <span class="ws-badge ws-badge-gold">♪ 望舒云端音频资产</span>
-                     <audio src="${escHtml(asset.r2_url)}" controls style="width:100%;"></audio>
+                     <audio src="${escHtml(toPlayableVideoUrl(asset.r2_url))}" controls preload="metadata" style="width:100%;"></audio>
                    </div>`
-                : `<img src="${escHtml(asset.r2_url)}" alt="${escHtml(title)}" class="dam-peek-img" />`
+                : `<img src="${escHtml(asset.r2_url)}" alt="${escHtml(title)}" class="dam-peek-img" decoding="async" />`
             }
           </div>
 
@@ -2712,10 +2745,16 @@ function renderNotionDatabasesSection(notion) {
                 <div class="media-card">
                   <div class="media-thumb-wrap aspect-4-5">
                     ${
-                      na.r2_url && na.r2_url.endsWith(".mp4")
-                        ? `<video src="${escHtml(na.r2_url)}" controls playsinline preload="metadata"></video>`
+                      na.r2_url && /\.(mp4|mov|webm)(\?|$)/i.test(na.r2_url)
+                        ? `<div class="ws-video-lazy-wrap">
+                             <video data-src="${escHtml(toPlayableVideoUrl(na.r2_url))}" controls playsinline preload="none"></video>
+                             <button type="button" class="ws-video-play-overlay" data-dam-lazy-play="1" data-stop-peek="1" title="点击加载并播放视频流">
+                               <span class="ws-video-play-circle">▶</span>
+                               <span class="ws-video-play-label">点击播放</span>
+                             </button>
+                           </div>`
                         : na.r2_url
-                        ? `<img src="${escHtml(na.r2_url)}" alt="${escHtml(na.title)}" loading="lazy" />`
+                        ? `<img src="${escHtml(toThumbUrl(na.r2_url, 480))}" alt="${escHtml(na.title)}" loading="lazy" decoding="async" />`
                         : `<div style="height:100%;display:flex;align-items:center;justify-content:center;" class="text-xs text-muted">无外部媒体预览</div>`
                     }
                     <div class="media-overlay-top">
@@ -2767,7 +2806,7 @@ function renderNotionDatabasesSection(notion) {
                       return `
                         <div class="media-card">
                           <div class="media-thumb-wrap aspect-4-5">
-                            <img src="${escHtml(u)}" alt="${escHtml(m.code)} ${escHtml(ak)}" loading="lazy" />
+                            <img src="${escHtml(toThumbUrl(u, 480))}" alt="${escHtml(m.code)} ${escHtml(ak)}" loading="lazy" decoding="async" />
                           </div>
                           <div class="media-card-body" style="padding:8px;">
                             <div class="text-xxs mono text-gold">${escHtml(ak)}</div>
@@ -2790,7 +2829,7 @@ function renderNotionDatabasesSection(notion) {
               .map(
                 (rf) => `
                 <div class="media-card">
-                  ${rf.media_url ? `<div class="media-thumb-wrap aspect-4-5"><img src="${escHtml(rf.media_url)}" alt="${escHtml(rf.title)}" loading="lazy" /></div>` : ""}
+                  ${rf.media_url ? `<div class="media-thumb-wrap aspect-4-5"><img src="${escHtml(toThumbUrl(rf.media_url, 480))}" alt="${escHtml(rf.title)}" loading="lazy" decoding="async" /></div>` : ""}
                   <div class="media-card-body">
                     <div>
                       <span class="ws-badge ws-badge-gold">${escHtml(rf.category)}</span>
@@ -3036,7 +3075,11 @@ function bindAssetExplorerEvents() {
   host.querySelectorAll("[data-r2-prefix]").forEach((btn) => {
     btn.addEventListener("click", () => {
       dam.activeCollectionId = "";
-      dam.filters.prefix = btn.dataset.r2Prefix || "";
+      const pfx = btn.dataset.r2Prefix || "";
+      dam.filters.prefix = pfx;
+      if (pfx.startsWith("drafts/") || pfx.startsWith("archive/trash/")) {
+        dam.filters.include_drafts = true;
+      }
       loadDamAssets({ resetOffset: true });
     });
   });
@@ -3066,6 +3109,11 @@ function bindAssetExplorerEvents() {
 
   host.querySelector("#damSortSelect")?.addEventListener("change", (e) => {
     dam.filters.sort = e.target.value;
+    loadDamAssets({ resetOffset: true });
+  });
+
+  host.querySelector("#damIncludeDraftsChk")?.addEventListener("change", (e) => {
+    dam.filters.include_drafts = Boolean(e.target.checked);
     loadDamAssets({ resetOffset: true });
   });
 
@@ -3100,7 +3148,27 @@ function bindAssetExplorerEvents() {
     loadDamAssets({ resetOffset: true });
   });
 
-  // 6. 多选与全选
+  // 6. 多选、视频点击播放覆盖层与全选
+  host.querySelectorAll("[data-dam-lazy-play]").forEach((playBtn) => {
+    playBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const wrap = playBtn.closest(".ws-video-lazy-wrap");
+      const v = wrap?.querySelector("video");
+      if (!v) return;
+      if (!v.getAttribute("src") && v.dataset.src) {
+        v.src = v.dataset.src;
+        v.load();
+      }
+      v.controls = true;
+      v.muted = false;
+      playBtn.classList.add("is-hidden");
+      v.play().catch(() => {
+        v.muted = true;
+        v.play().catch(() => {});
+      });
+    });
+  });
+
   const toggleAllPage = (checked) => {
     const set = new Set(dam.selectedKeys);
     dam.items.forEach((it) => {
@@ -3124,10 +3192,10 @@ function bindAssetExplorerEvents() {
     });
   });
 
-  // 7. 打开 Side-Peek
+  // 7. 打开 Side-Peek（排除点击正在播放的视频控件）
   host.querySelectorAll("[data-dam-open-peek]").forEach((el) => {
     el.addEventListener("click", (e) => {
-      if (e.target.closest("input, select, option, a, button[data-stop-peek]")) return;
+      if (e.target.closest("input, select, option, a, video[controls], button[data-stop-peek]")) return;
       openSidePeek(el.dataset.damOpenPeek);
     });
   });

@@ -17,6 +17,7 @@ import {
   refreshWorkspace,
   saveLocalDemoStore,
   toCanvasSafeUrl,
+  toThumbUrl,
   estimateClientCostUsd,
   formatUsd,
 } from "../state.js";
@@ -176,7 +177,7 @@ export function renderImageStudio() {
                   const sel = state.selectedRefUrls.includes(rc.url);
                   return `
                     <div class="ref-pick-card ${sel ? "selected" : ""}" data-toggle-img-ref="${escHtml(rc.url)}">
-                      <img src="${escHtml(rc.url)}" alt="${escHtml(rc.label)}" loading="lazy" />
+                      <img src="${escHtml(toThumbUrl(rc.url, 480))}" alt="${escHtml(rc.label)}" loading="lazy" decoding="async" />
                       <div class="ref-caption">${sel ? "✓ " : ""}${escHtml(rc.label)}</div>
                     </div>`;
                 })
@@ -322,7 +323,7 @@ export function renderImageStudio() {
                             return `
                               <div class="media-card ${v.status === "locked" ? "is-locked" : ""}">
                                 <div class="media-thumb-wrap ${aspectClass(v.aspect_ratio || slot.aspect_ratio)} ${isAlpha ? "alpha-checker contain-mode" : ""}" style="cursor:pointer;" data-open-drawer="${escHtml(v.id)}">
-                                  <img src="${escHtml(v.r2_url)}" alt="${escHtml(v.shot_code)}" loading="lazy" />
+                                  <img src="${escHtml(toThumbUrl(v.r2_url, 480))}" alt="${escHtml(v.shot_code)}" loading="lazy" decoding="async" />
                                   <div class="media-overlay-top">
                                     <span class="ws-badge" style="background:rgba(0,0,0,0.75);color:#fff;">v${v.version}</span>
                                     <span class="ws-badge ${st.cls}">${st.label}</span>

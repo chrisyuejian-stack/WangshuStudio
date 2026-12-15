@@ -2,7 +2,7 @@
  * 望舒 WangShu Creative OS v3.0 — 工作区 1：SKU 产品指挥舱 (SKU Digital Twin & Campaign Hub)
  */
 
-import { state, escHtml, getActiveSku, getSkuProjects } from "../state.js";
+import { state, escHtml, getActiveSku, getSkuProjects, toThumbUrl } from "../state.js";
 
 export function renderSkuHub() {
   const host = document.getElementById("viewSkuHub");
@@ -201,7 +201,7 @@ export function renderSkuHub() {
               (a) => `
               <div class="media-card">
                 <div class="media-thumb-wrap aspect-4-5 contain-mode alpha-checker">
-                  <img src="${escHtml(a.r2_url)}" alt="${escHtml(a.title)}" loading="lazy" />
+                  <img src="${escHtml(toThumbUrl(a.r2_url, 480))}" alt="${escHtml(a.title)}" loading="lazy" decoding="async" />
                 </div>
                 <div class="media-card-body">
                   <div>
@@ -225,7 +225,7 @@ export function renderSkuHub() {
               (a) => `
               <div class="media-card">
                 <div class="media-thumb-wrap aspect-4-5">
-                  <img src="${escHtml(a.r2_url)}" alt="${escHtml(a.title)}" loading="lazy" />
+                  <img src="${escHtml(toThumbUrl(a.r2_url, 480))}" alt="${escHtml(a.title)}" loading="lazy" decoding="async" />
                 </div>
                 <div class="media-card-body">
                   <div>
@@ -249,7 +249,7 @@ export function renderSkuHub() {
               (a) => `
               <div class="media-card">
                 <div class="media-thumb-wrap aspect-16-9 contain-mode alpha-checker">
-                  <img src="${escHtml(a.r2_url)}" alt="${escHtml(a.title)}" loading="lazy" />
+                  <img src="${escHtml(toThumbUrl(a.r2_url, 480))}" alt="${escHtml(a.title)}" loading="lazy" decoding="async" />
                 </div>
                 <div class="media-card-body">
                   <div>

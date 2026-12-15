@@ -1207,9 +1207,10 @@ export async function queryAssetsDam(
     manualOverride = undefined,
     tagId = "",
     eliminatedModelHit = false,
+    includeDrafts = true,
     search = "",
     sort = "uploaded_at_desc",
-    limit = 60,
+    limit = 24,
     offset = 0,
   } = {}
 ) {
@@ -1221,9 +1222,18 @@ export async function queryAssetsDam(
   const whereClauses = [];
   const bindings = [];
 
-  if (prefix) {
+  const normalizedPrefix = String(prefix || "");
+  if (
+    !includeDrafts &&
+    !normalizedPrefix.startsWith("drafts/") &&
+    !normalizedPrefix.startsWith("archive/trash/")
+  ) {
+    whereClauses.push("r.r2_key NOT LIKE 'drafts/%' AND r.r2_key NOT LIKE 'archive/trash/%'");
+  }
+
+  if (normalizedPrefix) {
     whereClauses.push("r.r2_key LIKE ? ESCAPE '\\'");
-    bindings.push(`${escapeLike(prefix)}%`);
+    bindings.push(`${escapeLike(normalizedPrefix)}%`);
   }
   if (category) {
     whereClauses.push("r.category = ?");
@@ -1337,7 +1347,7 @@ export async function queryAssetsDam(
       "ORDER BY CASE WHEN r.qc_status = 'black_frame' THEN 0 WHEN r.qc_status = 'warning' THEN 1 ELSE 2 END ASC, COALESCE(NULLIF(r.uploaded_at, ''), r.indexed_at) DESC",
   };
   const orderSql = sortMap[sort] || sortMap.uploaded_at_desc;
-  const safeLimit = Math.min(Math.max(Number(limit) || 60, 1), 500);
+  const safeLimit = Math.min(Math.max(Number(limit) || 24, 1), 500);
   const safeOffset = Math.max(Number(offset) || 0, 0);
 
   const [

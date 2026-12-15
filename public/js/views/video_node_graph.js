@@ -13,6 +13,8 @@ import {
   apiCall,
   showToast,
   refreshWorkspace,
+  toThumbUrl,
+  toPlayableVideoUrl,
 } from "../state.js";
 
 const NODE_WIDTH = 232;
@@ -1176,14 +1178,14 @@ function renderNodeCardHtml(node, gs, projShots, projVars, projJobs) {
   if (live.mediaKind === "image" && live.thumbUrl) {
     thumbHtml = `
       <div class="graph-node-thumb ${live.containThumb ? "is-contain" : ""}">
-        <img src="${escHtml(live.thumbUrl)}" alt="${escHtml(node.label)}" draggable="false" loading="lazy" />
+        <img src="${escHtml(toThumbUrl(live.thumbUrl, 480))}" alt="${escHtml(node.label)}" draggable="false" loading="lazy" decoding="async" />
         ${isBlackFrame ? `<div class="ng-thumb-qc-mask">QC 黑帧告警</div>` : ""}
       </div>`;
   } else if (live.mediaKind === "video" && live.thumbUrl) {
     thumbHtml = `
-      <div class="graph-node-thumb">
-        <video src="${escHtml(live.thumbUrl)}" muted playsinline preload="metadata"></video>
-        <div class="ng-thumb-play-pill">▶ MP4 已成片</div>
+      <div class="graph-node-thumb ng-thumb-placeholder">
+        <video data-src="${escHtml(toPlayableVideoUrl(live.thumbUrl))}" muted playsinline preload="none" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;"></video>
+        <div class="ng-thumb-play-pill">▶ 点击节点检视并播放</div>
       </div>`;
   } else if (node.node_type === "video_clip") {
     thumbHtml = `
@@ -1413,7 +1415,7 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
                 <span class="text-xxs text-gold">已成片预览 (${escHtml(live.entity?.engine || activeModel)})</span>
                 ${live.seed != null ? `<span class="ws-badge mono">Seed: ${escHtml(live.seed)}</span>` : ""}
               </div>
-              <video src="${escHtml(live.r2Url)}" controls playsinline style="width:100%;max-height:220px;border-radius:8px;background:#0A0807;"></video>
+              <video src="${escHtml(toPlayableVideoUrl(live.r2Url))}" controls playsinline preload="metadata" style="width:100%;max-height:220px;border-radius:8px;background:#0A0807;"></video>
             </div>`
           : ""
       }

@@ -800,25 +800,48 @@ export async function onRequest(context) {
     });
   }
 
-  // 0B. 同源 R2 媒体 CORS 安全代理（仅限望舒官方 R2 桶，强制 nosniff + 非安全 MIME 附件下载防 XSS）
-  if (route === "/r2/proxy" && request.method === "GET") {
+  // 0B. 同源 R2 媒体 CORS 安全代理（支持 HTTP Range 206 流式播放、扩展名 MIME 兜底、Cloudflare Edge Cache 与防 XSS）
+  if (route === "/r2/proxy" && (request.method === "GET" || request.method === "HEAD")) {
     const targetUrl = url.searchParams.get("url") || "";
     const allowedPrefix = getR2PublicBase(env) + "/";
     if (!targetUrl.startsWith(allowedPrefix)) {
       return jResp({ ok: false, error: "仅允许代理望舒官方 R2 存储桶资源" }, 403);
     }
     const r2Key = extractR2KeyFromUrl(env, targetUrl);
-    const buildProxyHeaders = (rawCt) => {
-      const ct = String(rawCt || "application/octet-stream").toLowerCase().split(";")[0].trim();
+    const inferProxyMime = (keyPath, rawCt) => {
+      const cleaned = String(rawCt || "").toLowerCase().split(";")[0].trim();
+      if (cleaned && cleaned !== "application/octet-stream" && cleaned !== "binary/octet-stream") {
+        return cleaned;
+      }
+      const low = String(keyPath || "").toLowerCase().split("?")[0];
+      if (low.endsWith(".mp4") || low.endsWith(".m4v")) return "video/mp4";
+      if (low.endsWith(".mov")) return "video/quicktime";
+      if (low.endsWith(".webm")) return "video/webm";
+      if (low.endsWith(".mp3")) return "audio/mpeg";
+      if (low.endsWith(".wav")) return "audio/wav";
+      if (low.endsWith(".m4a")) return "audio/mp4";
+      if (low.endsWith(".ogg")) return "audio/ogg";
+      if (low.endsWith(".png")) return "image/png";
+      if (low.endsWith(".jpg") || low.endsWith(".jpeg")) return "image/jpeg";
+      if (low.endsWith(".webp")) return "image/webp";
+      if (low.endsWith(".gif")) return "image/gif";
+      if (low.endsWith(".json")) return "application/json";
+      return cleaned || "application/octet-stream";
+    };
+
+    const buildProxyHeaders = (rawCt, extra = {}) => {
+      const ct = inferProxyMime(r2Key, rawCt);
       const inlineAllowed =
         (ct.startsWith("image/") && ct !== "image/svg+xml") ||
         ct.startsWith("video/") ||
         ct.startsWith("audio/");
       const hdrs = {
         "Content-Type": inlineAllowed ? ct : "application/octet-stream",
+        "Accept-Ranges": "bytes",
         "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "public, max-age=86400",
+        "Cache-Control": "public, max-age=86400, immutable",
         ...corsHeaders,
+        ...extra,
       };
       if (!inlineAllowed) {
         const fname = (r2Key.split("/").pop() || "download.bin").replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -827,23 +850,193 @@ export async function onRequest(context) {
       return hdrs;
     };
 
+    const edgeCache = typeof caches !== "undefined" && caches?.default ? caches.default : null;
+    const rangeHeader = request.headers.get("Range") || "";
+    const isHead = request.method === "HEAD";
+
+    // Cloudflare Edge 缓存命中优先（GET 自动支持完整响应与 Edge 原生 Range 切片）
+    if (edgeCache && !isHead) {
+      try {
+        const cached = await edgeCache.match(request);
+        if (cached) {
+          const cachedHeaders = new Headers(cached.headers);
+          Object.entries(corsHeaders).forEach(([k, v]) => cachedHeaders.set(k, v));
+          return new Response(cached.body, {
+            status: cached.status,
+            statusText: cached.statusText,
+            headers: cachedHeaders,
+          });
+        }
+      } catch {}
+    }
+
+    const putEdgeCache = (resp) => {
+      if (!edgeCache || isHead || resp.status !== 200) return;
+      try {
+        const p = edgeCache.put(request, resp.clone()).catch(() => {});
+        if (typeof context?.waitUntil === "function") {
+          context.waitUntil(p);
+        }
+      } catch {}
+    };
+
+    const parseByteRangeHeader = (hdr, totalSize) => {
+      const m = /^bytes=(\d*)-(\d*)$/i.exec(String(hdr || "").trim());
+      if (!m || totalSize <= 0) return null;
+      const [, startStr, endStr] = m;
+      if (startStr === "" && endStr === "") return null;
+      let start;
+      let end;
+      if (startStr === "") {
+        const suffix = Number.parseInt(endStr, 10);
+        if (!Number.isFinite(suffix) || suffix <= 0) return null;
+        start = Math.max(0, totalSize - suffix);
+        end = totalSize - 1;
+      } else {
+        start = Number.parseInt(startStr, 10);
+        end = endStr === "" ? totalSize - 1 : Math.min(totalSize - 1, Number.parseInt(endStr, 10));
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= totalSize || end < start) {
+        return { invalid: true, totalSize };
+      }
+      return { offset: start, end, length: end - start + 1 };
+    };
+
     if (env.ASSETS_BUCKET && r2Key) {
-      const obj = await env.ASSETS_BUCKET.get(r2Key);
-      if (obj) {
-        return new Response(obj.body, {
-          status: 200,
-          headers: buildProxyHeaders(obj.httpMetadata?.contentType || "image/png"),
-        });
+      if (isHead) {
+        const headObj = await env.ASSETS_BUCKET.head(r2Key);
+        if (headObj) {
+          const extra = { "Content-Length": String(headObj.size ?? 0) };
+          if (headObj.httpEtag) extra.ETag = headObj.httpEtag;
+          return new Response(null, {
+            status: 200,
+            headers: buildProxyHeaders(headObj.httpMetadata?.contentType, extra),
+          });
+        }
+      } else if (rangeHeader) {
+        const obj = await env.ASSETS_BUCKET.get(r2Key, { range: request.headers });
+        if (obj) {
+          const totalSize = Number(obj.size ?? 0);
+          let offset = 0;
+          let length = totalSize;
+          let hasValidRange = false;
+
+          if (obj.range && typeof obj.range === "object") {
+            if (typeof obj.range.offset === "number") {
+              offset = obj.range.offset;
+              length = typeof obj.range.length === "number" ? obj.range.length : Math.max(0, totalSize - offset);
+              hasValidRange = totalSize > 0 && offset >= 0 && offset < totalSize && length > 0;
+            } else if (typeof obj.range.suffix === "number") {
+              const suf = Math.min(obj.range.suffix, totalSize);
+              offset = Math.max(0, totalSize - suf);
+              length = suf;
+              hasValidRange = totalSize > 0 && length > 0;
+            }
+          } else {
+            const parsed = parseByteRangeHeader(rangeHeader, totalSize);
+            if (parsed && !parsed.invalid) {
+              offset = parsed.offset;
+              length = parsed.length;
+              hasValidRange = true;
+            } else if (parsed?.invalid) {
+              return new Response(null, {
+                status: 416,
+                headers: {
+                  "Content-Range": `bytes */${totalSize}`,
+                  "Accept-Ranges": "bytes",
+                  ...corsHeaders,
+                },
+              });
+            }
+          }
+
+          if (hasValidRange) {
+            const end = Math.min(totalSize - 1, offset + length - 1);
+            const actualLen = end - offset + 1;
+            const extra = {
+              "Content-Range": `bytes ${offset}-${end}/${totalSize}`,
+              "Content-Length": String(actualLen),
+            };
+            if (obj.httpEtag) extra.ETag = obj.httpEtag;
+            return new Response(obj.body, {
+              status: 206,
+              headers: buildProxyHeaders(obj.httpMetadata?.contentType, extra),
+            });
+          }
+
+          // 若客户端 Range 越界导致 R2 未返回有效切片，返回 416
+          const parsedCheck = parseByteRangeHeader(rangeHeader, totalSize);
+          if (parsedCheck?.invalid) {
+            return new Response(null, {
+              status: 416,
+              headers: {
+                "Content-Range": `bytes */${totalSize}`,
+                "Accept-Ranges": "bytes",
+                ...corsHeaders,
+              },
+            });
+          }
+
+          const extra = {};
+          if (Number.isFinite(obj.size)) extra["Content-Length"] = String(obj.size);
+          if (obj.httpEtag) extra.ETag = obj.httpEtag;
+          const fullResp = new Response(obj.body, {
+            status: 200,
+            headers: buildProxyHeaders(obj.httpMetadata?.contentType, extra),
+          });
+          putEdgeCache(fullResp);
+          return fullResp;
+        }
+      } else {
+        const obj = await env.ASSETS_BUCKET.get(r2Key);
+        if (obj) {
+          const extra = {};
+          if (Number.isFinite(obj.size)) extra["Content-Length"] = String(obj.size);
+          if (obj.httpEtag) extra.ETag = obj.httpEtag;
+          const resp = new Response(obj.body, {
+            status: 200,
+            headers: buildProxyHeaders(obj.httpMetadata?.contentType, extra),
+          });
+          putEdgeCache(resp);
+          return resp;
+        }
       }
     }
-    const upstream = await fetch(targetUrl);
-    if (!upstream.ok) {
+
+    // 回退公开 R2 源站抓取（透传 Range 与 HEAD，保留 206/Content-Range）
+    const upstreamHeaders = {};
+    if (rangeHeader) upstreamHeaders.Range = rangeHeader;
+    const upstream = await fetch(targetUrl, {
+      method: isHead ? "HEAD" : "GET",
+      headers: upstreamHeaders,
+    });
+    if (!upstream.ok && upstream.status !== 206) {
+      if (upstream.status === 416) {
+        return new Response(null, {
+          status: 416,
+          headers: {
+            "Content-Range": upstream.headers.get("Content-Range") || "bytes */0",
+            "Accept-Ranges": "bytes",
+            ...corsHeaders,
+          },
+        });
+      }
       return jResp({ ok: false, error: `R2 资源读取失败 (${upstream.status})` }, upstream.status);
     }
-    return new Response(upstream.body, {
-      status: 200,
-      headers: buildProxyHeaders(upstream.headers.get("Content-Type") || "image/png"),
+    const extra = {};
+    const upContentRange = upstream.headers.get("Content-Range");
+    const upContentLength = upstream.headers.get("Content-Length");
+    const upEtag = upstream.headers.get("ETag");
+    if (upContentRange) extra["Content-Range"] = upContentRange;
+    if (upContentLength) extra["Content-Length"] = upContentLength;
+    if (upEtag) extra.ETag = upEtag;
+
+    const resp = new Response(isHead ? null : upstream.body, {
+      status: upstream.status,
+      headers: buildProxyHeaders(upstream.headers.get("Content-Type"), extra),
     });
+    putEdgeCache(resp);
+    return resp;
   }
 
   // 0C. fal.ai 异步队列 Webhook 回调接口（强制 job_id + exp + HMAC-SHA256 验签 + fal CDN 白名单，彻底移除无签名分支）
@@ -2880,6 +3073,8 @@ export async function onRequest(context) {
     const assetKindsParam = (url.searchParams.get("asset_kinds") || "").trim();
     const manualParam = url.searchParams.get("manual_override");
     const eliminatedParam = url.searchParams.get("eliminated_model_hit");
+    const includeDraftsParam = url.searchParams.get("include_drafts");
+    const includeDrafts = includeDraftsParam === "1" || includeDraftsParam === "true";
     const res = await queryAssetsDam(env, {
       prefix: url.searchParams.get("prefix") || "",
       category: url.searchParams.get("category") || "",
@@ -2897,9 +3092,10 @@ export async function onRequest(context) {
       manualOverride: manualParam === null || manualParam === "" ? undefined : Number(manualParam),
       tagId: url.searchParams.get("tag_id") || "",
       eliminatedModelHit: eliminatedParam === "1" || eliminatedParam === "true",
+      includeDrafts,
       search: url.searchParams.get("q") || "",
       sort: url.searchParams.get("sort") || "uploaded_desc",
-      limit: Number(url.searchParams.get("limit") || 60),
+      limit: Number(url.searchParams.get("limit") || 24),
       offset: Number(url.searchParams.get("offset") || 0),
     });
     return jResp({ ok: true, ...res });

@@ -80,7 +80,7 @@ export const state = {
     peekKey: "",
     sort: "uploaded_at_desc",
     offset: 0,
-    limit: 60,
+    limit: 24,
     lastAuditId: "",
     assetKind: "",
     reviewStatus: "",
@@ -395,3 +395,34 @@ export function toCanvasSafeUrl(url) {
   }
   return url;
 }
+
+/**
+ * 缩略图 URL 转换器：
+ * 当 R2 公网域名使用自定义域（非 *.r2.dev）时，自动改写为 Cloudflare Image Transformations
+ * /cdn-cgi/image/width=480,quality=80,format=auto/... 以显著压缩列表首屏体积；
+ * 仍使用 *.r2.dev 或本地地址时原样返回，确保零破图。
+ */
+export function toThumbUrl(rawUrl, width = 480) {
+  const src = String(rawUrl || "").trim();
+  if (!src || !src.startsWith("http")) return src;
+  if (src.includes("/cdn-cgi/image/") || src.includes("/api/r2/proxy")) return src;
+  try {
+    const u = new URL(src);
+    const host = (u.hostname || "").toLowerCase();
+    const isDefaultR2Dev = host.endsWith(".r2.dev") || host === "localhost" || host === "127.0.0.1";
+    if (isDefaultR2Dev) return src;
+    const cleanPath = u.pathname.startsWith("/") ? u.pathname : `/${u.pathname}`;
+    const w = Math.max(80, Math.min(1920, Number(width) || 480));
+    return `${u.origin}/cdn-cgi/image/width=${w},quality=80,format=auto${cleanPath}${u.search}`;
+  } catch {
+    return src;
+  }
+}
+
+/**
+ * 统一可播放视频流 URL（云端模式走 /api/r2/proxy 以获得 Range 206 + 正确 MIME + Edge Cache）
+ */
+export function toPlayableVideoUrl(rawUrl) {
+  return toCanvasSafeUrl(rawUrl);
+}
+

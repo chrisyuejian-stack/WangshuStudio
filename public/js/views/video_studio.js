@@ -24,6 +24,8 @@ import {
   saveLocalDemoStore,
   appendLocalActivity,
   toCanvasSafeUrl,
+  toThumbUrl,
+  toPlayableVideoUrl,
 } from "../state.js";
 import { renderVideoNodeGraph, focusGraphTarget, applyLiveGraphSnapshot } from "./video_node_graph.js";
 
@@ -374,7 +376,7 @@ export function renderVideoStudio() {
                               <button type="button" class="text-xxs text-muted" style="background:none;border:none;cursor:pointer;" data-toggle-compare="${escHtml(v.id)}">移除 ✕</button>
                             </div>
                             <div class="media-thumb-wrap aspect-9-16" style="cursor:pointer;" data-open-drawer="${escHtml(v.id)}">
-                              <img src="${escHtml(v.r2_url)}" alt="${escHtml(v.shot_code)}" />
+                              <img src="${escHtml(toThumbUrl(v.r2_url, 480))}" alt="${escHtml(v.shot_code)}" loading="lazy" decoding="async" />
                             </div>
                           </div>`
                         )
@@ -620,7 +622,7 @@ function renderCardsBodyHtml(activeProj, sku, projShots, projVars, projJobs, sku
                           return `
                             <div class="media-card ${v.status === "locked" ? "is-locked" : ""}">
                               <div class="media-thumb-wrap aspect-9-16" style="cursor:pointer;" data-open-drawer="${escHtml(v.id)}">
-                                <img src="${escHtml(v.r2_url)}" alt="${escHtml(v.shot_code)} v${v.version}" loading="lazy" />
+                                <img src="${escHtml(toThumbUrl(v.r2_url, 480))}" alt="${escHtml(v.shot_code)} v${v.version}" loading="lazy" decoding="async" />
                                 <div class="media-overlay-top">
                                   <span class="ws-badge" style="background:rgba(0,0,0,0.75);color:#fff;">v${v.version}</span>
                                   <span class="ws-badge ${st.cls}">${st.label}</span>
@@ -681,14 +683,24 @@ function renderCardsBodyHtml(activeProj, sku, projShots, projVars, projJobs, sku
                           .map((vj) => {
                             const role = vj.take_role || (shot.locked_video_job_id === vj.id ? "primary" : "candidate");
                             const rMeta = takeRoleMeta(role);
-                            const isMediaVideo = vj.output_r2_url && vj.output_r2_url.endsWith(".mp4");
-                            const safeVideoSrc = isMediaVideo ? toCanvasSafeUrl(vj.output_r2_url) : "";
+                            const isMediaVideo = vj.output_r2_url && /\.(mp4|mov|webm)(\?|$)/i.test(vj.output_r2_url);
+                            const safeVideoSrc = isMediaVideo ? toPlayableVideoUrl(vj.output_r2_url) : "";
+                            const srcVar = vj.source_variant_id
+                              ? state.variants.find((x) => x.id === vj.source_variant_id)
+                              : lockedVar || visibleVars[0];
+                            const posterUrl = srcVar?.r2_url ? toThumbUrl(srcVar.r2_url, 480) : "";
                             return `
                               <div class="media-card ${role === "primary" && vj.status === "SUCCEEDED" ? "is-locked" : ""}">
                                 <div class="media-thumb-wrap aspect-9-16">
                                   ${
                                     vj.status === "SUCCEEDED" && isMediaVideo
-                                      ? `<video id="takeVid_${escHtml(vj.id)}" src="${escHtml(safeVideoSrc)}" crossorigin="anonymous" controls playsinline preload="metadata"></video>`
+                                      ? `<div class="ws-video-lazy-wrap">
+                                           <video id="takeVid_${escHtml(vj.id)}" data-src="${escHtml(safeVideoSrc)}" ${posterUrl ? `poster="${escHtml(posterUrl)}"` : ""} crossorigin="anonymous" controls playsinline preload="none"></video>
+                                           <button type="button" class="ws-video-play-overlay" data-lazy-play-video="takeVid_${escHtml(vj.id)}" title="点击加载并播放视频流">
+                                             <span class="ws-video-play-circle">▶</span>
+                                             <span class="ws-video-play-label">点击播放</span>
+                                           </button>
+                                         </div>`
                                       : `<div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;text-align:center;" class="text-xs text-muted">
                                           <div class="ws-badge ${vj.status === "FAILED" ? "ws-badge-err" : "ws-badge-warn"}">${escHtml(vj.status)}</div>
                                           <div style="margin-top:8px;">${escHtml(vj.engine)}</div>
@@ -1030,17 +1042,42 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
     });
   });
 
-  // 双模型并排静音循环盲测播放
+  // 点击播放覆盖层：按需挂载视频流 src 并播放，避免并发抢占连接池
+  document.querySelectorAll("[data-lazy-play-video]").forEach((overlayBtn) => {
+    overlayBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const vidId = overlayBtn.dataset.lazyPlayVideo;
+      const v = document.getElementById(vidId);
+      if (!v) return;
+      if (!v.getAttribute("src") && v.dataset.src) {
+        v.src = v.dataset.src;
+        v.load();
+      }
+      overlayBtn.classList.add("is-hidden");
+      v.play().catch(() => {});
+    });
+  });
+
+  // 双模型并排静音循环盲测播放（自动按需激活 data-src）
   document.querySelectorAll("[data-shootout-sync-play]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const grid = document.querySelector(`[data-shot-takes-grid="${btn.dataset.shootoutSyncPlay}"]`);
       if (!grid) return;
+      grid.querySelectorAll("[data-lazy-play-video]").forEach((ov) => ov.classList.add("is-hidden"));
       const videos = Array.from(grid.querySelectorAll("video"));
       videos.forEach((v) => {
+        if (!v.getAttribute("src") && v.dataset.src) {
+          v.src = v.dataset.src;
+          v.load();
+        }
         v.muted = true;
         v.loop = true;
-        v.currentTime = 0.45;
-        v.play().catch(() => {});
+        const startPlay = () => {
+          try { v.currentTime = 0.45; } catch {}
+          v.play().catch(() => {});
+        };
+        if (v.readyState >= 1) startPlay();
+        else v.addEventListener("loadedmetadata", startPlay, { once: true });
       });
       showToast(`已启动 ${videos.length} 路视频并排静音循环盲测（自动跳过 0.45s 解冻帧）`, "info");
     });
@@ -1053,7 +1090,7 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
       const shotId = btn.dataset.shotId;
       const videoEl = document.getElementById(`takeVid_${jobId}`);
       if (!videoEl || !videoEl.videoWidth) {
-        return showToast("请先让视频加载出画面后再截取当前帧", "error");
+        return showToast("请先点击播放视频加载出画面后再截取当前帧", "error");
       }
       try {
         const canvas = document.createElement("canvas");

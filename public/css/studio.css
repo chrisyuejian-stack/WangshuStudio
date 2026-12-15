@@ -3118,5 +3118,187 @@ a:hover {
   text-align: center;
 }
 
+/* ==================== v3.6 分镜「首帧 + 尾帧 (FLF)」双槽位样式 ==================== */
+.ng-flf-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  background: #0F0C0A;
+  border-bottom: 1px solid var(--ws-border);
+}
+
+.ng-flf-slot {
+  position: relative;
+  height: 98px;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #171310;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.ng-flf-slot.is-locked {
+  border-color: rgba(222, 186, 118, 0.72);
+  box-shadow: 0 0 0 1px rgba(222, 186, 118, 0.35);
+}
+
+.ng-flf-slot img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ng-flf-slot-empty {
+  border-style: dashed;
+  border-color: rgba(222, 186, 118, 0.25);
+  background: rgba(26, 22, 19, 0.7);
+}
+
+.ng-flf-tag {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 600;
+  background: rgba(15, 12, 10, 0.85);
+  color: var(--ws-gold);
+  border: 1px solid rgba(222, 186, 118, 0.35);
+}
+
+.ng-flf-tag-end {
+  background: rgba(126, 20, 29, 0.88);
+  color: #F4EBDE;
+  border-color: rgba(222, 186, 118, 0.45);
+}
+
+.ng-flf-arrow {
+  text-align: center;
+  color: var(--ws-gold);
+  font-size: 12px;
+  font-weight: 700;
+  opacity: 0.9;
+}
+
+.ng-flf-inspector-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+
+.ng-flf-inspector-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px;
+  border-radius: 9px;
+  background: rgba(17, 14, 12, 0.85);
+  border: 1px solid var(--ws-border);
+}
+
+.ng-flf-inspector-slot.is-locked {
+  border-color: rgba(222, 186, 118, 0.65);
+  background: linear-gradient(180deg, rgba(44, 35, 22, 0.45), rgba(17, 14, 12, 0.9));
+}
+
+.ng-flf-inspector-thumb {
+  width: 100%;
+  height: 128px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0D0B0A;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ng-flf-inspector-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ng-flf-inspector-arrow {
+  text-align: center;
+  color: var(--ws-gold);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.vs-flf-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(20, 16, 14, 0.85);
+  border: 1px solid var(--ws-border);
+}
+
+.vs-flf-bar.is-flf-ready {
+  border-color: rgba(222, 186, 118, 0.58);
+  background: linear-gradient(90deg, rgba(46, 36, 22, 0.45), rgba(24, 18, 16, 0.92));
+}
+
+.vs-flf-slots {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.vs-flf-slot-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(28, 24, 21, 0.92);
+  border: 1px solid var(--ws-border);
+}
+
+.vs-flf-slot-box.is-locked {
+  border-color: rgba(222, 186, 118, 0.65);
+}
+
+.vs-flf-thumb {
+  width: 42px;
+  height: 56px;
+  border-radius: 6px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: #0F0C0A;
+  border: 1px dashed rgba(222, 186, 118, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vs-flf-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.vs-flf-arrow {
+  color: var(--ws-gold);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -1px;
+}
+
 
 

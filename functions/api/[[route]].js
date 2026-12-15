@@ -488,12 +488,13 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
         .first();
       nextVer = Number(maxRow?.mv || 0) + 1 + attempt;
       try {
+        const frameRole = params.frame_role === "end" ? "end" : "start";
         const notionId =
           attempt === 0
             ? await upsertAssetToNotion(env, {
-                title: `[${skuId}] ${current.project_id}_${current.shot_code}_v${nextVer} · ${provider?.badge || current.engine}`,
+                title: `[${skuId}] ${current.project_id}_${current.shot_code}_${frameRole === "end" ? "END_" : ""}v${nextVer} · ${provider?.badge || current.engine}`,
                 r2Url,
-                assetType: "视频首帧",
+                assetType: frameRole === "end" ? "视频尾帧" : "视频首帧",
                 statusName: qcStatus === "black_frame" ? "废弃" : "待筛选",
                 modelName: provider?.name || current.engine,
                 prompt: current.prompt,
@@ -506,8 +507,8 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
           `INSERT INTO variants (
              id, project_id, shot_id, shot_code, version, parent_variant_id, source_job_id, r2_url, prompt, tweak_note,
              engine, status, created_by, notion_asset_id, sku_id, media_type, aspect_ratio, ref_urls_json,
-             seed, estimated_cost_usd, qc_status, qc_detail_json, take_role, manual_override, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', 0, ?)`
+             seed, estimated_cost_usd, qc_status, qc_detail_json, take_role, manual_override, frame_role, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', 0, ?, ?)`
         )
           .bind(
             varId,
@@ -519,7 +520,7 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
             current.id,
             r2Url,
             current.prompt,
-            params.tweak_note || `${provider?.name || current.engine} 生成`,
+            params.tweak_note || (frameRole === "end" ? "基于首帧衍生尾帧 (Flux Kontext)" : `${provider?.name || current.engine} 生成`),
             provider?.id || current.engine,
             current.created_by,
             notionId || "",
@@ -531,6 +532,7 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
             estCost,
             qcStatus,
             JSON.stringify(qcDetail || {}),
+            frameRole,
             now
           )
           .run();
@@ -1791,31 +1793,35 @@ export async function onRequest(context) {
   // 5. ==================== 版本选片状态流转与批注 ====================
   if (route === "/variants/status" && request.method === "POST") {
     const body = await request.json();
-    const { variant_id, status, force_override = false, override_reason = "" } = body;
+    const { variant_id, status, frame_role: reqFrameRole = "", force_override = false, override_reason = "" } = body;
     const target = await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(variant_id).first();
-    if (!target) return jResp({ ok: false, error: "未找到该母板/广告图版本" }, 404);
+    if (!target) return jResp({ ok: false, error: "未找到该分镜帧版本" }, 404);
+
+    const frameRole =
+      reqFrameRole === "end" ? "end" : reqFrameRole === "start" ? "start" : target.frame_role === "end" ? "end" : "start";
+    const roleLabelZh = frameRole === "end" ? "尾帧 (End Frame)" : "首帧 (Start Frame)";
 
     const actor = resolveActor(request, user, body);
     const isAi = isAiActorRequest(request, user, body);
     const pauseBlock = await checkAiPausedGuard(env, target.project_id, isAi, corsHeaders);
     if (pauseBlock) return pauseBlock;
 
-    // P0-2 人工介入保护：严禁 AI 修改主理人已人工锁定 (manual_override=1) 的母板本身，或覆盖同镜已人工锁定的母板
+    // P0-2 人工介入保护：严禁 AI 修改主理人已人工锁定 (manual_override=1) 的分镜帧本身，或覆盖同槽位已人工锁定的定稿帧
     if (isAi) {
       if (Number(target.manual_override || 0) === 1) {
         return jResp(
           {
             ok: false,
             code: "HUMAN_OVERRIDE_LOCKED",
-            error: `禁止 AI 修改主理人已人工锁定的母板 (${target.shot_code} v${target.version})`,
+            error: `禁止 AI 修改主理人已人工锁定的${roleLabelZh} (${target.shot_code} v${target.version})`,
           },
           403
         );
       }
       const humanLocked = await env.DB.prepare(
-        "SELECT id, version, locked_by FROM variants WHERE shot_id=? AND status='locked' AND manual_override=1 LIMIT 1"
+        "SELECT id, version, locked_by FROM variants WHERE shot_id=? AND COALESCE(frame_role,'start')=? AND status='locked' AND manual_override=1 LIMIT 1"
       )
-        .bind(target.shot_id)
+        .bind(target.shot_id, frameRole)
         .first()
         .catch(() => null);
       if (humanLocked && humanLocked.id !== variant_id) {
@@ -1827,11 +1833,12 @@ export async function onRequest(context) {
             actionType: "human_override",
             targetType: "variant",
             targetId: variant_id,
-            summary: `[保护拦截] ${target.shot_code} 已有主理人锁定母板 v${humanLocked.version}，AI 版本 v${target.version} 仅保留为 candidate 候选`,
+            summary: `[保护拦截] ${target.shot_code} 已有主理人锁定${roleLabelZh} v${humanLocked.version}，AI 版本 v${target.version} 仅保留为 candidate 候选`,
             detail: {
               variant_id,
+              frame_role: frameRole,
               protected_variant_id: humanLocked.id,
-              node_id: `node_${target.project_id}_var_${variant_id}`,
+              node_id: `node_${target.project_id}_shot_${target.shot_id}`,
               prompt: target.prompt || "",
               seed: target.seed ?? null,
               protected_by_human: true,
@@ -1843,7 +1850,7 @@ export async function onRequest(context) {
               code: "HUMAN_OVERRIDE_LOCKED",
               status: "candidate",
               protected_by_human: true,
-              error: "该镜头已有主理人手动锁定版本（manual_override=1），AI 禁止覆盖锁定，仅保留为 candidate 候选",
+              error: `该镜头${roleLabelZh}已有主理人手动锁定版本（manual_override=1），AI 禁止覆盖锁定，仅保留为 candidate 候选`,
             },
             403
           );
@@ -1857,7 +1864,7 @@ export async function onRequest(context) {
         {
           ok: false,
           code: "BLACK_FRAME_BLOCKED",
-          error: `该版本 (${target.shot_code} v${target.version}) 触发黑帧/纯黑低熵质检告警，禁止直接锁定为定稿母板。请点击「安全化改写重绘」或显式确认强制覆盖。`,
+          error: `该版本 (${target.shot_code} v${target.version}) 触发黑帧/纯黑低熵质检告警，禁止直接锁定为定稿分镜帧。请点击「安全化改写重绘」或显式确认强制覆盖。`,
           qc_status: target.qc_status,
         },
         400
@@ -1868,38 +1875,89 @@ export async function onRequest(context) {
     const nextManualOverride = !isAi && (status === "locked" || status === "needs_tweak") ? 1 : Number(target.manual_override || 0);
 
     if (status === "locked") {
-      await env.DB.prepare("UPDATE variants SET status='candidate', locked_by='' WHERE shot_id=? AND status='locked'")
-        .bind(target.shot_id)
+      // 仅互斥同分镜、同槽位（start 与 end 互不干扰，支持单分镜同时定稿首帧 + 尾帧）
+      await env.DB.prepare(
+        "UPDATE variants SET status='candidate', locked_by='' WHERE shot_id=? AND COALESCE(frame_role,'start')=? AND status='locked'"
+      )
+        .bind(target.shot_id, frameRole)
         .run();
       const notionId = await upsertAssetToNotion(env, {
         existingPageId: target.notion_asset_id || "",
-        title: `[LOCKED] ${target.project_id}_${target.shot_code}_v${target.version} (by ${actor})`,
+        title: `[LOCKED-${frameRole.toUpperCase()}] ${target.project_id}_${target.shot_code}_v${target.version} (by ${actor})`,
         r2Url: target.r2_url,
-        assetType: "视频首帧",
+        assetType: frameRole === "end" ? "视频尾帧" : "视频首帧",
         statusName: "已入选",
         modelName: target.engine,
         prompt: target.prompt,
         skuId: target.sku_id || "WS-LIP-001",
         projectId: target.project_id,
       });
-      await env.DB.prepare("UPDATE variants SET status='locked', locked_by=?, notion_asset_id=?, manual_override=? WHERE id=?")
-        .bind(actor, notionId || target.notion_asset_id || "", nextManualOverride, variant_id)
+      await env.DB.prepare(
+        "UPDATE variants SET status='locked', frame_role=?, locked_by=?, notion_asset_id=?, manual_override=? WHERE id=?"
+      )
+        .bind(frameRole, actor, notionId || target.notion_asset_id || "", nextManualOverride, variant_id)
         .run();
+      if (target.shot_id) {
+        if (frameRole === "end") {
+          await env.DB.prepare("UPDATE shots SET locked_end_variant_id=? WHERE id=?")
+            .bind(variant_id, target.shot_id)
+            .run()
+            .catch(() => {});
+        } else {
+          await env.DB.prepare("UPDATE shots SET locked_start_variant_id=? WHERE id=?")
+            .bind(variant_id, target.shot_id)
+            .run()
+            .catch(() => {});
+        }
+      }
     } else {
       await env.DB.prepare(
-        "UPDATE variants SET status=?, locked_by=CASE WHEN ?='locked' THEN locked_by ELSE '' END, manual_override=? WHERE id=?"
+        "UPDATE variants SET status=?, frame_role=?, locked_by=CASE WHEN ?='locked' THEN locked_by ELSE '' END, manual_override=? WHERE id=?"
       )
-        .bind(status, status, nextManualOverride, variant_id)
+        .bind(status, frameRole, status, nextManualOverride, variant_id)
         .run();
+      if (target.shot_id) {
+        if (frameRole === "end") {
+          await env.DB.prepare("UPDATE shots SET locked_end_variant_id='' WHERE id=? AND locked_end_variant_id=?")
+            .bind(target.shot_id, variant_id)
+            .run()
+            .catch(() => {});
+        } else {
+          await env.DB.prepare("UPDATE shots SET locked_start_variant_id='' WHERE id=? AND locked_start_variant_id=?")
+            .bind(target.shot_id, variant_id)
+            .run()
+            .catch(() => {});
+        }
+      }
     }
 
-    // 同步画布中对应的 master_image 节点状态与 manual_override 徽章（复合主键 project_id + id）
-    const matchingNode = await env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=? AND ref_id=? LIMIT 1")
-      .bind(target.project_id, variant_id)
-      .first()
-      .catch(() => null);
+    // 同步画布中对应的分镜槽位节点（支持按 ref_id 或 shot_id 匹配）
+    const matchingNode =
+      (await env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=? AND id=? LIMIT 1")
+        .bind(target.project_id, `node_${target.project_id}_shot_${target.shot_id}`)
+        .first()
+        .catch(() => null)) ||
+      (await env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=? AND ref_id=? LIMIT 1")
+        .bind(target.project_id, variant_id)
+        .first()
+        .catch(() => null));
     if (matchingNode) {
-      const cfg = { ...safeJsonParse(matchingNode.config_json, {}), status, manual_override: nextManualOverride, locked_by: status === "locked" ? actor : "" };
+      const cfg = safeJsonParse(matchingNode.config_json, {});
+      if (frameRole === "end") {
+        cfg.end_variant_id = status === "locked" ? variant_id : cfg.end_variant_id;
+        cfg.end_r2_url = target.r2_url || cfg.end_r2_url || "";
+        cfg.end_version = target.version;
+        cfg.end_status = status;
+        cfg.has_end_frame = Boolean(cfg.end_r2_url);
+      } else {
+        cfg.start_variant_id = variant_id;
+        cfg.start_r2_url = target.r2_url || cfg.start_r2_url || "";
+        cfg.start_version = target.version;
+        cfg.start_status = status;
+        cfg.status = status;
+        cfg.manual_override = nextManualOverride;
+        cfg.locked_by = status === "locked" ? actor : "";
+      }
       await env.DB.prepare("UPDATE canvas_nodes SET config_json=?, updated_at=? WHERE project_id=? AND id=?")
         .bind(JSON.stringify(cfg), now, target.project_id, matchingNode.id)
         .run()
@@ -1914,15 +1972,16 @@ export async function onRequest(context) {
       targetId: variant_id,
       summary:
         status === "locked"
-          ? `${isAi ? "[AI 导演]" : `[${actor}]`} 锁定 ${target.shot_code} v${target.version} 为定稿母板${!isAi ? "（已开启人工锁定保护）" : ""}${force_override ? "（强制覆盖黑帧告警）" : ""}`
-          : `${isAi ? "[AI 导演]" : `[${actor}]`} 将 ${target.shot_code} v${target.version} 标记为 ${status}`,
+          ? `${isAi ? "[AI 导演]" : `[${actor}]`} 锁定 ${target.shot_code} v${target.version} 为定稿${roleLabelZh}${!isAi ? "（已开启人工锁定保护）" : ""}${force_override ? "（强制覆盖黑帧告警）" : ""}`
+          : `${isAi ? "[AI 导演]" : `[${actor}]`} 将 ${target.shot_code} v${target.version} (${roleLabelZh}) 标记为 ${status}`,
       detail: {
         variant_id,
+        frame_role: frameRole,
         shot_id: target.shot_id,
         shot_code: target.shot_code,
         version: target.version,
         status,
-        node_id: matchingNode?.id || `node_${target.project_id}_var_${variant_id}`,
+        node_id: matchingNode?.id || `node_${target.project_id}_shot_${target.shot_id}`,
         prompt: target.prompt || "",
         model: target.engine || "",
         seed: target.seed ?? null,
@@ -1933,7 +1992,7 @@ export async function onRequest(context) {
       createdAt: now,
     });
 
-    return jResp({ ok: true, manual_override: nextManualOverride });
+    return jResp({ ok: true, frame_role: frameRole, manual_override: nextManualOverride });
   }
 
   if (route === "/comments" && request.method === "POST") {
@@ -2213,7 +2272,7 @@ export async function onRequest(context) {
     });
   }
 
-  // 兼容保留 v2.0 /api/tweak（接入 v3.2 护栏编译器、seed、safe_rewrite、Webhook 与成本估算）
+  // 兼容保留 v2.0 /api/tweak（接入 v3.2 护栏编译器、seed、safe_rewrite、frame_role、Webhook 与成本估算）
   if (route === "/tweak" && request.method === "POST") {
     const reqBody = await request.json();
     const {
@@ -2225,9 +2284,11 @@ export async function onRequest(context) {
       extra_ref_urls = [],
       seed = null,
       safe_rewrite = false,
+      frame_role = "start",
     } = reqBody;
     const baseVar = await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(variant_id).first();
-    if (!baseVar) return jResp({ ok: false, error: "基准母板不存在" }, 404);
+    if (!baseVar) return jResp({ ok: false, error: "基准分镜帧不存在" }, 404);
+    const resolvedFrameRole = frame_role === "end" ? "end" : "start";
 
     const actor = resolveActor(request, user, reqBody);
     const isAi = isAiActorRequest(request, user, reqBody);
@@ -2235,7 +2296,7 @@ export async function onRequest(context) {
     const pauseBlock = await checkAiPausedGuard(env, baseVar.project_id, isAi, corsHeaders);
     if (pauseBlock) return pauseBlock;
 
-    const ciIssues = evaluateBrandCi("母板微调指令", instruction || "", false);
+    const ciIssues = evaluateBrandCi("分镜帧微调指令", instruction || "", false);
     if (ciIssues.length > 0) {
       return jResp({ ok: false, error: `微调指令触发望舒品牌红线拦截：${ciIssues.join("；")}` }, 400);
     }
@@ -2317,6 +2378,7 @@ export async function onRequest(context) {
             ref_urls: refUrls,
             seed: jobSeed,
             safe_rewrite: Boolean(safe_rewrite),
+            frame_role: resolvedFrameRole,
           }),
           jobSeed,
           estCost,
@@ -2335,13 +2397,14 @@ export async function onRequest(context) {
       actionType: isAi ? "batch_submit" : "human_override",
       targetType: "variant",
       targetId: baseVar.id,
-      summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 基于 ${baseVar.shot_code} v${baseVar.version} 发起微调（${provider.name} · ${n} 张）`,
+      summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 基于 ${baseVar.shot_code} v${baseVar.version} ${resolvedFrameRole === "end" ? "衍生尾帧" : "发起微调"}（${provider.name} · ${n} 张）`,
       detail: {
         prompt: mergedPrompt,
         instruction: String(instruction || "").trim(),
+        frame_role: resolvedFrameRole,
         model: provider.id,
         seed: parsedSeed,
-        node_id: `node_${baseVar.project_id}_var_${baseVar.id}`,
+        node_id: `node_${baseVar.project_id}_shot_${baseVar.shot_id}`,
         parent_variant_id: baseVar.id,
         job_ids: createdJobs,
         estimated_cost_usd: Number(totalCost.toFixed(4)),
@@ -2353,12 +2416,178 @@ export async function onRequest(context) {
     return jResp({
       ok: true,
       job_ids: createdJobs,
+      frame_role: resolvedFrameRole,
       compiled_prompt: mergedPrompt,
       estimated_total_cost_usd: Number(totalCost.toFixed(4)),
     });
   }
 
-  // 兼容升级 v3.2 /api/video（支持 Runway / Kling 3.0 Pro / Veo 3.1 / FLF 首尾帧校验 / 视频延长 / 双引擎并排 PK 对决 + EU-03 下巴锁脸注入）
+  // 基于本镜首帧一键衍生尾帧（POST /api/shots/derive-end-frame -> 调用 fal:flux-kontext 锁脸/锁服装仅改终点姿态）
+  if (route === "/shots/derive-end-frame" && request.method === "POST") {
+    const reqBody = await request.json();
+    const {
+      shot_id,
+      source_variant_id = "",
+      end_pose_instruction = "",
+      aspect_ratio = "",
+      seed = null,
+      count = 1,
+    } = reqBody;
+    if (!shot_id && !source_variant_id) {
+      return jResp({ ok: false, error: "缺少 shot_id 或 source_variant_id" }, 400);
+    }
+    if (!String(end_pose_instruction || "").trim()) {
+      return jResp({ ok: false, error: "请输入尾帧动作终点姿态描述" }, 400);
+    }
+
+    const shotRow = shot_id
+      ? await env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(shot_id).first().catch(() => null)
+      : null;
+
+    let startVar = source_variant_id
+      ? await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(source_variant_id).first().catch(() => null)
+      : null;
+    if (!startVar && shotRow?.locked_start_variant_id) {
+      startVar = await env.DB.prepare("SELECT * FROM variants WHERE id=?")
+        .bind(shotRow.locked_start_variant_id)
+        .first()
+        .catch(() => null);
+    }
+    if (!startVar && shotRow) {
+      startVar = await env.DB.prepare(
+        "SELECT * FROM variants WHERE shot_id=? AND COALESCE(frame_role,'start')='start' AND status!='rejected' ORDER BY CASE WHEN status='locked' THEN 0 ELSE 1 END, version DESC LIMIT 1"
+      )
+        .bind(shotRow.id)
+        .first()
+        .catch(() => null);
+    }
+    if (!startVar || !startVar.r2_url) {
+      return jResp({ ok: false, error: "该分镜尚未生成首帧 (Start Frame)，请先生成或锁定首帧后再衍生尾帧" }, 404);
+    }
+
+    const actor = resolveActor(request, user, reqBody);
+    const isAi = isAiActorRequest(request, user, reqBody);
+    const createdByActor = isAi ? "ai" : "human";
+    const pauseBlock = await checkAiPausedGuard(env, startVar.project_id, isAi, corsHeaders);
+    if (pauseBlock) return pauseBlock;
+
+    const ciIssues = evaluateBrandCi("尾帧姿态衍生指令", end_pose_instruction, false);
+    if (ciIssues.length > 0) {
+      return jResp({ ok: false, error: `尾帧指令触发望舒品牌红线拦截：${ciIssues.join("；")}` }, 400);
+    }
+
+    const provider = findProvider("fal:flux-kontext");
+    if (!provider || !hasEnvKey(env, provider.secretKey)) {
+      return jResp({ ok: false, error: "服务端尚未配置 FAL_KEY Secret" }, 500);
+    }
+
+    const proj = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(startVar.project_id).first().catch(() => null);
+    const skuId = startVar.sku_id || proj?.sku_id || "WS-LIP-001";
+    const skuRow = await env.DB.prepare("SELECT * FROM skus WHERE id=?").bind(skuId).first().catch(() => null);
+    const modelCheck = checkModelCode(proj?.model_id || "EU-03");
+    if (!modelCheck.ok) return jResp({ ok: false, error: modelCheck.error }, 400);
+
+    const endFrameDirective = `Ending keyframe (End Frame) derived directly from this Start Frame: keep the EXACT same person identity, hair, matte-black velvet outfit, environment architecture, warm 3200K lighting, color grading, and lens perspective; change ONLY to the ending pose/moment: ${String(end_pose_instruction).trim()}`;
+    const compiledPrompt = compileCreativePrompt({
+      rawPrompt: endFrameDirective,
+      modelCode: modelCheck.code,
+      skuRow,
+      includeProduct: Boolean(shotRow?.include_product),
+      basePrompt: startVar.prompt,
+    });
+
+    const finalRatio = aspect_ratio || startVar.aspect_ratio || proj?.aspect_ratio || "9:16";
+    const n = Math.min(Math.max(Number(count) || 1, 1), 2);
+    const parsedSeed = parseOptionalSeed(seed ?? startVar.seed);
+    const now = new Date().toISOString();
+    const createdJobs = [];
+    let totalCost = 0;
+
+    for (let i = 0; i < n; i++) {
+      const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
+      const webhookUrl = await makeWebhookUrl(url, env, jobId);
+      const jobSeed = parsedSeed !== null ? (n > 1 ? parsedSeed + i : parsedSeed) : null;
+      const estCost = Number(estimateJobCostUsd(provider.id, { count: 1 }) || 0);
+      totalCost += estCost;
+
+      const q = await provider.submit(env, {
+        prompt: compiledPrompt,
+        imageUrl: startVar.r2_url,
+        imageUrls: [startVar.r2_url],
+        aspectRatio: finalRatio,
+        seed: jobSeed,
+        webhookUrl,
+      });
+
+      await env.DB.prepare(
+        `INSERT INTO jobs (
+           id, project_id, shot_id, shot_code, source_variant_id, job_type, engine,
+           external_id, status_url, response_url, prompt, params_json, status,
+           seed, estimated_cost_usd, qc_status, take_role, manual_override, created_by_actor, created_by, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, 'image_tweak', ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, 'ok', 'candidate', 0, ?, ?, ?, ?)`
+      )
+        .bind(
+          jobId,
+          startVar.project_id,
+          startVar.shot_id,
+          startVar.shot_code,
+          startVar.id,
+          provider.id,
+          q.externalId || "",
+          q.statusUrl || "",
+          q.responseUrl || "",
+          compiledPrompt,
+          JSON.stringify({
+            sku_id: skuId,
+            tweak_note: `尾帧衍生：${String(end_pose_instruction).trim()}`,
+            aspect_ratio: finalRatio,
+            ref_urls: [startVar.r2_url],
+            seed: jobSeed,
+            frame_role: "end",
+            derived_from_start_id: startVar.id,
+          }),
+          jobSeed,
+          estCost,
+          createdByActor,
+          actor,
+          now,
+          now
+        )
+        .run();
+      createdJobs.push(jobId);
+    }
+
+    await logActivity(env, {
+      projectId: startVar.project_id,
+      actor,
+      actionType: "tweak_submit",
+      targetType: "variant",
+      targetId: startVar.id,
+      summary: `[${actor}] 基于 ${startVar.shot_code} 首帧 v${startVar.version} 一键衍生尾帧（Flux Kontext 锁脸/锁服装 · ${n} 张）`,
+      detail: {
+        prompt: compiledPrompt,
+        end_pose_instruction: String(end_pose_instruction).trim(),
+        frame_role: "end",
+        model: provider.id,
+        seed: parsedSeed,
+        node_id: `node_${startVar.project_id}_shot_${startVar.shot_id}`,
+        job_ids: createdJobs,
+        estimated_cost_usd: Number(totalCost.toFixed(4)),
+      },
+      createdAt: now,
+    });
+
+    return jResp({
+      ok: true,
+      job_ids: createdJobs,
+      frame_role: "end",
+      source_variant_id: startVar.id,
+      compiled_prompt: compiledPrompt,
+      estimated_total_cost_usd: Number(totalCost.toFixed(4)),
+    });
+  }
+
+  // 兼容升级 v3.6 /api/video（支持自动识别分镜已锁尾帧启用 FLF 首尾帧衔接 + Runway / Kling 3.0 Pro / Veo 3.1 / 视频延长 / 双引擎盲测 + EU-03 锁脸注入）
   if (route === "/video" && request.method === "POST") {
     const reqBody = await request.json();
     const {
@@ -2374,6 +2603,7 @@ export async function onRequest(context) {
       ratio = "9:16",
       source_video_url = "",
       end_image_url = "",
+      auto_detect_end_frame = true,
       product_ref_url = "",
       image_urls = [],
       sku_ref_urls = [],
@@ -2384,10 +2614,10 @@ export async function onRequest(context) {
     } = reqBody;
 
     const baseVar = variant_id ? await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(variant_id).first() : null;
-    if (variant_id && !baseVar) return jResp({ ok: false, error: "母板不存在" }, 404);
+    if (variant_id && !baseVar) return jResp({ ok: false, error: "分镜首帧不存在" }, 404);
     const resolvedFirstImageUrl = baseVar?.r2_url || String(first_image_url || "").trim();
     if (!resolvedFirstImageUrl && !source_video_url) {
-      return jResp({ ok: false, error: "母板不存在，且未提供首帧图片 URL 或原视频 URL" }, 404);
+      return jResp({ ok: false, error: "分镜首帧不存在，且未提供首帧图片 URL 或原视频 URL" }, 404);
     }
 
     const resolvedProjectId = baseVar?.project_id || project_id || "B02-B2_v3";
@@ -2399,6 +2629,35 @@ export async function onRequest(context) {
 
     const resolvedShotId = baseVar?.shot_id || shot_id || "";
     const resolvedShotCode = baseVar?.shot_code || shot_code || "CLIP";
+
+    // 自动识别该分镜是否已锁定尾帧 (End Frame)，若调用方未手动传 end_image_url 则自动补齐启用 FLF
+    let resolvedEndImageUrl = String(end_image_url || "").trim();
+    let autoDetectedEndFrame = false;
+    if (!resolvedEndImageUrl && auto_detect_end_frame && resolvedShotId && !source_video_url) {
+      const shotObj = await env.DB.prepare("SELECT locked_end_variant_id FROM shots WHERE id=?")
+        .bind(resolvedShotId)
+        .first()
+        .catch(() => null);
+      let endVar = shotObj?.locked_end_variant_id
+        ? await env.DB.prepare("SELECT r2_url FROM variants WHERE id=? AND r2_url != ''")
+            .bind(shotObj.locked_end_variant_id)
+            .first()
+            .catch(() => null)
+        : null;
+      if (!endVar) {
+        endVar = await env.DB.prepare(
+          "SELECT r2_url FROM variants WHERE shot_id=? AND frame_role='end' AND status='locked' AND r2_url != '' ORDER BY version DESC LIMIT 1"
+        )
+          .bind(resolvedShotId)
+          .first()
+          .catch(() => null);
+      }
+      if (endVar?.r2_url) {
+        resolvedEndImageUrl = endVar.r2_url;
+        autoDetectedEndFrame = true;
+      }
+    }
+
     const proj = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(resolvedProjectId).first();
     const rawModelCode = reqBody.model_code || proj?.model_id || "EU-03";
     const modelCheck = checkModelCode(rawModelCode);
@@ -2413,7 +2672,9 @@ export async function onRequest(context) {
       product_ref_url,
     ].filter(Boolean);
 
-    const eliminatedUrlHit = checkEliminatedUrls([resolvedFirstImageUrl, end_image_url, source_video_url, ...extraMultiRefs].filter(Boolean));
+    const eliminatedUrlHit = checkEliminatedUrls(
+      [resolvedFirstImageUrl, resolvedEndImageUrl, source_video_url, ...extraMultiRefs].filter(Boolean)
+    );
     if (eliminatedUrlHit) {
       return jResp({ ok: false, error: `视频输入参考包含已淘汰模特 ${eliminatedUrlHit}，望舒严禁使用` }, 400);
     }
@@ -2430,16 +2691,21 @@ export async function onRequest(context) {
 
     const targetProviders = [];
     for (const pid of targetIds) {
-      const p = findProvider(pid);
+      let p = findProvider(pid);
       if (!p) return jResp({ ok: false, error: `不支持的视频引擎: ${pid}` }, 400);
-      if (end_image_url && !p.supportsEndFrame) {
-        return jResp(
-          {
-            ok: false,
-            error: `引擎「${p.name}」(${p.id}) 不支持首尾帧衔接 (FLF)，请改选 Runway Gen-4.5 / Gen-4 Turbo 或 Veo 3.1 FLF`,
-          },
-          400
-        );
+      if (resolvedEndImageUrl && !p.supportsEndFrame) {
+        if (autoDetectedEndFrame) {
+          // 自动识别到已锁尾帧但请求引擎不支持 FLF 时，平滑切至首选 FLF 引擎 fal:veo3.1-flf
+          p = findProvider("fal:veo3.1-flf") || findProvider("runway:gen4.5") || p;
+        } else {
+          return jResp(
+            {
+              ok: false,
+              error: `引擎「${p.name}」(${p.id}) 不支持首尾帧衔接 (FLF)，请改选 Veo 3.1 FLF / Kling 3.0 Pro / Runway Gen-4.5`,
+            },
+            400
+          );
+        }
       }
       if (!hasEnvKey(env, p.secretKey)) {
         return jResp({ ok: false, error: `服务端尚未配置 ${p.secretKey} Secret，请在 Cloudflare Pages 密钥中添加` }, 500);
@@ -2462,14 +2728,14 @@ export async function onRequest(context) {
         const estCost = Number(
           estimateJobCostUsd(provider.id, { duration, count: 1, generateAudio: Boolean(generate_audio) }) || 0
         );
-        const jobType = resolveJobType(provider, "video_i2v");
+        const jobType = resolveJobType(provider, resolvedEndImageUrl ? "video_flf" : "video_i2v");
         const cappedImageUrls = provider.maxRefImages > 0 ? refImageList.slice(0, provider.maxRefImages) : [];
 
         const sub = await provider.submit(env, {
           prompt: effectivePrompt,
           imageUrl: resolvedFirstImageUrl,
           imageUrls: cappedImageUrls,
-          endImageUrl: end_image_url,
+          endImageUrl: resolvedEndImageUrl,
           sourceVideoUrl: source_video_url,
           duration,
           aspectRatio: ratio,
@@ -2485,7 +2751,8 @@ export async function onRequest(context) {
           first_image_url: resolvedFirstImageUrl,
           product_ref_url: product_ref_url || "",
           source_video_url,
-          end_image_url,
+          end_image_url: resolvedEndImageUrl,
+          auto_detected_end_frame: autoDetectedEndFrame,
           generate_audio: Boolean(generate_audio),
           seed: parsedSeed,
           safe_rewrite: Boolean(safe_rewrite),
@@ -4052,15 +4319,30 @@ export async function onRequest(context) {
     ]);
 
     const takesCountByShotId = new Map();
-    const bestVariantByShotId = new Map();
+    const bestStartByShotId = new Map();
+    const bestEndByShotId = new Map();
+    const hasLockedPairByShotId = new Map();
     for (const sh of shots) {
       const sVars = variants.filter((v) => v.shot_id === sh.id && v.status !== "rejected");
       takesCountByShotId.set(sh.id, sVars.length);
-      const best =
-        sVars.find((v) => v.status === "locked") ||
-        [...sVars].sort((a, b) => Number(b.version || 0) - Number(a.version || 0))[0] ||
+
+      const startVars = sVars.filter((v) => (v.frame_role || "start") !== "end");
+      const endVars = sVars.filter((v) => v.frame_role === "end");
+
+      const bestStart =
+        (sh.locked_start_variant_id && startVars.find((v) => v.id === sh.locked_start_variant_id)) ||
+        startVars.find((v) => v.status === "locked") ||
+        [...startVars].sort((a, b) => Number(b.version || 0) - Number(a.version || 0))[0] ||
         null;
-      if (best) bestVariantByShotId.set(sh.id, best);
+      const bestEnd =
+        (sh.locked_end_variant_id && endVars.find((v) => v.id === sh.locked_end_variant_id)) ||
+        endVars.find((v) => v.status === "locked") ||
+        [...endVars].sort((a, b) => Number(b.version || 0) - Number(a.version || 0))[0] ||
+        null;
+
+      if (bestStart) bestStartByShotId.set(sh.id, bestStart);
+      if (bestEnd) bestEndByShotId.set(sh.id, bestEnd);
+      hasLockedPairByShotId.set(sh.id, Boolean(bestStart?.status === "locked" && bestEnd?.status === "locked"));
     }
 
     // 检测是否需要自动瘦身升级：
@@ -4094,7 +4376,7 @@ export async function onRequest(context) {
     const needsAutoUpgrade = isLegacyVerticalGraph || hasDuplicateMastersPerShot || hasForcedSerialChain;
 
     if (existingNodes.length > 0 && !forceReset && !needsAutoUpgrade) {
-      // 为已有节点实时挂载最新多视角图集与各分镜 takes_count（保留用户勾选与拓扑）
+      // 为已有节点实时挂载最新多视角图集、各分镜 takes_count 与首尾帧双槽位实况
       const enrichedNodes = existingNodes.map((n) => {
         const cfg = safeJsonParse(n.config_json, {});
         if (n.node_type === "model_ref") {
@@ -4122,7 +4404,24 @@ export async function onRequest(context) {
           return { ...n, config_json: JSON.stringify(cfg) };
         }
         if (n.node_type === "master_image" && cfg.shot_id && takesCountByShotId.has(cfg.shot_id)) {
+          const stVar = bestStartByShotId.get(cfg.shot_id) || null;
+          const edVar = bestEndByShotId.get(cfg.shot_id) || null;
           cfg.takes_count = takesCountByShotId.get(cfg.shot_id);
+          if (stVar) {
+            cfg.start_variant_id = stVar.id;
+            cfg.start_r2_url = stVar.r2_url || "";
+            cfg.start_version = stVar.version;
+            cfg.start_status = stVar.status;
+          }
+          if (edVar) {
+            cfg.end_variant_id = edVar.id;
+            cfg.end_r2_url = edVar.r2_url || "";
+            cfg.end_version = edVar.version;
+            cfg.end_status = edVar.status;
+            cfg.has_end_frame = true;
+          } else {
+            cfg.has_end_frame = false;
+          }
           return { ...n, config_json: JSON.stringify(cfg) };
         }
         return n;
@@ -4137,9 +4436,9 @@ export async function onRequest(context) {
       });
     }
 
-    // 合成极简语义 3 层横向紧凑画布（一镜一槽位 + 按需连参考，不强行串行静帧链）：
-    //   Track 1 (y = 40):  model_ref / sku_ref / scene_ref 多视角图集节点
-    //   Track 2 (y = 320): 按 shots.sort_order 从左到右横向排列 1 镜 1 槽位分镜母板 (x = 60 + idx * 340)
+    // 合成极简语义 3 层横向紧凑画布（一镜一槽位 + 首尾帧双槽位 + 按需连参考，不强行串行静帧链）：
+    //   Track 1 (y = 40):  model_ref / sku_ref / scene_ref 资产母版多视角图集节点
+    //   Track 2 (y = 320): 按 shots.sort_order 横向排列 1 镜 1 槽位分镜帧节点 (x = 60 + idx * 340)
     //   Track 3 (y = 660): 各分镜下方横向排列 video_clip / live_footage，最右侧放置 fcp_output 汇流节点
     const now = new Date().toISOString();
     const synthNodes = [];
@@ -4172,7 +4471,7 @@ export async function onRequest(context) {
       return true;
     };
 
-    // Track 1 (y = 40): 上方参考轨道 — model_ref, sku_ref, scene_ref
+    // Track 1 (y = 40): 上方资产母版轨道 — model_ref, sku_ref, scene_ref
     const modelNodeId = `node_${pid}_model_${modelCode}`;
     synthNodes.push({
       id: modelNodeId,
@@ -4235,7 +4534,7 @@ export async function onRequest(context) {
       });
     }
 
-    // Track 2 (y = 320): 中间主分镜轨道 — 严格「一镜一槽位」，每镜仅 1 张卡片，历史候选收纳在卡片 N Takes 中
+    // Track 2 (y = 320): 中间分镜帧轨道 — 严格「一镜一槽位」，内含首帧 + 可选尾帧双槽位
     const masterNodeByShotId = new Map();
     const masterNodeByVarId = new Map();
     const masterNodeByR2Url = new Map();
@@ -4244,7 +4543,8 @@ export async function onRequest(context) {
 
     shots.forEach((sh, idx) => {
       shotIndexById.set(sh.id, idx);
-      const chosen = bestVariantByShotId.get(sh.id) || null;
+      const chosen = bestStartByShotId.get(sh.id) || null;
+      const chosenEnd = bestEndByShotId.get(sh.id) || null;
       const takesCount = takesCountByShotId.get(sh.id) || 0;
       const nodeId = `node_${pid}_shot_${sh.id}`;
       const node = {
@@ -4252,7 +4552,7 @@ export async function onRequest(context) {
         project_id: pid,
         node_type: "master_image",
         ref_id: chosen ? chosen.id : "",
-        label: chosen ? `${sh.code} v${chosen.version}${chosen.status === "locked" ? " ★" : ""}` : `${sh.code} · 待生成母板`,
+        label: chosen ? `${sh.code} v${chosen.version}${chosen.status === "locked" ? " ★" : ""}` : `${sh.code} · 待生成分镜帧`,
         pos_x: 60 + idx * 340,
         pos_y: 320,
         config_json: JSON.stringify({
@@ -4265,6 +4565,15 @@ export async function onRequest(context) {
           version: chosen?.version ?? 0,
           thumb_url: chosen?.r2_url || "",
           r2_url: chosen?.r2_url || "",
+          start_variant_id: chosen?.id || "",
+          start_r2_url: chosen?.r2_url || "",
+          start_version: chosen?.version ?? 0,
+          start_status: chosen?.status || "draft",
+          end_variant_id: chosenEnd?.id || "",
+          end_r2_url: chosenEnd?.r2_url || "",
+          end_version: chosenEnd?.version ?? 0,
+          end_status: chosenEnd?.status || "",
+          has_end_frame: Boolean(chosenEnd?.r2_url),
           engine: chosen?.engine || "fal:flux-kontext-multi",
           status: chosen?.status || "draft",
           seed: chosen?.seed ?? null,
@@ -4277,11 +4586,15 @@ export async function onRequest(context) {
         updated_at: chosen?.created_at || now,
       };
       synthNodes.push(node);
-      orderedMasterNodes.push({ node, shot: sh, variant: chosen, idx });
+      orderedMasterNodes.push({ node, shot: sh, variant: chosen, endVariant: chosenEnd, idx });
       masterNodeByShotId.set(sh.id, nodeId);
       if (chosen) {
         masterNodeByVarId.set(chosen.id, nodeId);
         if (chosen.r2_url) masterNodeByR2Url.set(chosen.r2_url, nodeId);
+      }
+      if (chosenEnd) {
+        masterNodeByVarId.set(chosenEnd.id, nodeId);
+        if (chosenEnd.r2_url) masterNodeByR2Url.set(chosenEnd.r2_url, nodeId);
       }
     });
 
@@ -4363,7 +4676,7 @@ export async function onRequest(context) {
     });
 
     videoJobs.forEach((j) => {
-      if (isLiveFootageJob(j)) return; // 实拍原片无上游母板输入
+      if (isLiveFootageJob(j)) return; // 实拍原片无上游分镜输入
       const targetId = videoNodeByJobId.get(j.id);
       const jParams = safeJsonParse(j.params_json, {});
       const srcMasterId =
@@ -4371,8 +4684,14 @@ export async function onRequest(context) {
         (j.shot_id && masterNodeByShotId.get(j.shot_id)) ||
         "";
       if (srcMasterId) pushEdge(srcMasterId, targetId, "first_frame");
-      if (jParams.end_image_url && masterNodeByR2Url.has(jParams.end_image_url)) {
-        pushEdge(masterNodeByR2Url.get(jParams.end_image_url), targetId, "last_frame");
+
+      // 若本镜已双锁首尾帧或任务本身带 end_image_url，自动连入 last_frame 激活 FLF 模式
+      if (j.shot_id && hasLockedPairByShotId.get(j.shot_id) && srcMasterId) {
+        pushEdge(srcMasterId, targetId, "last_frame", edgeSeq++, { source_port: "end_out" });
+      } else if (jParams.end_image_url && masterNodeByR2Url.has(jParams.end_image_url)) {
+        const endSrcId = masterNodeByR2Url.get(jParams.end_image_url);
+        const endCfg = endSrcId === srcMasterId ? { source_port: "end_out" } : {};
+        pushEdge(endSrcId, targetId, "last_frame", edgeSeq++, endCfg);
       }
       if (jParams.source_video_url && videoNodeByR2Url.has(jParams.source_video_url)) {
         pushEdge(videoNodeByR2Url.get(jParams.source_video_url), targetId, "extend_from");

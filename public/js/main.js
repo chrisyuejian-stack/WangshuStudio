@@ -418,12 +418,13 @@ function populateDrawer(variantId) {
   if (prevBtn) prevBtn.disabled = siblings.length <= 1;
   if (nextBtn) nextBtn.disabled = siblings.length <= 1;
 
-  document.getElementById("drawerShotTag").textContent = `[${v.sku_id || proj?.sku_id || "WS-LIP-001"}] ${v.project_id} · ${v.shot_code} · v${v.version} (${st.label})`;
+  const roleLabel = v.frame_role === "end" ? "尾帧" : "首帧";
+  document.getElementById("drawerShotTag").textContent = `[${v.sku_id || proj?.sku_id || "WS-LIP-001"}] ${v.project_id} · ${v.shot_code} · ${roleLabel} v${v.version} (${st.label})`;
   document.getElementById("drawerTitle").textContent = shot ? shot.title : v.shot_code;
   document.getElementById("drawerImg").src = v.r2_url;
   document.getElementById("drawerR2Link").href = v.r2_url;
   document.getElementById("drawerVersionMeta").textContent =
-    `引擎: ${v.engine}${v.seed ? ` · 随机种子:${v.seed}` : ""} · 创建: ${v.created_by}${v.locked_by ? ` · 定稿: ${v.locked_by}` : ""}`;
+    `槽位: ${roleLabel} · 引擎: ${v.engine}${v.seed ? ` · 随机种子:${v.seed}` : ""} · 创建: ${v.created_by}${v.locked_by ? ` · 定稿: ${v.locked_by}` : ""}`;
   document.getElementById("drawerPromptText").textContent = v.prompt;
 
   // 质检黑帧哨兵警示条
@@ -481,13 +482,47 @@ function populateDrawer(variantId) {
     secEngineSel.dataset.loaded = "1";
   }
 
-  // 首尾帧尾帧母板选择器（零手动填 URL）
+  // 首尾帧尾帧选择器（自动识别本镜已锁定尾帧，优先推荐 FLF 引擎）
+  const sameShotEnds = state.variants.filter((x) => x.shot_id === v.shot_id && x.frame_role === "end" && x.id !== v.id);
+  const lockedShotEnd =
+    (shot?.locked_end_variant_id && sameShotEnds.find((x) => x.id === shot.locked_end_variant_id)) ||
+    sameShotEnds.find((x) => x.status === "locked") ||
+    null;
+
   const endFrameSel = document.getElementById("drawerEndFrameSelect");
+  const flfHintEl = document.getElementById("drawerFlfAutoHint");
   if (endFrameSel) {
-    const otherVars = state.variants.filter((x) => x.project_id === v.project_id && x.id !== v.id);
+    const otherVars = state.variants.filter(
+      (x) => x.project_id === v.project_id && x.id !== v.id && !sameShotEnds.some((e) => e.id === x.id)
+    );
     endFrameSel.innerHTML =
       `<option value="">不指定尾帧（单首帧图生视频）</option>` +
-      otherVars.map((ov) => `<option value="${escHtml(ov.r2_url)}">尾帧衔接至 → ${escHtml(ov.shot_code)} v${ov.version} (${escHtml(statusMeta(ov.status).label)})</option>`).join("");
+      sameShotEnds
+        .map(
+          (ev) =>
+            `<option value="${escHtml(ev.r2_url)}">★ 本镜尾帧 → ${escHtml(ev.shot_code)} 尾帧 v${ev.version} (${escHtml(statusMeta(ev.status).label)})</option>`
+        )
+        .join("") +
+      otherVars
+        .map(
+          (ov) =>
+            `<option value="${escHtml(ov.r2_url)}">跨镜尾帧 → ${escHtml(ov.shot_code)} ${ov.frame_role === "end" ? "尾帧" : "首帧"} v${ov.version} (${escHtml(statusMeta(ov.status).label)})</option>`
+        )
+        .join("");
+
+    if (lockedShotEnd?.r2_url) {
+      endFrameSel.value = lockedShotEnd.r2_url;
+      if (vidEngineSel && vidEngineSel.dataset.flfAutoBoundVid !== v.id) {
+        vidEngineSel.value = "fal:veo3.1-flf";
+        vidEngineSel.dataset.flfAutoBoundVid = v.id;
+      }
+      if (flfHintEl) {
+        flfHintEl.textContent = `✦ 已自动识别本镜已锁定尾帧 (v${lockedShotEnd.version}) 并切入 FLF 首尾帧衔接模式（优先推荐 Veo 3.1 FLF / Kling 3.0 Pro / Runway Gen-4.5）`;
+        flfHintEl.classList.remove("hidden");
+      }
+    } else if (flfHintEl) {
+      flfHintEl.classList.add("hidden");
+    }
   }
 
   // 已有 R2 视频源选择器（用于续写与换产品，零手动贴 URL）
@@ -534,11 +569,12 @@ function populateDrawer(variantId) {
   updateDrawerVideoControls();
 }
 
-async function setVariantStatus(variantId, status) {
+async function setVariantStatus(variantId, status, frameRoleOverride = "") {
   const target = state.variants.find((v) => v.id === variantId);
   if (!target) return;
+  const role = frameRoleOverride === "end" ? "end" : frameRoleOverride === "start" ? "start" : target.frame_role === "end" ? "end" : "start";
 
-  const payload = { variant_id: variantId, status };
+  const payload = { variant_id: variantId, status, frame_role: role };
   if (status === "locked" && target.qc_status === "black_frame") {
     const form = await openStudioForm({
       title: "强制锁定质检黑帧嫌疑素材",
@@ -560,28 +596,41 @@ async function setVariantStatus(variantId, status) {
   if (state.cloudMode) {
     try {
       await apiCall("/variants/status", "POST", payload);
+      state.graphState = null;
       await refreshWorkspace();
     } catch (err) {
-      return showToast(err.message || "更新母板状态失败", "error");
+      return showToast(err.message || "更新分镜帧状态失败", "error");
     }
   } else {
+    const shotObj = state.shots.find((s) => s.id === target.shot_id);
     if (status === "locked") {
       state.variants.forEach((v) => {
-        if (v.shot_id === target.shot_id && v.status === "locked") {
+        const vRole = v.frame_role === "end" ? "end" : "start";
+        if (v.shot_id === target.shot_id && vRole === role && v.status === "locked") {
           v.status = "candidate";
           v.locked_by = "";
         }
       });
       target.status = "locked";
+      target.frame_role = role;
       target.locked_by = state.user.username;
+      if (shotObj) {
+        if (role === "end") shotObj.locked_end_variant_id = target.id;
+        else shotObj.locked_start_variant_id = target.id;
+      }
+      state.graphState = null;
     } else {
       target.status = status;
       target.locked_by = "";
+      if (shotObj) {
+        if (role === "end" && shotObj.locked_end_variant_id === target.id) shotObj.locked_end_variant_id = "";
+        if (role === "start" && shotObj.locked_start_variant_id === target.id) shotObj.locked_start_variant_id = "";
+      }
     }
     saveLocalDemoStore();
     renderAll();
   }
-  showToast(`已将 ${target.shot_code} v${target.version} 设为「${statusMeta(status).label}」`, "success");
+  showToast(`已将 ${target.shot_code} ${role === "end" ? "尾帧" : "首帧"} v${target.version} 设为「${statusMeta(status).label}」`, "success");
 }
 
 // ==================== 弹窗控制（新建/编辑 SKU、新建企划、FCPXML 导出前检视清单 + 离线 ZIP） ====================
@@ -1048,7 +1097,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (openDrw) return openDrawer(openDrw.dataset.openDrawer, openDrw.dataset.drawerTab || "");
 
     const quickLock = e.target.closest("[data-quick-lock]");
-    if (quickLock) return setVariantStatus(quickLock.dataset.quickLock, "locked");
+    if (quickLock) return setVariantStatus(quickLock.dataset.quickLock, "locked", quickLock.dataset.frameRole || "");
 
     const cmpToggle = e.target.closest("[data-toggle-compare]");
     if (cmpToggle) {

@@ -144,10 +144,10 @@ const EDGE_STYLE_META = {
 };
 
 const NODE_TYPE_META = {
-  model_ref: { tag: "模特图集", badgeCls: "ws-badge-gold", icon: "◈" },
-  sku_ref: { tag: "SKU 图集", badgeCls: "ws-badge", icon: "❖" },
+  model_ref: { tag: "模特母版", badgeCls: "ws-badge-gold", icon: "◈" },
+  sku_ref: { tag: "SKU 母版", badgeCls: "ws-badge", icon: "❖" },
   scene_ref: { tag: "场景母版", badgeCls: "ws-badge-celadon", icon: "🏛" },
-  master_image: { tag: "分镜槽位", badgeCls: "ws-badge-gold", icon: "▣" },
+  master_image: { tag: "分镜帧", badgeCls: "ws-badge-gold", icon: "▣" },
   video_clip: { tag: "AI 视频", badgeCls: "ws-badge-crimson", icon: "▶" },
   live_footage: { tag: "实拍原片", badgeCls: "ws-badge-celadon", icon: "🎥" },
   audio_clip: { tag: "音轨素材", badgeCls: "ws-badge-warn", icon: "♪" },
@@ -174,7 +174,10 @@ const NODE_PORTS = {
       { name: "scene", label: "场景" },
       { name: "anchor", label: "妆造继承" },
     ],
-    outputs: [{ name: "out", label: "画面输出" }],
+    outputs: [
+      { name: "out", label: "首帧输出" },
+      { name: "end_out", label: "尾帧输出" },
+    ],
   },
   video_clip: {
     inputs: [
@@ -321,8 +324,8 @@ function resolveSemanticEdgeType(sourceNode, sourcePort, targetNode, targetPort)
     return "anchor_derive";
   }
 
-  // 视频片段输入口（支持 AI 视频续写 & 实拍原片接入 Aleph 2.0 换景）
-  if (st === "master_image" && tt === "video_clip" && targetPort === "first") {
+  // 视频片段输入口（支持单帧 I2V、同镜/跨镜 FLF 首尾帧衔接、续写 & 实拍原片接入 Aleph 2.0 换景）
+  if (st === "master_image" && tt === "video_clip" && targetPort === "first" && sourcePort !== "end_out") {
     return "first_frame";
   }
   if (st === "master_image" && tt === "video_clip" && targetPort === "last") {
@@ -375,7 +378,10 @@ function edgeToPortNames(edge, byId = null) {
     case "first_frame":
       return { sourcePort: "out", targetPort: "first" };
     case "last_frame":
-      return { sourcePort: "out", targetPort: "last" };
+      return {
+        sourcePort: edge.config?.source_port === "end_out" ? "end_out" : "out",
+        targetPort: "last",
+      };
     case "extend_from":
       return { sourcePort: "out", targetPort: "extend" };
     case "sequence_next":
@@ -659,7 +665,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
     });
   }
 
-  // Track 2 (y = 320): 中间主分镜轨道 — 严格「一镜一槽位」，历史候选收纳在卡片 N Takes 中
+  // Track 2 (y = 320): 中间主分镜轨道 — 严格「一镜一槽位（首帧 + 可选尾帧双槽）」，历史候选收纳在卡片 N Takes 中
   const orderedShots = [...projShots].sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0));
   const masterNodesByVarId = new Map();
   const masterNodesByShotId = new Map();
@@ -669,42 +675,70 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
   orderedShots.forEach((shot, idx) => {
     shotIndexById.set(shot.id, idx);
     const shotVars = projVars.filter((v) => v.shot_id === shot.id && v.status !== "rejected");
-    const chosen =
-      shotVars.find((v) => v.status === "locked") ||
-      [...shotVars].sort((a, b) => Number(b.version || 0) - Number(a.version || 0))[0] ||
+    const startVars = shotVars
+      .filter((v) => (v.frame_role || "start") !== "end")
+      .sort((a, b) => Number(b.version || 0) - Number(a.version || 0));
+    const endVars = shotVars
+      .filter((v) => v.frame_role === "end")
+      .sort((a, b) => Number(b.version || 0) - Number(a.version || 0));
+
+    const chosenStart =
+      (shot.locked_start_variant_id && startVars.find((v) => v.id === shot.locked_start_variant_id)) ||
+      startVars.find((v) => v.status === "locked") ||
+      startVars[0] ||
       null;
+    const chosenEnd =
+      (shot.locked_end_variant_id && endVars.find((v) => v.id === shot.locked_end_variant_id)) ||
+      endVars.find((v) => v.status === "locked") ||
+      endVars[0] ||
+      null;
+    const hasLockedPair = Boolean(chosenStart?.status === "locked" && chosenEnd?.status === "locked");
+
     const nid = `node_${pid}_shot_${shot.id}`;
     const node = {
       id: nid,
       project_id: pid,
       node_type: "master_image",
-      ref_id: chosen ? chosen.id : "",
-      label: chosen ? `${shot.code} v${chosen.version}${chosen.status === "locked" ? " ★" : ""}` : `${shot.code} · 待生成母板`,
+      ref_id: chosenStart ? chosenStart.id : "",
+      label: chosenStart
+        ? `${shot.code} v${chosenStart.version}${hasLockedPair ? " ★FLF" : chosenStart.status === "locked" ? " ★" : ""}`
+        : `${shot.code} · 待生成分镜帧`,
       pos_x: 60 + idx * 340,
       pos_y: 320,
       config: {
-        thumb_url: chosen?.r2_url || "",
-        r2_url: chosen?.r2_url || "",
+        thumb_url: chosenStart?.r2_url || "",
+        r2_url: chosenStart?.r2_url || "",
         shot_id: shot.id,
         shot_code: shot.code,
         shot_title: shot.title || "",
         sort_order: shot.sort_order ?? idx + 1,
         include_product: Number(shot.include_product || 0),
         takes_count: shotVars.length,
-        version: chosen?.version ?? 0,
-        status: chosen?.status || "draft",
-        seed: chosen?.seed ?? null,
-        qc_status: chosen?.qc_status || "ok",
-        prompt: chosen?.prompt || shot.title || "",
+        version: chosenStart?.version ?? 0,
+        status: chosenStart?.status || "draft",
+        seed: chosenStart?.seed ?? null,
+        qc_status: chosenStart?.qc_status || "ok",
+        prompt: chosenStart?.prompt || shot.title || "",
+        start_variant_id: chosenStart?.id || "",
+        start_r2_url: chosenStart?.r2_url || "",
+        start_version: chosenStart?.version ?? 0,
+        start_status: chosenStart?.status || "draft",
+        end_variant_id: chosenEnd?.id || "",
+        end_r2_url: chosenEnd?.r2_url || "",
+        end_version: chosenEnd?.version ?? 0,
+        end_status: chosenEnd?.status || "",
+        has_end_frame: Boolean(chosenEnd),
+        has_locked_flf_pair: hasLockedPair,
       },
     };
     nodes.push(node);
-    masterNodes.push({ node, variant: chosen, shot, idx });
-    if (chosen) masterNodesByVarId.set(chosen.id, node);
+    masterNodes.push({ node, variant: chosenStart, endVariant: chosenEnd, hasLockedPair, shot, idx });
+    if (chosenStart) masterNodesByVarId.set(chosenStart.id, node);
+    if (chosenEnd) masterNodesByVarId.set(chosenEnd.id, node);
     masterNodesByShotId.set(shot.id, node);
   });
 
-  // 按需挂载参考图集（禁止强行把所有静态分镜串成一排到底，也不把模特/SKU 错连到无关镜头）
+  // 按需挂载资产母版参考图集（禁止强行把所有静态分镜串成一排到底，也不把模特/SKU 错连到无关镜头）
   masterNodes.forEach(({ node, shot }, idx) => {
     if (shotNeedsModelRef(shot)) {
       edges.push({
@@ -758,6 +792,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
 
   const videoNodeList = [];
   const colStack = new Map();
+  const wiredFlfShots = new Set();
 
   if (videoJobs.length > 0) {
     videoJobs.forEach((job, idx) => {
@@ -794,7 +829,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
       nodes.push(node);
       videoNodeList.push({ node, job, params: pJson });
 
-      if (liveFlag) return; // 实拍原片无上游母板输入
+      if (liveFlag) return; // 实拍原片无上游分镜输入
       const srcMaster =
         masterNodesByVarId.get(job.source_variant_id) ||
         masterNodesByShotId.get(job.shot_id);
@@ -810,7 +845,9 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
         });
       }
       if (pJson.end_image_url) {
-        const endMaster = masterNodes.find((m) => m.variant?.r2_url === pJson.end_image_url)?.node;
+        const sameShotEnd = masterNodes.find((m) => m.endVariant?.r2_url === pJson.end_image_url)?.node;
+        const crossShotEnd = masterNodes.find((m) => m.variant?.r2_url === pJson.end_image_url)?.node;
+        const endMaster = sameShotEnd || crossShotEnd;
         if (endMaster) {
           edges.push({
             id: genId(`edge_${pid}`),
@@ -819,13 +856,26 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
             target_node_id: nid,
             edge_type: "last_frame",
             sort_order: 1,
-            config: {},
+            config: sameShotEnd ? { source_port: "end_out" } : {},
           });
+          if (sameShotEnd && job.shot_id) wiredFlfShots.add(job.shot_id);
         }
+      } else if (srcMaster && srcMaster.config?.has_locked_flf_pair) {
+        // 本镜同时锁定了首帧+尾帧时，自动将 end_out 连入 video_clip.last
+        edges.push({
+          id: genId(`edge_${pid}`),
+          project_id: pid,
+          source_node_id: srcMaster.id,
+          target_node_id: nid,
+          edge_type: "last_frame",
+          sort_order: 1,
+          config: { source_port: "end_out" },
+        });
+        if (job.shot_id) wiredFlfShots.add(job.shot_id);
       }
     });
   } else if (masterNodes.length > 0) {
-    // 预置 2 个横向对齐的视频草稿节点（镜1 I2V + 尾段 FLF）
+    // 预置横向对齐的视频草稿节点（镜1 I2V + 已配首尾帧的 FLF 草稿）
     const firstM = masterNodes[0];
     const draft1Id = `node_${pid}_video_draft_1`;
     nodes.push({
@@ -833,13 +883,14 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
       project_id: pid,
       node_type: "video_clip",
       ref_id: "",
-      label: `${firstM.shot.code} 起势镜头 · I2V 草稿`,
+      label: firstM.hasLockedPair ? `${firstM.shot.code} · FLF 首尾帧草稿` : `${firstM.shot.code} 起势镜头 · I2V 草稿`,
       pos_x: 60,
       pos_y: 660,
       config: {
         shot_id: firstM.shot.id,
-        engine: "runway:gen4.5",
-        duration: 5,
+        shot_code: firstM.shot.code,
+        engine: firstM.hasLockedPair ? "fal:veo3.1-flf" : "runway:gen4.5",
+        duration: firstM.hasLockedPair ? 6 : 5,
         prompt:
           firstM.shot.default_motion_prompt ||
           "Subtle handheld 35mm cinema breathing motion in warm 3200K travertine vestibule.",
@@ -858,55 +909,117 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
       sort_order: 1,
       config: {},
     });
+    if (firstM.hasLockedPair) {
+      edges.push({
+        id: genId(`edge_${pid}`),
+        project_id: pid,
+        source_node_id: firstM.node.id,
+        target_node_id: draft1Id,
+        edge_type: "last_frame",
+        sort_order: 1,
+        config: { source_port: "end_out" },
+      });
+      wiredFlfShots.add(firstM.shot.id);
+    }
 
-    if (masterNodes.length >= 2) {
-      const midIdx = Math.min(2, masterNodes.length - 2);
-      const mStart = masterNodes[midIdx];
-      const mEnd = masterNodes[midIdx + 1];
-      const draft2Id = `node_${pid}_video_draft_2`;
-      nodes.push({
-        id: draft2Id,
+    // 对其他已锁定首+尾双帧的分镜自动生成 FLF 衔接节点并接入 out + end_out
+    masterNodes.forEach((mItem) => {
+      if (!mItem.hasLockedPair || wiredFlfShots.has(mItem.shot.id)) return;
+      const flfId = `node_${pid}_video_flf_${mItem.shot.id}`;
+      const flfNode = {
+        id: flfId,
         project_id: pid,
         node_type: "video_clip",
         ref_id: "",
-        label: `${mStart.shot.code}→${mEnd.shot.code} 衔接 · FLF 草稿`,
-        pos_x: 60 + midIdx * 340,
+        label: `${mItem.shot.code} 首→尾 · FLF 衔接`,
+        pos_x: 60 + mItem.idx * 340,
         pos_y: 660,
         config: {
-          shot_id: mStart.shot.id,
+          shot_id: mItem.shot.id,
+          shot_code: mItem.shot.code,
           engine: "fal:veo3.1-flf",
           duration: 6,
           prompt:
-            mEnd.shot.default_motion_prompt ||
-            "Smooth 50mm-to-35mm cinema transition from mirror poise to walnut door golden bokeh.",
+            mItem.shot.default_motion_prompt ||
+            "Smooth 50mm luxury editorial cinema transition between locked start frame and locked end frame.",
           seed: null,
           status: "DRAFT",
           job_ids: [],
         },
-      });
-      videoNodeList.push({ node: nodes[nodes.length - 1] });
+      };
+      nodes.push(flfNode);
+      videoNodeList.push({ node: flfNode });
       edges.push({
         id: genId(`edge_${pid}`),
         project_id: pid,
-        source_node_id: mStart.node.id,
-        target_node_id: draft2Id,
+        source_node_id: mItem.node.id,
+        target_node_id: flfId,
         edge_type: "first_frame",
         sort_order: 1,
         config: {},
       });
-      if (mEnd.node.id !== mStart.node.id) {
-        edges.push({
-          id: genId(`edge_${pid}`),
-          project_id: pid,
-          source_node_id: mEnd.node.id,
-          target_node_id: draft2Id,
-          edge_type: "last_frame",
-          sort_order: 1,
-          config: {},
-        });
-      }
-    }
+      edges.push({
+        id: genId(`edge_${pid}`),
+        project_id: pid,
+        source_node_id: mItem.node.id,
+        target_node_id: flfId,
+        edge_type: "last_frame",
+        sort_order: 1,
+        config: { source_port: "end_out" },
+      });
+      wiredFlfShots.add(mItem.shot.id);
+    });
   }
+
+  // 若已有视频任务但某个已锁定首+尾双帧的分镜尚无视频节点，也自动生成 FLF 节点
+  masterNodes.forEach((mItem) => {
+    if (!mItem.hasLockedPair || wiredFlfShots.has(mItem.shot.id)) return;
+    const existingVid = videoNodeList.find((v) => v.node.node_type === "video_clip" && v.node.config?.shot_id === mItem.shot.id);
+    if (existingVid) return;
+    const flfId = `node_${pid}_video_flf_${mItem.shot.id}`;
+    const flfNode = {
+      id: flfId,
+      project_id: pid,
+      node_type: "video_clip",
+      ref_id: "",
+      label: `${mItem.shot.code} 首→尾 · FLF 衔接`,
+      pos_x: 60 + mItem.idx * 340,
+      pos_y: 660,
+      config: {
+        shot_id: mItem.shot.id,
+        shot_code: mItem.shot.code,
+        engine: "fal:veo3.1-flf",
+        duration: 6,
+        prompt:
+          mItem.shot.default_motion_prompt ||
+          "Smooth 50mm luxury editorial cinema transition between locked start frame and locked end frame.",
+        seed: null,
+        status: "DRAFT",
+        job_ids: [],
+      },
+    };
+    nodes.push(flfNode);
+    videoNodeList.push({ node: flfNode });
+    edges.push({
+      id: genId(`edge_${pid}`),
+      project_id: pid,
+      source_node_id: mItem.node.id,
+      target_node_id: flfId,
+      edge_type: "first_frame",
+      sort_order: 1,
+      config: {},
+    });
+    edges.push({
+      id: genId(`edge_${pid}`),
+      project_id: pid,
+      source_node_id: mItem.node.id,
+      target_node_id: flfId,
+      edge_type: "last_frame",
+      sort_order: 1,
+      config: { source_port: "end_out" },
+    });
+    wiredFlfShots.add(mItem.shot.id);
+  });
 
   // 音频轨节点放在下方辅轨 (y = 960)
   const audioJobs = projJobs.filter(
@@ -1070,27 +1183,57 @@ function resolveNodeLiveInfo(node, projShots, projVars, projJobs, gs = null, act
       : v
       ? [v]
       : [];
-    const activeVar = v || shotVars.find((x) => x.status === "locked") || shotVars[0] || null;
-    const takesCount = Math.max(shotVars.length, Number(cfg.takes_count || 0), activeVar ? 1 : 0);
-    const manualOverride = Boolean(Number(activeVar?.manual_override ?? cfg.manual_override ?? 0));
-    const createdBy = activeVar?.created_by || cfg.created_by || "";
-    const lockedBy = activeVar?.locked_by || cfg.locked_by || "";
+    const startVars = shotVars.filter((x) => (x.frame_role || "start") !== "end");
+    const endVars = shotVars.filter((x) => x.frame_role === "end");
+
+    const activeStartVar =
+      (cfg.start_variant_id && startVars.find((x) => x.id === cfg.start_variant_id)) ||
+      (v && (v.frame_role || "start") !== "end" ? v : null) ||
+      (shot?.locked_start_variant_id && startVars.find((x) => x.id === shot.locked_start_variant_id)) ||
+      startVars.find((x) => x.status === "locked") ||
+      startVars[0] ||
+      null;
+    const activeEndVar =
+      (cfg.end_variant_id && endVars.find((x) => x.id === cfg.end_variant_id)) ||
+      (shot?.locked_end_variant_id && endVars.find((x) => x.id === shot.locked_end_variant_id)) ||
+      endVars.find((x) => x.status === "locked") ||
+      endVars[0] ||
+      null;
+
+    const takesCount = Math.max(shotVars.length, Number(cfg.takes_count || 0), activeStartVar ? 1 : 0);
+    const startUrl = activeStartVar?.r2_url || cfg.start_r2_url || cfg.thumb_url || cfg.r2_url || "";
+    const endUrl = activeEndVar?.r2_url || cfg.end_r2_url || "";
+    const startStatus = activeStartVar?.status || cfg.start_status || cfg.status || "candidate";
+    const endStatus = activeEndVar?.status || cfg.end_status || "";
+    const hasLockedFlfPair = Boolean(startStatus === "locked" && endStatus === "locked" && endUrl);
+    const manualOverride = Boolean(
+      Number(activeStartVar?.manual_override ?? activeEndVar?.manual_override ?? cfg.manual_override ?? 0)
+    );
+    const createdBy = activeStartVar?.created_by || cfg.created_by || "";
+    const lockedBy = activeStartVar?.locked_by || cfg.locked_by || "";
     return {
-      thumbUrl: activeVar?.r2_url || cfg.thumb_url || cfg.r2_url || "",
-      mediaKind: activeVar?.r2_url || cfg.thumb_url || cfg.r2_url ? "image" : "none",
-      r2Url: activeVar?.r2_url || cfg.thumb_url || cfg.r2_url || "",
-      subtitle: shot ? `${shot.code} · ${shot.lip_state || ""}` : cfg.shot_code || "分镜槽位",
-      status: activeVar?.status || cfg.status || "candidate",
-      qcStatus: activeVar?.qc_status || cfg.qc_status || "ok",
-      seed: activeVar?.seed ?? cfg.seed ?? null,
-      costUsd: activeVar?.estimated_cost_usd ?? cfg.estimated_cost_usd ?? 0,
+      thumbUrl: startUrl,
+      mediaKind: startUrl ? "image" : "none",
+      r2Url: startUrl,
+      subtitle: shot ? `${shot.code} · ${shot.lip_state || ""}` : cfg.shot_code || "分镜帧",
+      status: startStatus,
+      qcStatus: activeStartVar?.qc_status || cfg.qc_status || "ok",
+      seed: activeStartVar?.seed ?? cfg.seed ?? null,
+      costUsd: activeStartVar?.estimated_cost_usd ?? cfg.estimated_cost_usd ?? 0,
       takesCount,
       shotVars,
+      startVars,
+      endVars,
+      endEntity: activeEndVar || null,
+      endR2Url: endUrl,
+      endThumbUrl: endUrl,
+      endStatus,
+      hasLockedFlfPair,
       manualOverride,
       createdBy,
       lockedBy,
       isRunning: false,
-      entity: activeVar || null,
+      entity: activeStartVar || null,
       shot,
     };
   }
@@ -1176,6 +1319,119 @@ function resolveNodeLiveInfo(node, projShots, projVars, projJobs, gs = null, act
 }
 
 /**
+ * 当某分镜同时锁定首帧 + 尾帧时，自动将本镜 out -> video_clip.first、end_out -> video_clip.last，
+ * 并高亮切换为 FLF 首尾帧衔接模式（若尚无视频节点则自动在下方轨道新建草稿节点并汇入 FCP）。
+ */
+function autoWireShotFlfIfReady(shotId, masterNode, gs, activeProj, projShots, projVars, projJobs) {
+  if (!masterNode || !gs || !activeProj) return null;
+  const live = resolveNodeLiveInfo(masterNode, projShots, projVars, projJobs, gs, activeProj);
+  if (!live.hasLockedFlfPair) return null;
+
+  const pid = activeProj.id;
+  const shot = live.shot || projShots.find((s) => s.id === shotId);
+  const shotCode = shot?.code || masterNode.config?.shot_code || "分镜";
+
+  // 查找已连入或归属本分镜的 video_clip 节点
+  let vidNode = gs.nodes.find(
+    (n) =>
+      n.node_type === "video_clip" &&
+      (gs.edges.some((e) => e.source_node_id === masterNode.id && e.target_node_id === n.id && e.edge_type === "first_frame") ||
+        (shotId && n.config?.shot_id === shotId))
+  );
+
+  if (!vidNode) {
+    const flfId = `node_${pid}_video_flf_${shotId || masterNode.id}`;
+    vidNode = {
+      id: flfId,
+      project_id: pid,
+      node_type: "video_clip",
+      ref_id: "",
+      label: `${shotCode} 首→尾 · FLF 衔接`,
+      pos_x: Math.round(masterNode.pos_x),
+      pos_y: 660,
+      config: {
+        shot_id: shotId || "",
+        shot_code: shotCode,
+        engine: "fal:veo3.1-flf",
+        duration: 6,
+        prompt:
+          shot?.default_motion_prompt ||
+          "Smooth 50mm luxury editorial cinema transition between locked start frame and locked end frame.",
+        seed: null,
+        status: "DRAFT",
+        job_ids: [],
+      },
+    };
+    gs.nodes.push(vidNode);
+
+    const fcpNode = gs.nodes.find((n) => n.node_type === "fcp_output");
+    if (fcpNode) {
+      const seqCnt = gs.edges.filter((e) => e.target_node_id === fcpNode.id && e.edge_type === "sequence_next").length;
+      gs.edges.push({
+        id: genId(`edge_${pid}`),
+        project_id: pid,
+        source_node_id: vidNode.id,
+        target_node_id: fcpNode.id,
+        edge_type: "sequence_next",
+        sort_order: seqCnt + 1,
+        config: {},
+      });
+    }
+  }
+
+  // 确保存在 first_frame (out -> first)
+  const hasFirst = gs.edges.some(
+    (e) => e.source_node_id === masterNode.id && e.target_node_id === vidNode.id && e.edge_type === "first_frame"
+  );
+  if (!hasFirst) {
+    gs.edges = gs.edges.filter((e) => !(e.target_node_id === vidNode.id && e.edge_type === "first_frame"));
+    gs.edges.push({
+      id: genId(`edge_${pid}`),
+      project_id: pid,
+      source_node_id: masterNode.id,
+      target_node_id: vidNode.id,
+      edge_type: "first_frame",
+      sort_order: 1,
+      config: {},
+    });
+  }
+
+  // 确保存在 last_frame (end_out -> last)
+  const hasEndOutLast = gs.edges.some(
+    (e) =>
+      e.source_node_id === masterNode.id &&
+      e.target_node_id === vidNode.id &&
+      e.edge_type === "last_frame" &&
+      e.config?.source_port === "end_out"
+  );
+  if (!hasEndOutLast) {
+    gs.edges = gs.edges.filter((e) => !(e.target_node_id === vidNode.id && e.edge_type === "last_frame"));
+    gs.edges.push({
+      id: genId(`edge_${pid}`),
+      project_id: pid,
+      source_node_id: masterNode.id,
+      target_node_id: vidNode.id,
+      edge_type: "last_frame",
+      sort_order: 1,
+      config: { source_port: "end_out" },
+    });
+  }
+
+  // 若视频节点尚未提交，自动切到 FLF 优先推荐引擎
+  const flfEngines = ["fal:veo3.1-flf", "fal:kling-v3-pro", "runway:gen4.5", "runway:gen4_turbo"];
+  if (!vidNode.ref_id || vidNode.config?.status === "DRAFT") {
+    if (!flfEngines.includes(vidNode.config?.engine)) {
+      vidNode.config = { ...(vidNode.config || {}), engine: "fal:veo3.1-flf" };
+    }
+    if (!String(vidNode.label || "").includes("FLF")) {
+      vidNode.label = `${shotCode} 首→尾 · FLF 衔接`;
+    }
+  }
+  gs.unsaved = true;
+  return vidNode;
+}
+
+/**
  * 依据进入某 video_clip 节点的语义连线，零 URL 自动推断生成模式与多视角参考输入源
  */
 function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, activeProj = null) {
@@ -1194,7 +1450,23 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, active
   const extendNode = extendNodes[0] || null;
 
   const firstInfo = firstNode ? resolveNodeLiveInfo(firstNode, projShots, projVars, projJobs, gs, activeProj) : null;
-  const lastInfo = lastNode ? resolveNodeLiveInfo(lastNode, projShots, projVars, projJobs, gs, activeProj) : null;
+  let lastInfo = lastNode ? resolveNodeLiveInfo(lastNode, projShots, projVars, projJobs, gs, activeProj) : null;
+  const isSameShotEndPort = Boolean(
+    lastNode &&
+      lastNode.node_type === "master_image" &&
+      (lastEdge?.config?.source_port === "end_out" || (firstNode && lastNode.id === firstNode.id))
+  );
+  if (isSameShotEndPort && lastInfo) {
+    const resolvedEndUrl = lastInfo.endR2Url || lastInfo.r2Url;
+    lastInfo = {
+      ...lastInfo,
+      thumbUrl: lastInfo.endThumbUrl || lastInfo.thumbUrl,
+      r2Url: resolvedEndUrl,
+      mediaKind: resolvedEndUrl ? "image" : "none",
+      entity: lastInfo.endEntity || lastInfo.entity,
+      isEndFrameSlot: true,
+    };
+  }
   const extendInfo = extendNode ? resolveNodeLiveInfo(extendNode, projShots, projVars, projJobs, gs, activeProj) : null;
 
   const refInfos = refEdges
@@ -1237,10 +1509,14 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, active
     lockedModel = true;
   } else if (firstNode && lastNode) {
     mode = "flf";
-    modeTitle = refNodes.length > 0 ? "首尾帧衔接模式 (FLF + 参考)" : "首尾帧衔接模式 (FLF)";
+    modeTitle = isSameShotEndPort
+      ? "FLF 首尾帧衔接模式（同镜首→尾）"
+      : refNodes.length > 0
+      ? "FLF 首尾帧衔接模式 (+ 参考)"
+      : "FLF 首尾帧衔接模式";
     badgeCls = "ws-badge-gold";
     defaultModel = "fal:veo3.1-flf";
-    allowedModels = ["fal:veo3.1-flf", "runway:gen4.5", "runway:gen4_turbo", "fal:kling-v3-pro"];
+    allowedModels = ["fal:veo3.1-flf", "fal:kling-v3-pro", "runway:gen4.5", "runway:gen4_turbo"];
   } else if (firstNode) {
     mode = "i2v";
     modeTitle = refNodes.length > 0 ? "单帧 I2V 模式 (+ 参考)" : "单帧 I2V 模式";
@@ -1257,6 +1533,7 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, active
     allowedModels,
     lockedModel,
     isFromLiveFootage,
+    isSameShotEndPort,
     firstEdge,
     lastEdge,
     extendEdge,
@@ -1703,12 +1980,17 @@ function renderNodeCardHtml(node, gs, projShots, projVars, projJobs, activeProj 
     const takesNum = Number(live.takesCount || 0);
     if (isBlackFrame) {
       semanticBadgeHtml = `<span class="ws-badge ws-badge-err" style="font-size:10px;padding:1px 7px;">⚠ 黑帧拦截</span>`;
+    } else if (live.hasLockedFlfPair) {
+      semanticBadgeHtml = `<span class="ws-badge ws-badge-gold" style="font-size:10px;padding:1px 7px;">✦ FLF 双帧定稿</span>`;
     } else if (live.status === "locked") {
-      semanticBadgeHtml = `<span class="ws-badge ws-badge-ok" style="font-size:10px;padding:1px 7px;">✓ 已定稿</span>`;
+      semanticBadgeHtml = `<span class="ws-badge ws-badge-ok" style="font-size:10px;padding:1px 7px;">✓ 首帧定稿</span>`;
     } else if (!live.thumbUrl) {
-      semanticBadgeHtml = `<span class="ws-badge ws-badge-warn" style="font-size:10px;padding:1px 7px;">待生成母板</span>`;
+      semanticBadgeHtml = `<span class="ws-badge ws-badge-warn" style="font-size:10px;padding:1px 7px;">待生成分镜帧</span>`;
     }
-    semanticBadgeHtml += `<span class="ws-badge ws-badge-gold mono" style="font-size:10px;padding:1px 7px;" title="点击节点在右侧切换历史变体">${takesNum} Takes</span>`;
+    if (live.endThumbUrl && !live.hasLockedFlfPair) {
+      semanticBadgeHtml += `<span class="ws-badge" style="font-size:10px;padding:1px 6px;">尾帧候选</span>`;
+    }
+    semanticBadgeHtml += `<span class="ws-badge ws-badge-gold mono" style="font-size:10px;padding:1px 7px;" title="点击节点在右侧切换首帧/尾帧历史变体">${takesNum} Takes</span>`;
   } else if (node.node_type === "fcp_output") {
     const seqCount = gs.edges.filter((e) => e.target_node_id === node.id && e.edge_type === "sequence_next").length;
     const audCount = gs.edges.filter((e) => e.target_node_id === node.id && e.edge_type === "audio_track").length;
@@ -1725,7 +2007,33 @@ function renderNodeCardHtml(node, gs, projShots, projVars, projJobs, activeProj 
   }
 
   let thumbHtml = "";
-  if (live.mediaKind === "image" && live.thumbUrl) {
+  if (node.node_type === "master_image") {
+    const startSlotHtml = live.thumbUrl
+      ? `<div class="ng-flf-slot ${live.status === "locked" ? "is-locked" : ""}">
+           <img src="${escHtml(toThumbUrl(live.thumbUrl, 320))}" data-health-probe="${escHtml(live.thumbUrl)}" alt="首帧" draggable="false" loading="lazy" decoding="async" />
+           <span class="ng-flf-tag">首帧${live.status === "locked" ? " ★" : ""}</span>
+           ${isBlackFrame ? `<div class="ng-thumb-qc-mask">QC 黑帧</div>` : ""}
+         </div>`
+      : `<div class="ng-flf-slot ng-flf-slot-empty">
+           <span class="text-xxs text-gold">首帧</span>
+           <span style="font-size:9px;color:var(--ws-muted);">待生成</span>
+         </div>`;
+    const endSlotHtml = live.endThumbUrl
+      ? `<div class="ng-flf-slot ${live.endStatus === "locked" ? "is-locked" : ""}">
+           <img src="${escHtml(toThumbUrl(live.endThumbUrl, 320))}" data-health-probe="${escHtml(live.endThumbUrl)}" alt="尾帧" draggable="false" loading="lazy" decoding="async" />
+           <span class="ng-flf-tag ng-flf-tag-end">尾帧${live.endStatus === "locked" ? " ★" : ""}</span>
+         </div>`
+      : `<div class="ng-flf-slot ng-flf-slot-empty">
+           <span class="text-xxs text-muted">尾帧(可选)</span>
+           <span style="font-size:9px;color:var(--ws-gold);">+ 衍生尾帧</span>
+         </div>`;
+    thumbHtml = `
+      <div class="ng-flf-pair">
+        ${startSlotHtml}
+        <span class="ng-flf-arrow" title="首帧 → 尾帧 (FLF)">→</span>
+        ${endSlotHtml}
+      </div>`;
+  } else if (live.mediaKind === "image" && live.thumbUrl) {
     thumbHtml = `
       <div class="graph-node-thumb ${live.containThumb ? "is-contain" : ""}">
         <img src="${escHtml(toThumbUrl(live.thumbUrl, 480))}" data-health-probe="${escHtml(live.thumbUrl)}" alt="${escHtml(node.label)}" draggable="false" loading="lazy" decoding="async" />
@@ -1743,12 +2051,6 @@ function renderNodeCardHtml(node, gs, projShots, projVars, projJobs, activeProj 
       <div class="graph-node-thumb ng-thumb-placeholder">
         <span class="text-xs" style="color:#9EE6CE;">🎥 实拍原片</span>
         <span class="text-xxs text-muted">可直连 FCP 或 Aleph 2.0 换景</span>
-      </div>`;
-  } else if (node.node_type === "master_image") {
-    thumbHtml = `
-      <div class="graph-node-thumb ng-thumb-placeholder">
-        <span class="text-xs text-gold">▣ ${escHtml(node.config?.shot_code || "分镜")}</span>
-        <span class="text-xxs text-muted">点击节点按连线多图生成</span>
       </div>`;
   } else if (node.node_type === "video_clip") {
     thumbHtml = `
@@ -2028,7 +2330,7 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
     "Subtle 50mm cinema push-in, warm 3200K travertine lighting, poised European arthouse atmosphere.";
 
   const shootoutEnabled = Boolean(cfg.shootout);
-  const flfWhitelist = ["fal:veo3.1-flf", "runway:gen4.5", "runway:gen4_turbo", "fal:kling-v3-pro"];
+  const flfWhitelist = ["fal:veo3.1-flf", "fal:kling-v3-pro", "runway:gen4.5", "runway:gen4_turbo"];
   const candidatePool = sem.mode === "flf" ? flfWhitelist : sem.allowedModels;
   const shootoutCandidates = candidatePool.filter((k) => k !== activeModel);
   const shootoutModel =
@@ -2100,10 +2402,19 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
 
         ${
           sem.mode === "unwired"
-            ? `<div class="text-xs text-muted">请从上方分镜槽位、实拍素材、视频或产品/场景参考节点的输出端口拖线至本节点的输入端口，系统将自动解析云端资产。</div>`
+            ? `<div class="text-xs text-muted">请从上方分镜帧、实拍素材、视频或资产母版节点的输出端口拖线至本节点的输入端口，系统将自动解析云端资产。</div>`
             : `<div class="stack-sm">
-                ${sem.firstNode ? renderSlotChip("首帧母板", sem.firstNode, sem.firstInfo, sem.firstEdge.id) : ""}
-                ${sem.lastNode ? renderSlotChip("尾帧母板", sem.lastNode, sem.lastInfo, sem.lastEdge.id) : ""}
+                ${sem.firstNode ? renderSlotChip("首帧 Start Frame", sem.firstNode, sem.firstInfo, sem.firstEdge.id) : ""}
+                ${
+                  sem.lastNode
+                    ? renderSlotChip(
+                        sem.isSameShotEndPort ? "尾帧 End Frame（本镜衍生）" : "尾帧 End Frame（跨镜衔接）",
+                        sem.lastNode,
+                        sem.lastInfo,
+                        sem.lastEdge.id
+                      )
+                    : ""
+                }
                 ${
                   sem.extendNode
                     ? renderSlotChip(
@@ -2399,10 +2710,12 @@ function renderLiveFootageInspectorHtml(node, live, gs, activeProj, projShots) {
 
 function renderMasterInspectorHtml(node, live, gs, activeProj, projShots, projVars, projJobs) {
   const v = live.entity;
+  const endV = live.endEntity;
   const cfg = node.config || {};
   const isBlack = live.qcStatus === "black_frame";
   const isWarn = live.qcStatus === "warning";
-  const shotVars = Array.isArray(live.shotVars) ? live.shotVars : [];
+  const startVars = Array.isArray(live.startVars) ? live.startVars : [];
+  const endVars = Array.isArray(live.endVars) ? live.endVars : [];
 
   const previewAgg = aggregateIncomingRefsForMaster(node, gs, activeProj, projShots, projVars, projJobs, 4);
   const defaultEngine = previewAgg.allRefs.length >= 2 ? "fal:flux-kontext-multi" : "fal:flux-kontext";
@@ -2419,12 +2732,13 @@ function renderMasterInspectorHtml(node, live, gs, activeProj, projShots, projVa
   const allPresets = Array.isArray(state.presets) && state.presets.length > 0 ? state.presets : FALLBACK_PRESETS;
   const imgPresets = allPresets.filter((p) => p.scope === "image" || p.scope === "global");
   const promptVal = cfg.prompt || v?.prompt || live.shot?.title || "";
+  const derivePoseVal = cfg.derive_end_pose || "";
 
   return `
     <div class="stack-md">
       <div class="flex-row justify-between" style="gap:8px;">
         <div style="min-width:0;">
-          <div class="text-xxs text-muted">一镜一槽位 · 4 语义参考输入</div>
+          <div class="text-xxs text-muted">分镜帧双槽位 · 首帧 + 可选尾帧 (FLF)</div>
           <h4 style="font-size:15px;" class="text-ivory">${escHtml(node.label)}</h4>
         </div>
         <span class="cost-pill" id="ngMasterCostPill">预估 $${totalCost.toFixed(2)}</span>
@@ -2444,49 +2758,136 @@ function renderMasterInspectorHtml(node, live, gs, activeProj, projShots, projVa
           : ""
       }
 
-      ${
-        live.thumbUrl
-          ? `<div style="border-radius:10px;overflow:hidden;border:1px solid var(--ws-border);background:#0D0B0A;">
-              <img src="${escHtml(toThumbUrl(live.thumbUrl, 600))}" alt="${escHtml(node.label)}" style="width:100%;max-height:200px;object-fit:contain;display:block;" />
-            </div>`
-          : ""
-      }
+      <!-- 首帧 ──→ 尾帧(可选) 双定稿槽位 -->
+      <div class="ws-panel-subtle stack-sm">
+        <div class="flex-row justify-between flex-wrap" style="gap:6px;">
+          <span class="text-xs text-gold" style="font-weight:600;">首帧 Start ──→ 尾帧 End（可选）双定稿槽位</span>
+          ${
+            live.hasLockedFlfPair
+              ? `<span class="ws-badge ws-badge-gold" style="font-size:10px;">✦ FLF 首尾帧就绪</span>`
+              : `<span class="text-xxs text-muted">双帧均锁定后自动连线 FLF</span>`
+          }
+        </div>
 
-      <!-- 历史候选变体收纳与切换（一镜一槽位去噪） -->
-      ${
-        shotVars.length > 0
-          ? `<div class="ws-panel-subtle stack-sm">
-              <div class="flex-row justify-between">
-                <span class="text-xs text-gold" style="font-weight:600;">历史候选变体切换（${shotVars.length} Takes）</span>
-                ${
-                  v?.id && v.status !== "locked"
-                    ? `<button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="ngQuickLockVarBtn" data-var-id="${escHtml(v.id)}" style="padding:2px 8px;font-size:11px;">★ 锁定当前版</button>`
-                    : `<span class="ws-badge ws-badge-ok" style="font-size:10px;">★ 已定稿</span>`
-                }
-              </div>
-              <div class="ng-takes-strip">
-                ${shotVars
-                  .map((sv) => {
-                    const isCur = sv.id === (v?.id || node.ref_id);
-                    return `
-                      <button type="button"
-                              class="ng-take-thumb ${isCur ? "is-active" : ""} ${sv.status === "locked" ? "is-locked" : ""}"
-                              data-ng-switch-take="${escHtml(sv.id)}"
-                              title="切换至 v${sv.version}${sv.status === "locked" ? " (已定稿)" : ""} · ${escHtml(sv.tweak_note || "")}">
-                        <img src="${escHtml(toThumbUrl(sv.r2_url, 180))}" alt="v${sv.version}" loading="lazy" />
-                        <span class="ng-take-badge">v${sv.version}${sv.status === "locked" ? " ★" : ""}</span>
-                      </button>`;
-                  })
-                  .join("")}
-              </div>
-            </div>`
-          : ""
-      }
+        <div class="ng-flf-inspector-grid">
+          <!-- 首帧槽位 -->
+          <div class="ng-flf-inspector-slot ${live.status === "locked" ? "is-locked" : ""}">
+            <div class="flex-row justify-between" style="gap:4px;">
+              <span class="text-xxs text-gold" style="font-weight:600;">首帧 Start</span>
+              ${
+                v?.id && live.status !== "locked"
+                  ? `<button type="button" class="ws-btn ws-btn-gold ws-btn-sm" data-ng-lock-var="${escHtml(v.id)}" data-frame-role="start" style="padding:1px 6px;font-size:10px;">★ 锁定首帧</button>`
+                  : live.status === "locked"
+                  ? `<span class="ws-badge ws-badge-ok" style="font-size:9.5px;padding:1px 5px;">★ 已锁</span>`
+                  : `<span class="text-xxs text-muted">待生成</span>`
+              }
+            </div>
+            ${
+              live.thumbUrl
+                ? `<div class="ng-flf-inspector-thumb"><img src="${escHtml(toThumbUrl(live.thumbUrl, 360))}" alt="首帧" /></div>`
+                : `<div class="ng-flf-inspector-thumb ng-flf-slot-empty"><span class="text-xxs text-muted">尚无首帧</span></div>`
+            }
+            <div class="text-xxs text-muted">${v ? `v${v.version}` : "未生成"} · 候选 ${startVars.length}</div>
+          </div>
 
-      <!-- 4 语义输入槽位状态（人物 + SKU + 场景 + 上一镜） -->
+          <div class="ng-flf-inspector-arrow">→</div>
+
+          <!-- 尾帧槽位 -->
+          <div class="ng-flf-inspector-slot ${live.endStatus === "locked" ? "is-locked" : ""}">
+            <div class="flex-row justify-between" style="gap:4px;">
+              <span class="text-xxs" style="color:#E7C37B;font-weight:600;">尾帧 End</span>
+              ${
+                endV?.id && live.endStatus !== "locked"
+                  ? `<button type="button" class="ws-btn ws-btn-gold ws-btn-sm" data-ng-lock-var="${escHtml(endV.id)}" data-frame-role="end" style="padding:1px 6px;font-size:10px;">★ 锁定尾帧</button>`
+                  : live.endStatus === "locked"
+                  ? `<span class="ws-badge ws-badge-ok" style="font-size:9.5px;padding:1px 5px;">★ 已锁</span>`
+                  : `<span class="text-xxs text-muted">可选</span>`
+              }
+            </div>
+            ${
+              live.endThumbUrl
+                ? `<div class="ng-flf-inspector-thumb"><img src="${escHtml(toThumbUrl(live.endThumbUrl, 360))}" alt="尾帧" /></div>`
+                : `<div class="ng-flf-inspector-thumb ng-flf-slot-empty"><span class="text-xxs text-muted">未配尾帧</span></div>`
+            }
+            <div class="text-xxs text-muted">${endV ? `v${endV.version}` : "未衍生"} · 候选 ${endVars.length}</div>
+          </div>
+        </div>
+
+        <!-- 首帧历史候选 -->
+        ${
+          startVars.length > 0
+            ? `<div class="stack-xs">
+                <div class="text-xxs text-muted">首帧历史变体（${startVars.length}）</div>
+                <div class="ng-takes-strip">
+                  ${startVars
+                    .map((sv) => {
+                      const isCur = sv.id === (v?.id || node.ref_id);
+                      return `
+                        <button type="button"
+                                class="ng-take-thumb ${isCur ? "is-active" : ""} ${sv.status === "locked" ? "is-locked" : ""}"
+                                data-ng-switch-take="${escHtml(sv.id)}"
+                                data-frame-role="start"
+                                title="切换首帧至 v${sv.version}${sv.status === "locked" ? " (已定稿)" : ""}">
+                          <img src="${escHtml(toThumbUrl(sv.r2_url, 180))}" alt="首帧 v${sv.version}" loading="lazy" />
+                          <span class="ng-take-badge">首 v${sv.version}${sv.status === "locked" ? " ★" : ""}</span>
+                        </button>`;
+                    })
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+
+        <!-- 尾帧历史候选 -->
+        ${
+          endVars.length > 0
+            ? `<div class="stack-xs">
+                <div class="text-xxs text-muted">尾帧历史变体（${endVars.length}）</div>
+                <div class="ng-takes-strip">
+                  ${endVars
+                    .map((ev) => {
+                      const isCur = ev.id === endV?.id;
+                      return `
+                        <button type="button"
+                                class="ng-take-thumb ${isCur ? "is-active" : ""} ${ev.status === "locked" ? "is-locked" : ""}"
+                                data-ng-switch-take="${escHtml(ev.id)}"
+                                data-frame-role="end"
+                                title="切换尾帧至 v${ev.version}${ev.status === "locked" ? " (已定稿)" : ""}">
+                          <img src="${escHtml(toThumbUrl(ev.r2_url, 180))}" alt="尾帧 v${ev.version}" loading="lazy" />
+                          <span class="ng-take-badge">尾 v${ev.version}${ev.status === "locked" ? " ★" : ""}</span>
+                        </button>`;
+                    })
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+      </div>
+
+      <!-- 基于本镜首帧一键衍生尾帧（Flux Kontext 锁脸/锁服装，仅改动作终点姿态） -->
+      <div class="ws-panel-subtle stack-sm" style="border-color:rgba(222,186,118,0.34);">
+        <div class="flex-row justify-between" style="gap:6px;">
+          <span class="text-xs text-gold" style="font-weight:600;">✦ 基于本镜首帧一键衍生尾帧</span>
+          <span class="ws-badge" style="font-size:10px;">fal:flux-kontext · $0.04</span>
+        </div>
+        <div class="text-xxs text-muted">
+          自动锁定本镜首帧的模特面部、妆发、服装与 3200K 光影，仅改变动作终点姿态；生成并锁定尾帧后，视频节点自动切换为 <b>FLF 首尾帧衔接模式</b>。
+        </div>
+        <div class="flex-row flex-wrap" style="gap:4px;">
+          <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-ng-endpose-preset="She has finished pressing her luminous satin red lips together, lowers her hand gracefully out of frame, and holds a calm composed gaze into the mirror.">抿唇定场收手</button>
+          <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-ng-endpose-preset="She opens the heavy dark walnut vestibule door halfway and turns slightly to step out toward warm golden theater foyer chandelier bokeh.">推门步入金色散景</button>
+          <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-ng-endpose-preset="Her fingers smoothly slide out the stepped mirror-gold inner lipstick cylinder from the slender ivory porcelain square outer case, revealing the sculpted satin true-red bullet.">抽出亮金内管露膏体</button>
+        </div>
+        <textarea id="ngDeriveEndPoseInput" class="ws-textarea" rows="2" placeholder="描述本镜动作终点姿态（例如：手从唇边收回，抬眼凝视镜中自己，嘴角保持克制高定神态）…">${escHtml(derivePoseVal)}</textarea>
+        <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="ngDeriveEndFrameBtn" ${!v?.id && !live.thumbUrl ? "disabled" : ""}>
+          ✦ 基于首帧一键衍生尾帧（Flux Kontext）
+        </button>
+      </div>
+
+      <!-- 4 语义输入槽位状态（人物 + SKU + 场景 + 妆造继承） -->
       <div class="ws-panel-subtle stack-sm">
         <div class="flex-row justify-between">
-          <span class="text-xs text-gold" style="font-weight:600;">已接入 4 语义参考端口</span>
+          <span class="text-xs text-gold" style="font-weight:600;">已接入资产母版参考端口</span>
           <span class="text-xxs text-muted">实传 ${agg.cappedRefs.length}/${maxRefs} 张</span>
         </div>
         ${agg.bySlot
@@ -2513,7 +2914,7 @@ function renderMasterInspectorHtml(node, live, gs, activeProj, projShots, projVa
                     </div>
                     ${
                       isPack
-                        ? `<button type="button" class="ws-btn ws-btn-surface ws-btn-sm" data-ng-select-edge="${escHtml(edge.id)}" title="为本分镜精准勾选此图集的具体视角">选图(${urls.length})</button>`
+                        ? `<button type="button" class="ws-btn ws-btn-surface ws-btn-sm" data-ng-select-edge="${escHtml(edge.id)}" title="为本分镜精准勾选此资产母版图集的具体视角">选图(${urls.length})</button>`
                         : ""
                     }
                     <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-ng-remove-edge="${escHtml(edge.id)}" title="断开此参考连线">×</button>
@@ -2546,9 +2947,9 @@ function renderMasterInspectorHtml(node, live, gs, activeProj, projShots, projVa
         }
       </div>
 
-      <!-- 直接在画布生成 / 重绘 / 双模型盲测 -->
+      <!-- 直接在画布生成 / 重绘分镜首帧 -->
       <div class="ws-panel-subtle stack-sm">
-        <div class="text-xs text-gold" style="font-weight:600;">按连线参考生成 / 重绘本镜母板</div>
+        <div class="text-xs text-gold" style="font-weight:600;">按资产母版连线生成 / 重绘本镜首帧</div>
         <select id="ngMasterEngineSelect" class="ws-select" style="font-size:12px;">
           ${Object.entries(IMAGE_MODEL_CATALOG)
             .map(
@@ -2560,7 +2961,7 @@ function renderMasterInspectorHtml(node, live, gs, activeProj, projShots, projVa
 
         <div class="preset-bar">
           <select id="ngMasterPresetSelect" class="ws-select" style="flex:1;min-width:140px;padding:5px 8px;font-size:12px;">
-            <option value="">+ 追加望舒母板预设词…</option>
+            <option value="">+ 追加望舒分镜帧预设词…</option>
             ${imgPresets
               .map((p) => `<option value="${escHtml(p.prompt_text)}">[${escHtml(p.category)}] ${escHtml(p.title)}</option>`)
               .join("")}
@@ -2568,7 +2969,7 @@ function renderMasterInspectorHtml(node, live, gs, activeProj, projShots, projVa
           <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="ngMasterAppendPresetBtn">+ 追加</button>
         </div>
 
-        <textarea id="ngMasterPromptInput" class="ws-textarea" rows="3" placeholder="输入分镜画面描述（自动注入 EU-03 无沟下巴与 SKU 物理比例约束）…">${escHtml(promptVal)}</textarea>
+        <textarea id="ngMasterPromptInput" class="ws-textarea" rows="3" placeholder="输入分镜首帧画面描述（自动注入 EU-03 无沟下巴与 SKU 物理比例约束）…">${escHtml(promptVal)}</textarea>
 
         <div class="flex-row justify-between flex-wrap" style="gap:6px;">
           <div class="flex-row" style="gap:6px;">
@@ -2585,7 +2986,7 @@ function renderMasterInspectorHtml(node, live, gs, activeProj, projShots, projVa
         </div>
 
         <button type="button" class="ws-btn ws-btn-gold" id="ngSubmitMasterGenBtn">
-          ✦ 按连线参考生成 / 重绘母板 ($${totalCost.toFixed(2)})
+          ✦ 按连线参考生成 / 重绘分镜首帧 ($${totalCost.toFixed(2)})
         </button>
       </div>
 
@@ -3581,6 +3982,9 @@ function bindGraphInteractions(hostEl, activeProj, projShots, projVars, projJobs
           (ed) => ed.target_node_id === tgtNode.id && ed.edge_type === edgeType
         ).length;
 
+        const edgeCfg = {};
+        if (srcPort === "end_out") edgeCfg.source_port = "end_out";
+
         gs.edges.push({
           id: genId(`edge_${activeProj.id}`),
           project_id: activeProj.id,
@@ -3588,7 +3992,7 @@ function bindGraphInteractions(hostEl, activeProj, projShots, projVars, projJobs
           target_node_id: tgtNode.id,
           edge_type: edgeType,
           sort_order: sameTypeCount + 1,
-          config: {},
+          config: edgeCfg,
         });
 
         // 选中目标节点并展开检视台，立即展示自动推断结果
@@ -4293,63 +4697,247 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
     });
   }
 
-  // -------------------- C. 视觉母板节点：历史变体切换 / 多参考聚合生成 / 重绘 / 黑帧安全改写 --------------------
+  // -------------------- C. 分镜帧节点：首帧/尾帧双槽切换、独立锁定自动 FLF 连线、一键衍生尾帧、多参考生成 --------------------
   if (node.node_type === "master_image") {
     hostEl.querySelectorAll("[data-ng-switch-take]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const vid = btn.dataset.ngSwitchTake;
+        const role = btn.dataset.frameRole === "end" ? "end" : "start";
         const pickedVar = projVars.find((x) => x.id === vid) || state.variants.find((x) => x.id === vid);
         if (!pickedVar) return;
         const shotObj = projShots.find((s) => s.id === pickedVar.shot_id);
-        node.ref_id = pickedVar.id;
-        node.label = `${shotObj?.code || node.config?.shot_code || "分镜"} v${pickedVar.version}${pickedVar.status === "locked" ? " ★" : ""}`;
-        node.config = {
-          ...(node.config || {}),
-          version: pickedVar.version,
-          thumb_url: pickedVar.r2_url || "",
-          r2_url: pickedVar.r2_url || "",
-          status: pickedVar.status || "candidate",
-          seed: pickedVar.seed ?? null,
-          qc_status: pickedVar.qc_status || "ok",
-          prompt: pickedVar.prompt || node.config?.prompt || "",
-        };
+        const shotCode = shotObj?.code || node.config?.shot_code || "分镜";
+
+        if (role === "end") {
+          node.config = {
+            ...(node.config || {}),
+            end_variant_id: pickedVar.id,
+            end_r2_url: pickedVar.r2_url || "",
+            end_version: pickedVar.version,
+            end_status: pickedVar.status || "candidate",
+            has_end_frame: true,
+          };
+        } else {
+          node.ref_id = pickedVar.id;
+          node.label = `${shotCode} v${pickedVar.version}${
+            pickedVar.status === "locked" && node.config?.end_status === "locked"
+              ? " ★FLF"
+              : pickedVar.status === "locked"
+              ? " ★"
+              : ""
+          }`;
+          node.config = {
+            ...(node.config || {}),
+            version: pickedVar.version,
+            thumb_url: pickedVar.r2_url || "",
+            r2_url: pickedVar.r2_url || "",
+            status: pickedVar.status || "candidate",
+            start_variant_id: pickedVar.id,
+            start_r2_url: pickedVar.r2_url || "",
+            start_version: pickedVar.version,
+            start_status: pickedVar.status || "candidate",
+            seed: pickedVar.seed ?? null,
+            qc_status: pickedVar.qc_status || "ok",
+            prompt: pickedVar.prompt || node.config?.prompt || "",
+          };
+        }
         gs.dirtyNodeIds.add(node.id);
         gs.unsaved = true;
         rerender();
         await persistGraph(activeProj, gs, true, hostEl);
         rerender();
-        showToast(`已切换本槽位至 v${pickedVar.version}`, "info");
+        showToast(`已切换${role === "end" ? "尾帧" : "首帧"}至 v${pickedVar.version}`, "info");
       });
     });
 
-    hostEl.querySelector("#ngQuickLockVarBtn")?.addEventListener("click", async (e) => {
-      const vid = e.currentTarget.dataset.varId;
-      if (!vid) return;
-      const targetVar = projVars.find((x) => x.id === vid) || state.variants.find((x) => x.id === vid);
-      if (!targetVar) return;
-      try {
-        if (state.cloudMode) {
-          await apiCall("/variants/status", "POST", { variant_id: vid, status: "locked" });
-        }
-        state.variants.forEach((sv) => {
-          if (sv.shot_id === targetVar.shot_id) {
-            if (sv.id === vid) {
-              sv.status = "locked";
-              sv.manual_override = 1;
-              sv.locked_by = state.user?.username || "chris";
-            } else if (sv.status === "locked") {
-              sv.status = "candidate";
-            }
+    hostEl.querySelectorAll("[data-ng-lock-var]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const vid = btn.dataset.ngLockVar;
+        const role = btn.dataset.frameRole === "end" ? "end" : "start";
+        if (!vid) return;
+        const targetVar = projVars.find((x) => x.id === vid) || state.variants.find((x) => x.id === vid);
+        if (!targetVar) return;
+        try {
+          if (state.cloudMode) {
+            await apiCall("/variants/status", "POST", { variant_id: vid, status: "locked", frame_role: role });
           }
-        });
-        node.label = `${node.config?.shot_code || targetVar.shot_code || "分镜"} v${targetVar.version} ★`;
-        node.config = { ...(node.config || {}), status: "locked", manual_override: 1 };
-        if (!state.cloudMode) saveLocalDemoStore();
-        await persistGraph(activeProj, gs, true, hostEl);
-        showToast(`已将 ${node.label} 锁定为本镜定稿母板`, "success");
+          // 仅在同 (shot_id, frame_role) 范围内互斥锁定，首帧与尾帧互不覆盖
+          state.variants.forEach((sv) => {
+            const svRole = sv.frame_role === "end" ? "end" : "start";
+            if (sv.shot_id === targetVar.shot_id && svRole === role) {
+              if (sv.id === vid) {
+                sv.status = "locked";
+                sv.frame_role = role;
+                sv.manual_override = 1;
+                sv.locked_by = state.user?.username || "chris";
+              } else if (sv.status === "locked") {
+                sv.status = "candidate";
+              }
+            }
+          });
+
+          const shotObj = projShots.find((s) => s.id === targetVar.shot_id) || state.shots.find((s) => s.id === targetVar.shot_id);
+          if (shotObj) {
+            if (role === "end") shotObj.locked_end_variant_id = vid;
+            else shotObj.locked_start_variant_id = vid;
+          }
+
+          if (role === "end") {
+            node.config = {
+              ...(node.config || {}),
+              end_variant_id: vid,
+              end_r2_url: targetVar.r2_url || "",
+              end_version: targetVar.version,
+              end_status: "locked",
+              has_end_frame: true,
+              manual_override: 1,
+            };
+          } else {
+            node.ref_id = vid;
+            node.config = {
+              ...(node.config || {}),
+              start_variant_id: vid,
+              start_r2_url: targetVar.r2_url || "",
+              start_version: targetVar.version,
+              start_status: "locked",
+              status: "locked",
+              manual_override: 1,
+            };
+          }
+
+          const updatedLive = resolveNodeLiveInfo(node, projShots, projVars, projJobs, gs, activeProj);
+          const shotCode = shotObj?.code || node.config?.shot_code || "分镜";
+          const startVer = updatedLive.entity?.version || targetVar.version || 1;
+          node.config.has_locked_flf_pair = updatedLive.hasLockedFlfPair;
+          node.label = `${shotCode} v${startVer}${updatedLive.hasLockedFlfPair ? " ★FLF" : " ★"}`;
+
+          let autoWiredVid = null;
+          if (updatedLive.hasLockedFlfPair) {
+            autoWiredVid = autoWireShotFlfIfReady(targetVar.shot_id, node, gs, activeProj, projShots, projVars, projJobs);
+          }
+
+          if (!state.cloudMode) saveLocalDemoStore();
+          await persistGraph(activeProj, gs, true, hostEl);
+          showToast(
+            autoWiredVid
+              ? `已锁定${role === "end" ? "尾帧" : "首帧"}！本镜首+尾双帧定稿，已自动连线视频节点切换为 FLF 首尾帧衔接模式`
+              : `已将 v${targetVar.version} 锁定为本镜定稿${role === "end" ? "尾帧" : "首帧"}`,
+            "success"
+          );
+          rerender();
+        } catch (err) {
+          showToast(err.message || "定稿失败", "error");
+        }
+      });
+    });
+
+    // 基于本镜首帧一键衍生尾帧（Flux Kontext）
+    hostEl.querySelectorAll("[data-ng-endpose-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const box = hostEl.querySelector("#ngDeriveEndPoseInput");
+        if (box) {
+          box.value = btn.dataset.ngEndposePreset || "";
+          node.config.derive_end_pose = box.value;
+        }
+      });
+    });
+
+    hostEl.querySelector("#ngDeriveEndPoseInput")?.addEventListener("input", (e) => {
+      node.config.derive_end_pose = e.target.value;
+    });
+
+    hostEl.querySelector("#ngDeriveEndFrameBtn")?.addEventListener("click", async () => {
+      const liveInfo = resolveNodeLiveInfo(node, projShots, projVars, projJobs, gs, activeProj);
+      const startVar = liveInfo.entity;
+      const shotId = node.config?.shot_id || liveInfo.shot?.id || startVar?.shot_id || "";
+      if (!shotId || (!startVar?.id && !liveInfo.thumbUrl)) {
+        return showToast("请先为本分镜生成或选中一张首帧，再基于首帧衍生尾帧", "error");
+      }
+
+      const endPose = (hostEl.querySelector("#ngDeriveEndPoseInput")?.value || "").trim();
+      if (!endPose) {
+        return showToast("请先输入或点选一个尾帧动作终点姿态描述", "error");
+      }
+
+      const ciHits = checkBrandGuardrails(endPose);
+      if (ciHits.length > 0) {
+        return showToast(`尾帧描述触发望舒品牌红线拦截：${ciHits.join("、")}`, "error");
+      }
+
+      const okDerive = await openStudioConfirm({
+        title: "基于本镜首帧一键衍生尾帧（Flux Kontext）",
+        message: `基准首帧：${node.label}\n引擎：fal:flux-kontext（自动锁脸/锁妆发/锁服装/锁 3200K 光影，仅改动作终点姿态）\n终点姿态：${endPose.slice(0, 120)}\n预估费用：$0.04`,
+        confirmText: "确认衍生尾帧 ($0.04)",
+        cancelText: "取消",
+        tone: "gold",
+      });
+      if (!okDerive) return;
+
+      if (!state.cloudMode) {
+        // 本地演示模式：直接合成一条真实的 frame_role='end' 变体供即时预览与锁定测试
+        const existingEnds = state.variants.filter((x) => x.shot_id === shotId && x.frame_role === "end");
+        const nextVer = existingEnds.reduce((m, x) => Math.max(m, Number(x.version || 0)), 0) + 1;
+        const shotIdx = Math.max(0, projShots.findIndex((s) => s.id === shotId));
+        const nextShot = projShots[shotIdx + 1];
+        const nextShotVar = nextShot ? projVars.find((x) => x.shot_id === nextShot.id && x.r2_url) : null;
+        const demoEndUrl = nextShotVar?.r2_url || liveInfo.thumbUrl;
+        const newEndVar = {
+          id: genId("var_end"),
+          shot_id: shotId,
+          project_id: activeProj.id,
+          parent_variant_id: startVar?.id || "",
+          version: nextVer,
+          frame_role: "end",
+          status: "candidate",
+          qc_status: "ok",
+          r2_url: demoEndUrl,
+          prompt: `END FRAME derived from Start Frame: ${endPose}`,
+          tweak_note: `基于首帧衍生尾帧：${endPose.slice(0, 40)}`,
+          engine: "fal:flux-kontext",
+          estimated_cost_usd: 0.04,
+          created_by: state.user?.username || "chris",
+          created_at: new Date().toISOString(),
+        };
+        state.variants.push(newEndVar);
+        projVars.push(newEndVar);
+        node.config = {
+          ...(node.config || {}),
+          end_variant_id: newEndVar.id,
+          end_r2_url: newEndVar.r2_url,
+          end_version: newEndVar.version,
+          end_status: "candidate",
+          has_end_frame: true,
+          derive_end_pose: endPose,
+        };
+        saveLocalDemoStore();
+        showToast(`演示模式：已基于首帧衍生尾帧 v${nextVer}，点击「★ 锁定尾帧」即可自动连线 FLF！`, "success");
         rerender();
+        return;
+      }
+
+      const btn = hostEl.querySelector("#ngDeriveEndFrameBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "正在调用 Flux Kontext 衍生尾帧…";
+      }
+      try {
+        await apiCall("/shots/derive-end-frame", "POST", {
+          shot_id: shotId,
+          source_variant_id: startVar?.id || undefined,
+          end_pose_instruction: endPose,
+          count: 1,
+        });
+        node.config.derive_end_pose = endPose;
+        await persistGraph(activeProj, gs, true, hostEl);
+        showToast("已提交 Flux Kontext 尾帧衍生任务，出图后将自动填入本镜尾帧槽位", "success");
+        await refreshWorkspace(activeProj.id);
       } catch (err) {
-        showToast(err.message || "定稿失败", "error");
+        showToast(err.message || "衍生尾帧失败", "error");
+      } finally {
+        if (btn && btn.isConnected) {
+          btn.disabled = false;
+          btn.textContent = "✦ 基于首帧一键衍生尾帧（Flux Kontext）";
+        }
       }
     });
 

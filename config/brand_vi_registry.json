@@ -1,0 +1,50 @@
+[
+  {
+    "key": "01_wangshu_wordmark_gold",
+    "title": "WANGSHU 英文鎏金主字标（横版衬线）",
+    "usage": "视频片尾定版主标、海报横版主 Logo、管身英文标准字",
+    "transparent_rel": "cache/brand_vi/01_wangshu_wordmark_gold_transparent.png",
+    "orig_r2": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/brand/vi/20261214_223755_01_wangshu_wordmark_gold_orig.jpg",
+    "transparent_r2": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/brand/vi/20261214_223757_01_wangshu_wordmark_gold_transparent.png"
+  },
+  {
+    "key": "02_wangshu_seal_gold_single",
+    "title": "「望舒」单框鎏金印章（竖版）",
+    "usage": "与 WS-LIP-001 管身一致，适合浅色/暖瓷背景与高定片尾落款",
+    "transparent_rel": "cache/brand_vi/02_wangshu_seal_gold_single_transparent.png",
+    "orig_r2": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/brand/vi/20261214_223755_02_wangshu_seal_gold_single_orig.jpg",
+    "transparent_r2": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/brand/vi/20261214_223758_02_wangshu_seal_gold_single_transparent.png"
+  },
+  {
+    "key": "03_wangshu_seal_gold_double",
+    "title": "「望舒」双框鎏金印章（竖版）",
+    "usage": "更具仪式感的双线边框版，适合礼盒/品牌大片角落印记",
+    "transparent_rel": "cache/brand_vi/03_wangshu_seal_gold_double_transparent.png",
+    "orig_r2": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/brand/vi/20261214_223755_03_wangshu_seal_gold_double_orig.jpg",
+    "transparent_r2": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/brand/vi/20261214_223757_03_wangshu_seal_gold_double_transparent.png"
+  },
+  {
+    "key": "04_wangshu_seal_red_single",
+    "title": "「望舒」单框朱红印章（阳文·细框）",
+    "usage": "极简现代东方点睛红印，适合纯白/暖象牙瓷大片角标",
+    "transparent_rel": "cache/brand_vi/04_wangshu_seal_red_single_transparent.png",
+    "orig_r2": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/brand/vi/20261214_223755_04_wangshu_seal_red_single_orig.jpg",
+    "transparent_r2": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/brand/vi/20261214_223758_04_wangshu_seal_red_single_transparent.png"
+  },
+  {
+    "key": "05_wangshu_seal_red_double",
+    "title": "「望舒」双框朱红印章（阳文·双框）",
+    "usage": "传统印章层次感更强，适合节日/礼赠视觉主落款",
+    "transparent_rel": "cache/brand_vi/05_wangshu_seal_red_double_transparent.png",
+    "orig_r2": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/brand/vi/20261214_223755_05_wangshu_seal_red_double_orig.jpg",
+    "transparent_r2": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/brand/vi/20261214_223758_05_wangshu_seal_red_double_transparent.png"
+  },
+  {
+    "key": "06_wangshu_seal_red_inverse",
+    "title": "「望舒」朱红底白字印章（阴文·印泥质感）",
+    "usage": "高辨识度满底红印，适合纯白极简背景强聚焦点睛",
+    "transparent_rel": "cache/brand_vi/06_wangshu_seal_red_inverse_transparent.png",
+    "orig_r2": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/brand/vi/20261214_223755_06_wangshu_seal_red_inverse_orig.png",
+    "transparent_r2": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/brand/vi/20261214_223759_06_wangshu_seal_red_inverse_transparent.png"
+  }
+]

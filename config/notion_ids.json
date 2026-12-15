@@ -1,0 +1,16 @@
+{
+  "page_00_master_id": "4365ccb825118107a2b1f93665cb3a19",
+  "page_01_roles_id": "4365ccb82511814cb15ddd952e50105d",
+  "page_02_sop_id": "4365ccb8251181ae8930c48c00ecabc4",
+  "script_db_id": "4365ccb8-2511-8174-a617-fc5e1c1ecfbb",
+  "script_ds_id": "4365ccb8-2511-812c-a321-000bd3e84496",
+  "asset_db_id": "4365ccb8-2511-819d-ac98-e28c264fc2aa",
+  "asset_ds_id": "4365ccb8-2511-8181-a83b-000b4e6769ba",
+  "ref_db_id": "4365ccb8-2511-81bb-9be8-cbc82900a803",
+  "ref_ds_id": "4365ccb8-2511-81b2-b784-000bccf52321",
+  "model_db_id": "4365ccb8-2511-81cc-86e6-fe25b8a7dbd1",
+  "model_ds_id": "4365ccb8-2511-81f7-9de0-000be52d1d00",
+  "log_db_id": "4365ccb8-2511-815b-8b1b-e7d466861728",
+  "worklog_ds_id": "4365ccb8-2511-81ea-a90c-000b451d0465",
+  "sku_ds_id": "4365ccb8-2511-81bf-a46f-000b4dba0c08"
+}

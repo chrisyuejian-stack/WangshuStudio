@@ -1,0 +1,26 @@
+name = "wangshu-continuity-studio"
+pages_build_output_dir = "public"
+compatibility_date = "2025-04-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "wangshu-continuity-db"
+database_id = "e77d9eb9-f810-434b-a375-9413469a03aa"
+
+[[r2_buckets]]
+binding = "ASSETS_BUCKET"
+bucket_name = "beauty-content-hub"
+
+[vars]
+R2_PUBLIC_DOMAIN = "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev"
+NOTION_ASSET_DS_ID = "4365ccb8-2511-8181-a83b-000b4e6769ba"
+NOTION_SCRIPT_DB_ID = "4365ccb8-2511-8174-a617-fc5e1c1ecfbb"
+NOTION_SCRIPT_DS_ID = "4365ccb8-2511-812c-a321-000bd3e84496"
+NOTION_MODEL_DS_ID = "4365ccb8-2511-81f7-9de0-000be52d1d00"
+
+# 部署后通过 wrangler pages secret put 配置以下密钥（勿写明文进代码库）：
+# - STUDIO_USERS_JSON   : 多人账号密码 JSON
+# - AUTH_HMAC_SECRET    : 登录 Token 签名密钥
+# - FAL_KEY             : fal.ai API Key（驱动 Flux Kontext 批量母板生成与微调）
+# - RUNWAYML_API_SECRET : Runway API Secret（驱动 Gen-4.5 / Gen-4 Turbo / Aleph 2.0 视频化）
+# - NOTION_TOKEN        : Notion Integration Token（云端同步脚本/模特、CI 巡检回写、锁定成片入库）

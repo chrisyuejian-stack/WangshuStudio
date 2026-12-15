@@ -1,0 +1,26 @@
+{
+  "01_closed_front": {
+    "desc": "手持闭合正面比例参考（单手指尖轻捏 80.5mm 真实尺度）",
+    "r2_jpg_url": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/sku/WS-LIP-001/handheld-scale-refs/20261214_231102_WS-LIP-001_handheld_01_closed_front.jpg"
+  },
+  "02_closed_3quarter": {
+    "desc": "手持闭合半侧面比例参考（展示方管厚薄与指尖尺度）",
+    "r2_jpg_url": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/sku/WS-LIP-001/handheld-scale-refs/20261214_231108_WS-LIP-001_handheld_02_closed_3quarter.jpg"
+  },
+  "03_closed_tilted": {
+    "desc": "手持闭合斜角比例参考（展示瓷身正面纹样与掌心尺度）",
+    "r2_jpg_url": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/sku/WS-LIP-001/handheld-scale-refs/20261214_231115_WS-LIP-001_handheld_03_closed_tilted.jpg"
+  },
+  "04_inner_tube_angled": {
+    "desc": "手持镜面金内管斜握参考（阶梯圆柱+小凸点+圆顶底座）",
+    "r2_jpg_url": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/sku/WS-LIP-001/handheld-scale-refs/20261214_231121_WS-LIP-001_handheld_04_inner_tube_angled.jpg"
+  },
+  "05_inner_tube_upright": {
+    "desc": "手持镜面金内管竖直参考（对镜上妆握持真实比例）",
+    "r2_jpg_url": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/sku/WS-LIP-001/handheld-scale-refs/20261214_231126_WS-LIP-001_handheld_05_inner_tube_upright.jpg"
+  },
+  "06_pullout_demo": {
+    "desc": "手持抽拉结构与圆形开口参考（内管从瓷白方管抽出实拍）",
+    "r2_jpg_url": "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/sku/WS-LIP-001/handheld-scale-refs/20261214_231131_WS-LIP-001_handheld_06_pullout_demo.jpg"
+  }
+}

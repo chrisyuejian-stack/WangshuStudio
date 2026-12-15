@@ -1,0 +1,18 @@
+{
+  "name": "望舒 WangShu · 连续性审片与视频化协同台",
+  "short_name": "望舒审片台",
+  "description": "WangShu SOP v3.1 多端连续性视觉母板选片、Flux Kontext 微调与 Runway 视频化协同 PWA",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#12100E",
+  "theme_color": "#12100E",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

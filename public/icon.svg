@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#141210"/>
+  <rect x="44" y="44" width="424" height="424" rx="84" fill="none" stroke="#DEBA76" stroke-width="10" stroke-opacity="0.78"/>
+  <circle cx="256" cy="186" r="46" fill="#DEBA76"/>
+  <rect x="196" y="246" width="120" height="168" rx="14" fill="#F4EBDE"/>
+  <text x="256" y="346" text-anchor="middle" font-family="Georgia, serif" font-size="44" font-weight="700" fill="#181512">WS</text>
+</svg>

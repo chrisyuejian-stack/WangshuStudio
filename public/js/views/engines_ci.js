@@ -1,13 +1,15 @@
 /**
- * 望舒 WangShu Creative OS v3.0 — 工作区 5：可插拔 AI 引擎矩阵、全局异步队列 & 品牌合规 CI 中心
+ * 望舒 WangShu Creative OS v3.1 — 工作区 5：可插拔 AI 引擎矩阵、成本仪表盘、Prompt 预设库 & 品牌合规 CI 中心
  */
 
 import {
   state,
   escHtml,
+  formatUsd,
   apiCall,
   showToast,
   refreshWorkspace,
+  saveLocalDemoStore,
 } from "../state.js";
 
 export function renderEnginesAndCi() {
@@ -28,8 +30,8 @@ export function renderEnginesAndCi() {
     ["D1 数据库", cs.hasD1],
     ["R2 存储桶", cs.hasR2],
     ["NOTION_TOKEN (6库双向)", cs.hasNotionToken],
-    ["FAL_KEY (Flux/Kling/Veo/抠图)", cs.hasFalKey],
-    ["RUNWAYML_API_SECRET (Gen-4.5/Aleph2)", cs.hasRunwayKey],
+    ["FAL_KEY (Flux/Kling/Veo/FLF/Extend)", cs.hasFalKey],
+    ["RUNWAYML_API_SECRET (Gen-4.5/FLF/Aleph2)", cs.hasRunwayKey],
     ["ELEVENLABS_API_KEY (俄语配音/拟音)", cs.hasElevenLabsKey],
   ];
 
@@ -39,83 +41,130 @@ export function renderEnginesAndCi() {
     return !proj || (proj.sku_id || "WS-LIP-001") === state.activeSkuId;
   });
 
+  const cost = state.costSummary || { project_cost_usd: 0, today_team_cost_usd: 0, total_cost_usd: 0 };
+
   host.innerHTML = `
     <div class="stack-lg">
-      <!-- 1. 云端基础设施与密钥就绪状态 -->
+      <!-- 1. 云端基础设施、团队成本仪表盘与 14 大可插拔引擎 -->
       <div class="ws-panel stack-md">
         <div class="flex-row justify-between flex-wrap">
           <div>
-            <h2 style="font-size:19px;">可插拔多 AI 引擎网关 & 望舒品牌合规 CI 中枢</h2>
-            <p class="text-xs text-muted">所有第三方算力均由 Cloudflare Pages Functions 服务端环境变量安全转发；未来扩展新工具只需在 <code class="text-gold">server/providers/registry.js</code> 注册适配器。</p>
+            <h2 style="font-size:19px;">可插拔多 AI 引擎网关 · 成本与 Webhook 自动收割中枢</h2>
+            <p class="text-xs text-muted">v3.1 已全线支持 fal.ai Webhook 后台自动归档（关闭网页也能落库 R2 + D1 + Notion DB 4）、废片黑帧自动哨兵检测与单片成本追踪。</p>
           </div>
           <div class="flex-row flex-wrap">
-            ${statusPills
-              .map(
-                ([lbl, ok]) =>
-                  `<span class="ws-badge ${ok ? "ws-badge-ok" : "ws-badge-warn"}">${ok ? "●" : "○"} ${escHtml(lbl)}</span>`
-              )
-              .join("")}
+            <span class="ws-badge ws-badge-gold">本项目预估已消耗 ${formatUsd(cost.project_cost_usd)}</span>
+            <span class="ws-badge ws-badge-crimson">今日团队总消耗 ${formatUsd(cost.today_team_cost_usd)}</span>
+            <span class="ws-badge">历史累计 ${formatUsd(cost.total_cost_usd)}</span>
           </div>
         </div>
 
-        <!-- 12 大已接入可插拔引擎卡片 -->
+        <div class="flex-row flex-wrap">
+          ${statusPills
+            .map(
+              ([lbl, ok]) =>
+                `<span class="ws-badge ${ok ? "ws-badge-ok" : "ws-badge-warn"}">${ok ? "●" : "○"} ${escHtml(lbl)}</span>`
+            )
+            .join("")}
+        </div>
+
         <div class="ws-grid-3">
           ${state.providers
-            .map(
-              (p) => `
-              <div class="ws-panel-subtle stack-sm">
-                <div class="flex-row justify-between">
-                  <span class="ws-badge ws-badge-gold">${escHtml(p.vendor)} · ${escHtml(p.badge)}</span>
-                  <span class="ws-badge ${p.ready ? "ws-badge-ok" : "ws-badge-warn"}">${p.ready ? "● 已就绪" : "○ 待配密钥"}</span>
-                </div>
-                <div style="font-weight:600;font-size:13.5px;">${escHtml(p.name)}</div>
-                <p class="text-xxs text-muted">${escHtml(p.description)}</p>
-                <div class="flex-row justify-between text-xxs text-muted" style="border-top:1px solid var(--ws-border);padding-top:6px;">
-                  <span class="mono">${escHtml(p.id)}</span>
-                  <span>密钥: <code class="text-gold">${escHtml(p.secretKey)}</code></span>
-                </div>
-              </div>`
-            )
+            .map((p) => {
+              const priceTxt = p.pricing
+                ? p.pricing.usd > 0
+                  ? `$${p.pricing.usd}/${p.pricing.unit === "second" ? "秒" : p.pricing.unit === "image" ? "张" : "次"}`
+                  : "免费内置"
+                : "";
+              return `
+                <div class="ws-panel-subtle stack-sm">
+                  <div class="flex-row justify-between">
+                    <span class="ws-badge ws-badge-gold">${escHtml(p.vendor)} · ${escHtml(p.badge)}</span>
+                    <div class="flex-row">
+                      ${priceTxt ? `<span class="text-xxs text-gold mono">${escHtml(priceTxt)}</span>` : ""}
+                      <span class="ws-badge ${p.ready ? "ws-badge-ok" : "ws-badge-warn"}">${p.ready ? "● 就绪" : "○ 待配"}</span>
+                    </div>
+                  </div>
+                  <div style="font-weight:600;font-size:13.5px;">${escHtml(p.name)}</div>
+                  <p class="text-xxs text-muted">${escHtml(p.description)}</p>
+                  <div class="flex-row justify-between text-xxs text-muted" style="border-top:1px solid var(--ws-border);padding-top:6px;">
+                    <span class="mono">${escHtml(p.id)}</span>
+                    <span>密钥: <code class="text-gold">${escHtml(p.secretKey)}</code></span>
+                  </div>
+                </div>`;
+            })
             .join("")}
         </div>
       </div>
 
       <!-- 2. 品牌合规 CI 巡检器 & 全局异步任务队列 -->
       <div class="ws-grid-2">
-        <!-- 左：望舒品牌红线 CI 巡检台 -->
-        <div class="ws-panel stack-md">
-          <div class="flex-row justify-between flex-wrap">
-            <div>
-              <h3 style="font-size:16px;" class="text-gold">望舒品牌合规 CI 巡检器</h3>
-              <p class="text-xxs text-muted">自动拦截 10 大绝对禁词（古装/汉服/亚克力/100%不掉色等，支持否定语境前 12 字豁免）与淘汰模特（EU-02/AS-01/AS-02）。</p>
+        <!-- 左：望舒品牌红线 CI 巡检台 + 高频 Prompt 预设库管理 -->
+        <div class="stack-md">
+          <div class="ws-panel stack-md">
+            <div class="flex-row justify-between flex-wrap">
+              <div>
+                <h3 style="font-size:16px;" class="text-gold">望舒品牌合规 CI 巡检器</h3>
+                <p class="text-xxs text-muted">拦截 10 大绝对禁词（支持否定语境前 12 字豁免）与淘汰模特（EU-02/AS-01/AS-02）。</p>
+              </div>
+              <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" id="runNotionPrCiBtn">巡检 Notion「PR待审」</button>
             </div>
-            <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" id="runNotionPrCiBtn">巡检 Notion「PR待审」</button>
+
+            <textarea id="ciTestTextarea" rows="3" class="ws-textarea" placeholder="在此输入广告文案、脚本或生图 Prompt 进行即时合规预检..."></textarea>
+
+            <div class="flex-row justify-between flex-wrap">
+              <div id="ciTestResultBox" class="text-xs text-muted">等待检测...</div>
+              <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="runInstantCiBtn">即时合规预检</button>
+            </div>
+
+            <div class="stack-sm" style="max-height:170px;overflow-y:auto;">
+              ${
+                state.ciReports.length === 0
+                  ? `<div class="text-xxs text-muted">暂无 Notion 云端 PR 巡检历史记录。</div>`
+                  : state.ciReports
+                      .map((r) => {
+                        let issues = [];
+                        try { issues = JSON.parse(r.issues_json || "[]"); } catch {}
+                        const ok = r.status === "PASS";
+                        return `
+                          <div class="ws-panel-subtle flex-row justify-between text-xs">
+                            <span>${ok ? "✅" : "❌"} ${escHtml(r.title)}${issues.length ? ` — ${escHtml(issues.join("；"))}` : ""}</span>
+                            <span class="text-xxs text-muted">${escHtml((r.checked_at || "").slice(5, 16).replace("T", " "))}</span>
+                          </div>`;
+                      })
+                      .join("")
+              }
+            </div>
           </div>
 
-          <textarea id="ciTestTextarea" rows="4" class="ws-textarea" placeholder="在此粘贴任意广告文案、脚本或生图 Prompt 进行即时合规预检（例如测试否定豁免：“现代东方高定美学，不使用古装与红灯笼，EU-03 Mila 主演” vs 违规词测试）..."></textarea>
+          <!-- 望舒高频 Prompt 预设词库管理 -->
+          <div class="ws-panel stack-md">
+            <div class="flex-row justify-between flex-wrap">
+              <div>
+                <h3 style="font-size:16px;" class="text-gold">望舒高频 Prompt 预设词库 (${(state.presets || []).length})</h3>
+                <p class="text-xxs text-muted">微调面板、视频工坊与节点画布均可一键插入预设词，全团队云端共享。</p>
+              </div>
+              <button type="button" class="ws-btn ws-btn-sm ws-btn-gold" id="addPromptPresetBtn">+ 新增预设词</button>
+            </div>
 
-          <div class="flex-row justify-between flex-wrap">
-            <div id="ciTestResultBox" class="text-xs text-muted">等待检测...</div>
-            <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="runInstantCiBtn">即时合规预检</button>
-          </div>
-
-          <div class="stack-sm" style="max-height:210px;overflow-y:auto;">
-            ${
-              state.ciReports.length === 0
-                ? `<div class="text-xxs text-muted">暂无 Notion 云端 PR 巡检历史记录。</div>`
-                : state.ciReports
-                    .map((r) => {
-                      let issues = [];
-                      try { issues = JSON.parse(r.issues_json || "[]"); } catch {}
-                      const ok = r.status === "PASS";
-                      return `
-                        <div class="ws-panel-subtle flex-row justify-between text-xs">
-                          <span>${ok ? "✅" : "❌"} ${escHtml(r.title)}${issues.length ? ` — ${escHtml(issues.join("；"))}` : ""}</span>
-                          <span class="text-xxs text-muted">${escHtml((r.checked_at || "").slice(5, 16).replace("T", " "))}</span>
-                        </div>`;
-                    })
-                    .join("")
-            }
+            <div class="stack-sm" style="max-height:240px;overflow-y:auto;">
+              ${(state.presets || [])
+                .map(
+                  (pr) => `
+                  <div class="ws-panel-subtle stack-sm" style="padding:10px;">
+                    <div class="flex-row justify-between flex-wrap">
+                      <div class="flex-row">
+                        <span class="ws-badge ws-badge-gold">${escHtml(pr.category)}</span>
+                        <strong class="text-xs">${escHtml(pr.title)}</strong>
+                        <span class="ws-badge">${escHtml(pr.scope)}</span>
+                      </div>
+                      <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-del-preset="${escHtml(pr.id)}" style="color:var(--ws-rose);">删除</button>
+                    </div>
+                    <div class="text-xxs text-muted mono line-clamp-2">${escHtml(pr.prompt_text)}</div>
+                  </div>`
+                )
+                .join("")}
+            </div>
           </div>
         </div>
 
@@ -124,12 +173,12 @@ export function renderEnginesAndCi() {
           <div class="flex-row justify-between flex-wrap">
             <div>
               <h3 style="font-size:16px;" class="text-gold">全局多引擎生成队列 (${filteredJobs.length})</h3>
-              <p class="text-xxs text-muted">实时追踪图像微调、多图融合、视频生成与配音任务，完成后自动归档 R2 并同步 Notion DB 4。</p>
+              <p class="text-xxs text-muted">fal.ai 任务已启用 Webhook 后台自动归档，亦可手动立即轮询 Runway / fal 进度。</p>
             </div>
             <button type="button" class="ws-btn ws-btn-sm ws-btn-gold" id="pollAllJobsNowBtn">↻ 立即轮询队列进度</button>
           </div>
 
-          <div class="stack-sm" style="max-height:420px;overflow-y:auto;">
+          <div class="stack-sm" style="max-height:600px;overflow-y:auto;">
             ${
               filteredJobs.length === 0
                 ? `<div class="ws-panel-subtle text-xs text-muted" style="text-align:center;padding:30px;">当前 SKU 下暂无异步生成任务记录。</div>`
@@ -150,6 +199,9 @@ export function renderEnginesAndCi() {
                               <span class="ws-badge ws-badge-gold">${escHtml(j.engine)}</span>
                               <span class="text-xs" style="font-weight:600;">${escHtml(j.project_id)} · ${escHtml(j.shot_code)}</span>
                               <span class="ws-badge ${stCls}">${escHtml(j.status)}</span>
+                              ${j.qc_status === "black_frame" ? `<span class="ws-badge ws-badge-err">⚠ 黑帧废片</span>` : ""}
+                              ${j.seed ? `<span class="text-xxs mono text-muted">Seed:${j.seed}</span>` : ""}
+                              ${j.estimated_cost_usd ? `<span class="text-xxs text-gold">${formatUsd(j.estimated_cost_usd)}</span>` : ""}
                             </div>
                             <span class="text-xxs text-muted">${escHtml(j.created_by)} · ${escHtml((j.created_at || "").slice(5, 16).replace("T", " "))}</span>
                           </div>
@@ -254,5 +306,48 @@ function bindEnginesAndCiEvents() {
     } catch (err) {
       showToast(err.message, "error");
     }
+  });
+
+  document.getElementById("addPromptPresetBtn")?.addEventListener("click", async () => {
+    const title = window.prompt("输入新预设标题（例如：暗胡桃木推门侧逆光）：", "");
+    if (!title || !title.trim()) return;
+    const category = window.prompt("输入分类（光影场景 / 镜头构图 / 锁脸护栏 / SKU规格 / 唇妆质感 / 电影运镜）：", "光影场景") || "光影场景";
+    const scope = window.prompt("适用范围（global / image / video）：", "global") || "global";
+    const prompt_text = window.prompt("输入英文或中文高定提示词内容：", "");
+    if (!prompt_text || !prompt_text.trim()) return;
+
+    try {
+      if (state.cloudMode) {
+        await apiCall("/presets", "POST", { title, category, scope, prompt_text });
+        await refreshWorkspace();
+      } else {
+        state.presets.unshift({ id: `preset_${Date.now()}`, title, category, scope, prompt_text });
+        saveLocalDemoStore();
+        renderEnginesAndCi();
+      }
+      showToast("已保存新望舒 Prompt 预设词", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  document.querySelectorAll("[data-del-preset]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.delPreset;
+      if (!window.confirm("确定删除该 Prompt 预设词？")) return;
+      try {
+        if (state.cloudMode) {
+          await apiCall(`/presets?id=${encodeURIComponent(id)}`, "DELETE");
+          await refreshWorkspace();
+        } else {
+          state.presets = state.presets.filter((p) => p.id !== id);
+          saveLocalDemoStore();
+          renderEnginesAndCi();
+        }
+        showToast("已删除预设词", "info");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
   });
 }

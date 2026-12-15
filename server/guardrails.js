@@ -1,5 +1,5 @@
 /**
- * 望舒 WangShu Creative OS v3.0 — 品牌红线 CI、EU-03 锁脸护栏、SKU 物理锚点编译器与 AI 分镜导演助手
+ * 望舒 WangShu Creative OS v3.1 — 品牌红线 CI、EU-03 锁脸护栏、媒体黑帧质检、SKU 物理锚点编译器与 AI 分镜导演助手
  */
 
 export const FORBIDDEN_WORDS = [
@@ -52,6 +52,158 @@ export function sanitizeFluxSafetyPrompt(prompt) {
     .replace(/sensual\s+lips\s+parted/gi, "calm editorial lips slightly relaxed")
     .replace(/seductive/gi, "poised haute couture");
 }
+
+/**
+ * 安全过滤提示词强力改写器（用于黑帧/误杀重试或一键洗词）：
+ * 清洗易触发 Flux 安全过滤的敏感描述，替换为高定美妆杂志摄影措辞，并保证 EU-03 锁脸护栏
+ */
+export function rewriteSafePrompt(rawPrompt = "", modelCode = "EU-03") {
+  let out = String(rawPrompt || "").trim();
+  const replacements = [
+    [/\bextreme\s+intimate\b/gi, "Luxury cosmetics editorial 100mm macro close-up portrait"],
+    [/\bsensual\s+lips\s+parted\b/gi, "refined satin cosmetic finish on calm relaxed lips"],
+    [/\blips\s+parted\b/gi, "refined satin cosmetic finish on calm relaxed lips"],
+    [/\bsensual\b/gi, "calm relaxed tailored couture"],
+    [/\bseductive\b/gi, "calm relaxed tailored couture"],
+    [/\bbare\s+skin\b/gi, "refined satin cosmetic finish"],
+    [/\bcleavage\b/gi, "calm relaxed tailored couture neckline"],
+    [/\bnaked\b/gi, "calm relaxed tailored couture"],
+    [/\bundressed\b/gi, "calm relaxed tailored couture"],
+    [/\berotic\b/gi, "Luxury cosmetics editorial 100mm macro close-up portrait"],
+    [/\bboudoir\b/gi, "warm 3200K luxury travertine editorial suite"],
+  ];
+  for (const [pattern, replacement] of replacements) {
+    out = out.replace(pattern, replacement);
+  }
+  out = sanitizeFluxSafetyPrompt(out).replace(/\s{2,}/g, " ").trim();
+  if (!out) {
+    out =
+      "Luxury cosmetics editorial 100mm macro close-up portrait, calm relaxed tailored couture, refined satin cosmetic finish, warm 3200K lighting";
+  }
+  if (modelCode === "EU-03" && !out.toLowerCase().includes("no chin cleft")) {
+    out = `${out} ${EU03_CHIN_GUARD}`.trim();
+  }
+  return out;
+}
+
+/**
+ * 云端二进制媒体黑帧 / 极低熵废片自动质检器（纯 Web 标准 Uint8Array 解析，零 Node 依赖）
+ */
+export function inspectMediaQuality(arrayBufferOrBytes, contentType = "", mediaType = "image") {
+  let bytes;
+  if (arrayBufferOrBytes instanceof Uint8Array) {
+    bytes = arrayBufferOrBytes;
+  } else if (arrayBufferOrBytes instanceof ArrayBuffer) {
+    bytes = new Uint8Array(arrayBufferOrBytes);
+  } else if (ArrayBuffer.isView(arrayBufferOrBytes)) {
+    bytes = new Uint8Array(
+      arrayBufferOrBytes.buffer,
+      arrayBufferOrBytes.byteOffset,
+      arrayBufferOrBytes.byteLength
+    );
+  } else {
+    bytes = new Uint8Array(0);
+  }
+
+  const size = bytes.byteLength;
+  const ct = String(contentType || "").toLowerCase();
+  let effectiveType = String(mediaType || "").toLowerCase();
+  if (ct.startsWith("video/")) effectiveType = "video";
+  else if (ct.startsWith("audio/")) effectiveType = "audio";
+  else if (ct.startsWith("image/")) effectiveType = "image";
+  else if (!effectiveType) effectiveType = "image";
+
+  if (effectiveType === "image") {
+    // 1. PNG IHDR 解析 (89 50 4E 47 0D 0A 1A 0A)
+    const isPng =
+      size >= 24 &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a;
+    if (isPng) {
+      const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+      const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+      const pixels = width * height;
+      if (pixels >= 65536 && size / pixels < 0.012) {
+        return {
+          qc_status: "black_frame",
+          qc_reason: `检测到高分辨率极低熵 PNG（${width}x${height} 仅 ${size} 字节），疑似安全过滤黑屏废片`,
+        };
+      }
+    }
+
+    // 2. JPEG SOF0 / SOF2 解析 (FF D8 ... FF C0 / FF C2)
+    const isJpeg = size >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8;
+    if (isJpeg) {
+      let offset = 2;
+      while (offset + 4 < size) {
+        if (bytes[offset] !== 0xff) {
+          offset++;
+          continue;
+        }
+        while (offset < size && bytes[offset] === 0xff) offset++;
+        if (offset >= size) break;
+        const marker = bytes[offset++];
+        if (marker === 0xd9 || marker === 0xda) break; // EOI / SOS
+        if ((marker >= 0xd0 && marker <= 0xd8) || marker === 0x01 || marker === 0x00) continue;
+        if (offset + 1 >= size) break;
+        const segLen = (bytes[offset] << 8) | bytes[offset + 1];
+        if (segLen < 2) break;
+        if ((marker === 0xc0 || marker === 0xc2) && offset + 6 < size) {
+          const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
+          const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
+          const pixels = width * height;
+          if (pixels >= 65536 && size / pixels < 0.015) {
+            return {
+              qc_status: "black_frame",
+              qc_reason: `检测到高分辨率极低熵 JPEG（${width}x${height} 仅 ${size} 字节），疑似纯黑废片`,
+            };
+          }
+          break;
+        }
+        offset += segLen;
+      }
+    }
+
+    if (size < 6144) {
+      return {
+        qc_status: "black_frame",
+        qc_reason: `图像体积异常过小（${size} 字节 < 6KB），疑似黑帧或损坏废片`,
+      };
+    }
+    if (size < 16384) {
+      return {
+        qc_status: "warning",
+        qc_reason: `图像体积偏小（${size} 字节），建议人工复核画面细节`,
+      };
+    }
+    return { qc_status: "ok", qc_reason: "" };
+  }
+
+  if (effectiveType === "video") {
+    if (size < 24576) {
+      return {
+        qc_status: "black_frame",
+        qc_reason: `视频体积异常过小（${size} 字节 < 24KB），疑似空帧/黑屏废片`,
+      };
+    }
+    if (size < 81920) {
+      return {
+        qc_status: "warning",
+        qc_reason: `视频体积偏小（${size} 字节），建议播放复核`,
+      };
+    }
+    return { qc_status: "ok", qc_reason: "" };
+  }
+
+  return { qc_status: "ok", qc_reason: "" };
+}
+
 
 /**
  * 统一 SKU + 签约模特 + 品牌美学 Prompt 编译器

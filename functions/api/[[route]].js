@@ -1,14 +1,14 @@
 /**
- * 望舒 (WangShu) Creative OS v3.0 — Cloudflare Pages Functions 统一后端路由入口
+ * 望舒 (WangShu) Creative OS v3.1 — Cloudflare Pages Functions 统一后端路由入口
  * 路由前缀：/api/*
  *
- * v3.0 核心能力：
+ * v3.1 核心升级：
  *  1. 基础用户名 + 密码鉴权（WebCrypto HMAC-SHA256 Token，不使用 Cloudflare Access）
- *  2. 以 SKU 为单位的数字孪生档案（物理规格、色号、母版白底图、手持比例图、透明品牌 VI）
- *  3. 同一 SKU 下的「平面广告工坊 (image)」与「视频广告工坊 (video)」双轨企划及动态 N 镜/版位管理
- *  4. 可插拔多 AI 引擎网关（Flux Kontext 单/多图融合、抠透明底、高清放大、Runway Gen-4.5/Turbo/Aleph2、Kling 3.0 Pro、Veo 3.1、ElevenLabs 俄语配音与拟音）
- *  5. Notion 6 大数据源双向同步 + R2 全桶扫描、三态对账与孤儿资产一键认领
- *  6. 平面海报品牌透明 VI 落版归档 + Final Cut Pro v1.10 (.fcpxml) 多轨（视频/字幕/透明金标/配音）工程导出
+ *  2. fal.ai Webhook 签名回调 (/api/webhooks/fal) + 统一幂等收口器 (finalizeCompletedJob) + 黑帧/低熵废片哨兵
+ *  3. 多引擎并行 PK 对决 (shootout_providers)、seed 复现、安全洗词 (safe_rewrite) 与单次/团队成本追踪
+ *  4. 交互式节点连线画布持久化 (/api/projects/:id/graph)、多 Take 角色切换 (/api/jobs/take-role)、视频抽帧成母板 (/api/variants/from-frame)
+ *  5. AI 导演零粘贴双向同步 (/api/storyboards/publish、/api/projects/:id/review-summary) 与高频 Prompt 预设库 (/api/presets)
+ *  6. Final Cut Pro v1.10 (.fcpxml) 增强导出（按画布 sequence_next 排序、primary+audition 试演集与 media_manifest 打包清单）
  */
 
 import {
@@ -24,11 +24,15 @@ import {
   evaluateBrandCi,
   compileCreativePrompt,
   generateSkuCreativePlan,
+  inspectMediaQuality,
+  rewriteSafePrompt,
 } from "../../server/guardrails.js";
 import {
   getR2PublicBase,
   archiveRemoteToR2,
+  archiveRemoteToR2WithQc,
   uploadBytesToR2,
+  putJsonToR2,
   upsertR2IndexRow,
   reconcileAndIndexR2,
   queryR2Explorer,
@@ -44,8 +48,119 @@ import {
   pushCampaignToNotion,
   syncAllFromNotion,
 } from "../../server/notion_hub.js";
-import { buildFcpxmlXml } from "../../server/fcpxml_builder.js";
-import { findProvider, getProvidersCatalog } from "../../server/providers/registry.js";
+import { buildFcpxmlXml, collectFcpxmlMediaManifest } from "../../server/fcpxml_builder.js";
+import {
+  findProvider,
+  getProvidersCatalog,
+  estimateJobCostUsd,
+  extractFalOutput,
+} from "../../server/providers/registry.js";
+
+function safeJsonParse(str, fallback = {}) {
+  if (!str) return fallback;
+  if (typeof str === "object") return str;
+  try {
+    return JSON.parse(str);
+  } catch {
+    return fallback;
+  }
+}
+
+function parseOptionalSeed(val) {
+  if (val === undefined || val === null || val === "") return null;
+  const n = Number.parseInt(String(val), 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+function resolveJobType(provider, fallback = "image_gen") {
+  const cap = String(provider?.capability || "");
+  if (cap === "video.flf") return "video_flf";
+  if (cap === "video.extend") return "video_extend";
+  if (cap === "video.v2v") return "runway_aleph2";
+  if (cap === "video.i2v") return "video_i2v";
+  if (cap.startsWith("audio.") || provider?.mediaOutput === "audio") return "audio_gen";
+  if (cap.startsWith("image.") || provider?.mediaOutput === "image" || provider?.mediaOutput === "transparent_png") {
+    return fallback || "image_gen";
+  }
+  return fallback;
+}
+
+function applySafeRewriteIfEnabled(rawPrompt, modelCode, safeRewrite) {
+  const text = String(rawPrompt || "").trim();
+  if (!safeRewrite || !text) return text;
+  const res = rewriteSafePrompt(text, modelCode || "EU-03");
+  if (typeof res === "string") return res;
+  if (res && typeof res.prompt === "string") return res.prompt;
+  return text;
+}
+
+function b64urlEncode(bytes) {
+  let str = "";
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i++) str += String.fromCharCode(arr[i]);
+  return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+async function computeFalWebhookSig(env, jobId) {
+  const secret = env.AUTH_HMAC_SECRET || "wangshu-default-change-me-in-production";
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`fal_wh:${jobId}`));
+  return b64urlEncode(sig);
+}
+
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function makeWebhookUrl(requestUrl, env, jobId) {
+  if (!requestUrl || !jobId) return "";
+  let u;
+  try {
+    u = typeof requestUrl === "string" ? new URL(requestUrl) : requestUrl;
+  } catch {
+    return "";
+  }
+  if (u.protocol !== "https:") return "";
+  const host = (u.hostname || "").toLowerCase();
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") return "";
+  const sig = await computeFalWebhookSig(env, jobId);
+  return `${u.origin}/api/webhooks/fal?job_id=${encodeURIComponent(jobId)}&sig=${encodeURIComponent(sig)}`;
+}
+
+async function computeCostSummary(env, projectId = "") {
+  const todayPrefix = new Date().toISOString().slice(0, 10);
+  const [projRow, todayRow, totalRow] = await Promise.all([
+    projectId
+      ? env.DB.prepare("SELECT COALESCE(SUM(estimated_cost_usd), 0) AS c FROM jobs WHERE project_id=?")
+          .bind(projectId)
+          .first()
+          .catch(() => ({ c: 0 }))
+      : Promise.resolve({ c: 0 }),
+    env.DB.prepare("SELECT COALESCE(SUM(estimated_cost_usd), 0) AS c FROM jobs WHERE created_at >= ?")
+      .bind(todayPrefix)
+      .first()
+      .catch(() => ({ c: 0 })),
+    env.DB.prepare("SELECT COALESCE(SUM(estimated_cost_usd), 0) AS c FROM jobs")
+      .first()
+      .catch(() => ({ c: 0 })),
+  ]);
+  return {
+    project_cost_usd: Number(Number(projRow?.c || 0).toFixed(4)),
+    today_team_cost_usd: Number(Number(todayRow?.c || 0).toFixed(4)),
+    total_cost_usd: Number(Number(totalRow?.c || 0).toFixed(4)),
+  };
+}
 
 function parseDataUrlBytes(dataUrl) {
   const [meta, b64] = String(dataUrl || "").split(",");
@@ -66,7 +181,7 @@ function parseDataUrlBytes(dataUrl) {
   return { bytes, contentType, ext };
 }
 
-async function triggerWaitingChildrenForAnchor(env, anchorJobId, anchorR2Url, anchorVariantId) {
+async function triggerWaitingChildrenForAnchor(env, anchorJobId, anchorR2Url, anchorVariantId, requestUrl = null) {
   const waiting =
     (
       await env.DB.prepare("SELECT * FROM jobs WHERE status='WAITING_ANCHOR' AND source_variant_id=?")
@@ -76,7 +191,7 @@ async function triggerWaitingChildrenForAnchor(env, anchorJobId, anchorR2Url, an
   const now = new Date().toISOString();
   for (const child of waiting) {
     try {
-      const params = JSON.parse(child.params_json || "{}");
+      const params = safeJsonParse(child.params_json, {});
       const provider = findProvider(child.engine) || findProvider("fal:flux-kontext");
       const extraRefs = Array.isArray(params.extra_ref_urls) ? params.extra_ref_urls : [];
       const imageUrls = [anchorR2Url, ...extraRefs.filter((u) => u && u !== anchorR2Url)];
@@ -85,11 +200,15 @@ async function triggerWaitingChildrenForAnchor(env, anchorJobId, anchorR2Url, an
           ? findProvider("fal:flux-kontext-multi") || provider
           : provider;
 
+      const webhookUrl = await makeWebhookUrl(requestUrl, env, child.id);
+      const childSeed = parseOptionalSeed(params.seed ?? child.seed);
       const sub = await chosenProvider.submit(env, {
         prompt: child.prompt,
         imageUrl: anchorR2Url,
         imageUrls,
         aspectRatio: params.aspect_ratio || "9:16",
+        seed: childSeed,
+        webhookUrl,
       });
       await env.DB.prepare(
         `UPDATE jobs SET status='QUEUED', engine=?, source_variant_id=?, external_id=?, status_url=?, response_url=?, updated_at=? WHERE id=?`
@@ -113,104 +232,270 @@ async function triggerWaitingChildrenForAnchor(env, anchorJobId, anchorR2Url, an
   return waiting.length;
 }
 
-async function pollSingleJob(env, job) {
+/**
+ * 统一幂等任务收口器（供 /api/jobs/poll 轮询与 /api/webhooks/fal 回调共同调用）
+ */
+async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", contentType = "", seed = null } = {}, requestUrl = null) {
+  // 幂等校验：重新从 D1 读取最新任务状态，避免 Webhook 与轮询并发重复归档入库
+  const fresh = await env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(job.id).first().catch(() => null);
+  const current = fresh || job;
+  if (current.status === "SUCCEEDED" && current.output_r2_url) {
+    return current;
+  }
+
+  const now = new Date().toISOString();
+  const provider = findProvider(current.engine);
+  const params = safeJsonParse(current.params_json, {});
+  const proj = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(current.project_id).first().catch(() => null);
+  const skuId = params.sku_id || proj?.sku_id || "WS-LIP-001";
+
+  const isImage = provider
+    ? provider.mediaOutput === "image" || provider.mediaOutput === "transparent_png"
+    : String(contentType || "").startsWith("image/");
+  const isVideo = provider
+    ? provider.mediaOutput === "video"
+    : String(contentType || "").startsWith("video/") || ext === "mp4";
+
+  const folderPrefix = isImage
+    ? proj?.campaign_type === "image"
+      ? `sku/${skuId}/ad_images/${current.project_id}`
+      : `drafts/continuity_masters/${current.project_id}`
+    : isVideo
+    ? `drafts/videos/${skuId}/${current.project_id}`
+    : `finals/audio/${skuId}/${current.project_id}`;
+
+  const resolvedExt = ext || (isVideo ? "mp4" : isImage ? "png" : "mp3");
+  const resolvedCt = contentType || (isVideo ? "video/mp4" : isImage ? "image/png" : "audio/mpeg");
+
+  let r2Url = current.output_r2_url || "";
+  let qcStatus = current.qc_status || "ok";
+  let qcReason = "";
+
+  if (remoteUrl) {
+    const archived = await archiveRemoteToR2WithQc(env, remoteUrl, folderPrefix, resolvedExt, resolvedCt, {
+      skuId,
+      projectId: current.project_id,
+      notes: `${current.project_id} · ${current.shot_code} (${provider?.name || current.engine})`,
+    });
+    r2Url = archived?.r2Url || r2Url;
+    qcStatus = archived?.qc_status || "ok";
+    qcReason = archived?.qc_reason || "";
+  }
+
+  const finalSeed = parseOptionalSeed(seed) ?? parseOptionalSeed(current.seed);
+  const estCost = Number(current.estimated_cost_usd || 0);
+  let varId = current.result_variant_id || "";
+  let assignedRole = current.take_role || "candidate";
+
+  if (isImage && r2Url) {
+    const maxRow = await env.DB.prepare("SELECT COALESCE(MAX(version), 0) AS mv FROM variants WHERE shot_id=?")
+      .bind(current.shot_id)
+      .first();
+    const nextVer = Number(maxRow?.mv || 0) + 1;
+    varId = `var_${crypto.randomUUID().slice(0, 10)}`;
+    const notionId = await upsertAssetToNotion(env, {
+      title: `[${skuId}] ${current.project_id}_${current.shot_code}_v${nextVer} · ${provider?.badge || current.engine}`,
+      r2Url,
+      assetType: "视频首帧",
+      statusName: "待筛选",
+      modelName: provider?.name || current.engine,
+      prompt: current.prompt,
+      skuId,
+      projectId: current.project_id,
+    });
+
+    await env.DB.prepare(
+      `INSERT INTO variants (
+         id, project_id, shot_id, shot_code, version, parent_variant_id, r2_url, prompt, tweak_note,
+         engine, status, created_by, notion_asset_id, sku_id, media_type, aspect_ratio, ref_urls_json,
+         seed, estimated_cost_usd, qc_status, take_role, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?)`
+    )
+      .bind(
+        varId,
+        current.project_id,
+        current.shot_id,
+        current.shot_code,
+        nextVer,
+        current.source_variant_id && !current.source_variant_id.startsWith("job_") ? current.source_variant_id : "",
+        r2Url,
+        current.prompt,
+        params.tweak_note || `${provider?.name || current.engine} 生成`,
+        provider?.id || current.engine,
+        current.created_by,
+        notionId || "",
+        skuId,
+        provider?.mediaOutput || "image",
+        params.aspect_ratio || proj?.aspect_ratio || "9:16",
+        JSON.stringify(params.ref_urls || []),
+        finalSeed,
+        estCost,
+        qcStatus,
+        now
+      )
+      .run();
+
+    // 若该项目已初始化节点连线画布，自动追加 master_image 节点与 anchor_derive 连线
+    const existingNodes =
+      (
+        await env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=?")
+          .bind(current.project_id)
+          .all()
+          .catch(() => ({ results: [] }))
+      ).results || [];
+    if (existingNodes.length > 0) {
+      const imageNodes = existingNodes.filter((n) => n.node_type === "master_image");
+      const nodeId = `node_var_${varId}`;
+      const nodeCfg = {
+        shot_id: current.shot_id,
+        shot_code: current.shot_code,
+        version: nextVer,
+        r2_url: r2Url,
+        engine: provider?.id || current.engine,
+        seed: finalSeed,
+        qc_status: qcStatus,
+        status: "candidate",
+        prompt: current.prompt,
+      };
+      await env.DB.prepare(
+        `INSERT OR REPLACE INTO canvas_nodes (id, project_id, node_type, ref_id, label, pos_x, pos_y, config_json, updated_at)
+         VALUES (?, ?, 'master_image', ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          nodeId,
+          current.project_id,
+          varId,
+          `${current.shot_code} v${nextVer}`,
+          360,
+          60 + imageNodes.length * 210,
+          JSON.stringify(nodeCfg),
+          now
+        )
+        .run()
+        .catch(() => {});
+
+      if (current.source_variant_id) {
+        const srcNode = existingNodes.find(
+          (n) => n.ref_id === current.source_variant_id || n.id === current.source_variant_id
+        );
+        if (srcNode) {
+          await env.DB.prepare(
+            `INSERT INTO canvas_edges (id, project_id, source_node_id, target_node_id, edge_type, sort_order, created_at)
+             VALUES (?, ?, ?, ?, 'anchor_derive', ?, ?)`
+          )
+            .bind(`edge_${crypto.randomUUID().slice(0, 10)}`, current.project_id, srcNode.id, nodeId, imageNodes.length + 1, now)
+            .run()
+            .catch(() => {});
+        }
+      }
+    }
+  } else if (isVideo && r2Url) {
+    const existingPrimary = current.shot_id
+      ? await env.DB.prepare(
+          "SELECT id FROM jobs WHERE shot_id=? AND status='SUCCEEDED' AND take_role='primary' AND id!=? LIMIT 1"
+        )
+          .bind(current.shot_id, current.id)
+          .first()
+          .catch(() => null)
+      : null;
+
+    if (!existingPrimary && qcStatus !== "black_frame") {
+      assignedRole = "primary";
+      if (current.shot_id) {
+        await env.DB.prepare("UPDATE shots SET locked_video_job_id=? WHERE id=?")
+          .bind(current.id, current.shot_id)
+          .run()
+          .catch(() => {});
+      }
+    } else {
+      assignedRole = "candidate";
+    }
+
+    await upsertAssetToNotion(env, {
+      title: `[${skuId}] ${current.project_id}_${current.shot_code} · ${provider?.name || current.engine}`,
+      r2Url,
+      assetType: "AI视频片段",
+      statusName: "待筛选",
+      modelName: provider?.name || current.engine,
+      prompt: current.prompt,
+      skuId,
+      projectId: current.project_id,
+    });
+
+    // 同步更新画布中对应的 video_clip 节点配置
+    const matchingNode = await env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=? AND ref_id=? LIMIT 1")
+      .bind(current.project_id, current.id)
+      .first()
+      .catch(() => null);
+    if (matchingNode) {
+      const prevCfg = safeJsonParse(matchingNode.config_json, {});
+      const nextCfg = {
+        ...prevCfg,
+        output_r2_url: r2Url,
+        status: "SUCCEEDED",
+        qc_status: qcStatus,
+        take_role: assignedRole,
+        seed: finalSeed ?? prevCfg.seed ?? null,
+      };
+      await env.DB.prepare("UPDATE canvas_nodes SET config_json=?, updated_at=? WHERE id=?")
+        .bind(JSON.stringify(nextCfg), now, matchingNode.id)
+        .run()
+        .catch(() => {});
+    }
+  }
+
+  const finalErrorMsg = qcStatus !== "ok" ? qcReason || `媒体质检异常 (${qcStatus})` : "";
+  await env.DB.prepare(
+    `UPDATE jobs
+     SET status='SUCCEEDED',
+         output_r2_url=?,
+         result_variant_id=?,
+         seed=COALESCE(?, seed),
+         qc_status=?,
+         take_role=?,
+         error_msg=?,
+         updated_at=?
+     WHERE id=?`
+  )
+    .bind(r2Url, varId, finalSeed, qcStatus, assignedRole, finalErrorMsg, now, current.id)
+    .run();
+  await env.DB.prepare("UPDATE projects SET updated_at=? WHERE id=?").bind(now, current.project_id).run().catch(() => {});
+
+  if (params.is_anchor && r2Url && qcStatus !== "black_frame") {
+    await triggerWaitingChildrenForAnchor(env, current.id, r2Url, varId, requestUrl);
+  }
+
+  return {
+    ...current,
+    status: "SUCCEEDED",
+    output_r2_url: r2Url,
+    result_variant_id: varId,
+    seed: finalSeed ?? current.seed ?? null,
+    qc_status: qcStatus,
+    take_role: assignedRole,
+    error_msg: finalErrorMsg,
+    updated_at: now,
+  };
+}
+
+async function pollSingleJob(env, job, requestUrl = null) {
   const now = new Date().toISOString();
   const provider = findProvider(job.engine);
   if (!provider) return job;
 
   const res = await provider.poll(env, job);
   if (res.status === "SUCCEEDED") {
-    const params = JSON.parse(job.params_json || "{}");
-    const proj = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(job.project_id).first();
-    const skuId = params.sku_id || proj?.sku_id || "WS-LIP-001";
-    const isImage = provider.mediaOutput === "image" || provider.mediaOutput === "transparent_png";
-    const isVideo = provider.mediaOutput === "video";
-
-    const folderPrefix = isImage
-      ? proj?.campaign_type === "image"
-        ? `sku/${skuId}/ad_images/${job.project_id}`
-        : `drafts/continuity_masters/${job.project_id}`
-      : isVideo
-      ? `drafts/videos/${skuId}/${job.project_id}`
-      : `finals/audio/${skuId}/${job.project_id}`;
-
-    const r2Url = res.remoteUrl
-      ? await archiveRemoteToR2(env, res.remoteUrl, folderPrefix, res.ext || "png", res.contentType || "image/png", {
-          skuId,
-          projectId: job.project_id,
-          notes: `${job.project_id} · ${job.shot_code} (${provider.name})`,
-        })
-      : job.output_r2_url;
-
-    let varId = job.result_variant_id || "";
-    if (isImage && r2Url) {
-      const maxRow = await env.DB.prepare("SELECT COALESCE(MAX(version), 0) AS mv FROM variants WHERE shot_id=?")
-        .bind(job.shot_id)
-        .first();
-      const nextVer = Number(maxRow?.mv || 0) + 1;
-      varId = `var_${crypto.randomUUID().slice(0, 10)}`;
-      const notionId = await upsertAssetToNotion(env, {
-        title: `[${skuId}] ${job.project_id}_${job.shot_code}_v${nextVer} · ${provider.badge}`,
-        r2Url,
-        assetType: "视频首帧",
-        statusName: "待筛选",
-        modelName: provider.name,
-        prompt: job.prompt,
-        skuId,
-        projectId: job.project_id,
-      });
-
-      await env.DB.prepare(
-        `INSERT INTO variants (
-           id, project_id, shot_id, shot_code, version, parent_variant_id, r2_url, prompt, tweak_note,
-           engine, status, created_by, notion_asset_id, sku_id, media_type, aspect_ratio, ref_urls_json, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, ?, ?, ?, ?, ?)`
-      )
-        .bind(
-          varId,
-          job.project_id,
-          job.shot_id,
-          job.shot_code,
-          nextVer,
-          job.source_variant_id.startsWith("job_") ? "" : job.source_variant_id,
-          r2Url,
-          job.prompt,
-          params.tweak_note || `${provider.name} 生成`,
-          provider.id,
-          job.created_by,
-          notionId || "",
-          skuId,
-          provider.mediaOutput,
-          params.aspect_ratio || proj?.aspect_ratio || "9:16",
-          JSON.stringify(params.ref_urls || []),
-          now
-        )
-        .run();
-    } else if (isVideo && r2Url) {
-      await upsertAssetToNotion(env, {
-        title: `[${skuId}] ${job.project_id}_${job.shot_code} · ${provider.name}`,
-        r2Url,
-        assetType: "AI视频片段",
-        statusName: "待筛选",
-        modelName: provider.name,
-        prompt: job.prompt,
-        skuId,
-        projectId: job.project_id,
-      });
-    }
-
-    await env.DB.prepare(
-      "UPDATE jobs SET status='SUCCEEDED', output_r2_url=?, result_variant_id=?, updated_at=? WHERE id=?"
-    )
-      .bind(r2Url, varId, now, job.id)
-      .run();
-    await env.DB.prepare("UPDATE projects SET updated_at=? WHERE id=?").bind(now, job.project_id).run();
-
-    if (params.is_anchor && r2Url) {
-      await triggerWaitingChildrenForAnchor(env, job.id, r2Url, varId);
-    }
-
-    return { ...job, status: "SUCCEEDED", output_r2_url: r2Url, result_variant_id: varId };
+    return finalizeCompletedJob(
+      env,
+      job,
+      {
+        remoteUrl: res.remoteUrl || "",
+        ext: res.ext || "",
+        contentType: res.contentType || "",
+        seed: res.seed ?? null,
+      },
+      requestUrl
+    );
   }
 
   if (res.status === "FAILED") {
@@ -242,7 +527,7 @@ export async function onRequest(context) {
     return jsonResp({
       ok: true,
       mode: "cloudflare-pages-functions",
-      version: "3.0.0",
+      version: "3.1.0",
       hasD1: Boolean(env.DB),
       hasR2: Boolean(env.ASSETS_BUCKET),
     });
@@ -283,6 +568,72 @@ export async function onRequest(context) {
     });
   }
 
+  // 0C. fal.ai 异步队列 Webhook 回调接口（必须在 verifyAuth 之前处理，使用 HMAC-SHA256 签名鉴权）
+  if (route === "/webhooks/fal" && request.method === "POST") {
+    const qJobId = (url.searchParams.get("job_id") || "").trim();
+    const qSig = (url.searchParams.get("sig") || "").trim();
+    const body = await request.json().catch(() => ({}));
+    const reqId = String(body.request_id || body.gateway_request_id || "").trim();
+
+    let job = null;
+    if (qJobId) {
+      const expectedSig = await computeFalWebhookSig(env, qJobId);
+      if (!qSig || !timingSafeEqualStr(qSig, expectedSig)) {
+        return jsonResp({ ok: false, error: "Webhook 签名校验失败" }, 401);
+      }
+      job = await env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(qJobId).first();
+      if (!job) {
+        return jsonResp({ ok: false, error: `未找到任务 ${qJobId}` }, 404);
+      }
+    } else {
+      if (!reqId) {
+        return jsonResp({ ok: false, error: "缺少 job_id 与 request_id" }, 401);
+      }
+      job = await env.DB.prepare("SELECT * FROM jobs WHERE external_id=? ORDER BY created_at DESC LIMIT 1")
+        .bind(reqId)
+        .first();
+      if (!job) {
+        return jsonResp({ ok: false, error: `未找到 external_id=${reqId} 对应任务` }, 404);
+      }
+      const expectedSig = await computeFalWebhookSig(env, job.id);
+      const hdrSecret = (request.headers.get("X-Fal-Webhook-Secret") || "").trim();
+      const envWhSecret = String(env.FAL_WEBHOOK_SECRET || "").trim();
+      const sigOk = Boolean(qSig && timingSafeEqualStr(qSig, expectedSig));
+      const hdrOk = Boolean(envWhSecret && hdrSecret && timingSafeEqualStr(hdrSecret, envWhSecret));
+      if (!sigOk && !hdrOk) {
+        return jsonResp({ ok: false, error: "Webhook 签名或密钥校验失败" }, 401);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const statusUpper = String(body.status || "").toUpperCase();
+    if (statusUpper === "OK") {
+      const provider = findProvider(job.engine);
+      const extracted = extractFalOutput(provider, body.payload || body);
+      if (!extracted?.remoteUrl) {
+        await env.DB.prepare("UPDATE jobs SET status='FAILED', error_msg=?, updated_at=? WHERE id=? AND status!='SUCCEEDED'")
+          .bind("fal Webhook 返回 OK 但未提取到有效媒体 URL", now, job.id)
+          .run();
+        return jsonResp({ ok: true, job_id: job.id, status: "FAILED" });
+      }
+      await finalizeCompletedJob(env, job, extracted, url);
+      return jsonResp({ ok: true, job_id: job.id });
+    }
+
+    if (statusUpper === "ERROR" || body.error) {
+      const errText =
+        typeof body.error === "string"
+          ? body.error
+          : JSON.stringify(body.error || body.payload?.detail || "fal Webhook 任务执行失败").slice(0, 400);
+      await env.DB.prepare("UPDATE jobs SET status='FAILED', error_msg=?, updated_at=? WHERE id=? AND status!='SUCCEEDED'")
+        .bind(errText, now, job.id)
+        .run();
+      return jsonResp({ ok: true, job_id: job.id });
+    }
+
+    return jsonResp({ ok: true, job_id: job.id });
+  }
+
   // 1. 登录接口（用户名 + 密码，严禁使用 Cloudflare Access）
   if (route === "/auth/login" && request.method === "POST") {
     const { username, password } = await request.json();
@@ -313,7 +664,7 @@ export async function onRequest(context) {
     return jsonResp({ ok: true, providers: getProvidersCatalog(env) });
   }
 
-  // 2. 全站工作台启动聚合接口（SKU + 参考资产 + 企划 + 分镜/版位 + 版本树 + 批注 + 任务 + 模特 + CI + 引擎目录）
+  // 2. 全站工作台启动聚合接口（SKU + 参考资产 + 企划 + 分镜/版位 + 版本树 + 批注 + 任务 + 模特 + CI + 预设库 + 成本统计 + 引擎目录）
   if (route === "/bootstrap" && request.method === "GET") {
     const skus = (await env.DB.prepare("SELECT * FROM skus ORDER BY updated_at DESC").all().catch(() => ({ results: [] }))).results || [];
     const skuAssets = (await env.DB.prepare("SELECT * FROM sku_assets ORDER BY sort_order ASC, created_at ASC").all().catch(() => ({ results: [] }))).results || [];
@@ -331,7 +682,7 @@ export async function onRequest(context) {
       null;
     const activeId = activeProject?.id || "B02-B2_v3";
 
-    const [shots, variants, comments, jobs, models, ciReports, notionAssetCount, r2Count] = await Promise.all([
+    const [shots, variants, comments, jobs, models, ciReports, notionAssetCount, r2Count, presets, costSummary] = await Promise.all([
       env.DB.prepare("SELECT * FROM shots WHERE project_id=? ORDER BY sort_order ASC").bind(activeId).all().then((r) => r.results || []),
       env.DB.prepare("SELECT * FROM variants WHERE project_id=? ORDER BY version ASC").bind(activeId).all().then((r) => r.results || []),
       env.DB.prepare("SELECT * FROM comments WHERE project_id=? ORDER BY created_at ASC").bind(activeId).all().then((r) => r.results || []),
@@ -340,6 +691,8 @@ export async function onRequest(context) {
       env.DB.prepare("SELECT * FROM ci_reports ORDER BY checked_at DESC LIMIT 20").all().then((r) => r.results || []).catch(() => []),
       env.DB.prepare("SELECT COUNT(*) AS c FROM notion_assets").first().then((r) => Number(r?.c || 0)).catch(() => 0),
       env.DB.prepare("SELECT COUNT(*) AS c FROM r2_objects").first().then((r) => Number(r?.c || 0)).catch(() => 0),
+      env.DB.prepare("SELECT * FROM prompt_presets ORDER BY category ASC, created_at ASC").all().then((r) => r.results || []).catch(() => []),
+      computeCostSummary(env, activeId),
     ]);
 
     return jsonResp({
@@ -358,6 +711,8 @@ export async function onRequest(context) {
       jobs,
       models,
       ciReports,
+      presets,
+      costSummary,
       counts: { notionAssets: notionAssetCount, r2Objects: r2Count },
     });
   }
@@ -766,18 +1121,27 @@ export async function onRequest(context) {
   // 6. ==================== 统一可插拔多引擎 AI 创作接口 (/api/generate) ====================
   if (route === "/generate" && request.method === "POST") {
     const body = await request.json();
-    const provider = findProvider(body.provider_id || "fal:flux-kontext");
-    if (!provider) {
-      return jsonResp({ ok: false, error: `未知的 AI 引擎: ${body.provider_id}` }, 400);
-    }
-    if (!hasEnvKey(env, provider.secretKey)) {
-      return jsonResp(
-        {
-          ok: false,
-          error: `服务端尚未配置 ${provider.secretKey} 密钥，请在 Cloudflare Pages Secrets 中添加后使用「${provider.name}」`,
-        },
-        500
-      );
+    const rawTargetIds =
+      Array.isArray(body.shootout_providers) && body.shootout_providers.length > 0
+        ? [...new Set(body.shootout_providers.filter(Boolean))].slice(0, 2)
+        : [body.provider_id || "fal:flux-kontext"];
+
+    const targetProviders = [];
+    for (const pid of rawTargetIds) {
+      const p = findProvider(pid);
+      if (!p) {
+        return jsonResp({ ok: false, error: `未知的 AI 引擎: ${pid}` }, 400);
+      }
+      if (!hasEnvKey(env, p.secretKey)) {
+        return jsonResp(
+          {
+            ok: false,
+            error: `服务端尚未配置 ${p.secretKey} 密钥，请在 Cloudflare Pages Secrets 中添加后使用「${p.name}」`,
+          },
+          500
+        );
+      }
+      targetProviders.push(p);
     }
 
     const proj = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(body.project_id || "").first();
@@ -792,7 +1156,7 @@ export async function onRequest(context) {
     const includeProduct = Boolean(body.include_product ?? shotRow?.include_product);
     const rawPrompt = String(body.prompt || "").trim();
 
-    if (provider.mediaOutput !== "transparent_png" && !rawPrompt) {
+    if (targetProviders.some((p) => p.mediaOutput !== "transparent_png") && !rawPrompt) {
       return jsonResp({ ok: false, error: "请输入提示词或配音文本" }, 400);
     }
 
@@ -801,106 +1165,150 @@ export async function onRequest(context) {
       return jsonResp({ ok: false, error: `提示词触发望舒品牌红线拦截：${ciIssues.join("；")}` }, 400);
     }
 
-    // 组装参考图列表
-    let refUrls = Array.isArray(body.image_urls) ? body.image_urls.filter(Boolean) : [];
-    if (refUrls.length === 0 && baseVar?.r2_url) refUrls.push(baseVar.r2_url);
-    if (includeProduct && shotRow?.product_ref_url && !refUrls.includes(shotRow.product_ref_url) && provider.maxRefImages > 1) {
-      refUrls.push(shotRow.product_ref_url);
-    }
-    if (refUrls.length === 0 && proj?.model_ref_url && provider.maxRefImages > 0) {
-      refUrls.push(proj.model_ref_url);
-    }
-
-    const finalPrompt =
-      provider.mediaOutput === "image" && body.auto_compile !== false
-        ? compileCreativePrompt({
-            rawPrompt,
-            modelCode,
-            skuRow,
-            includeProduct,
-            shadeText: shotRow?.lip_state || "",
-            basePrompt: body.keep_base_context && baseVar ? baseVar.prompt : "",
-          })
-        : rawPrompt;
-
+    const effectiveRawPrompt = applySafeRewriteIfEnabled(rawPrompt, modelCode, Boolean(body.safe_rewrite));
     const count = Math.min(Math.max(Number(body.count) || 1, 1), 4);
     const aspectRatio = body.aspect_ratio || shotRow?.aspect_ratio || proj?.aspect_ratio || "9:16";
+    const duration = Number(body.duration || 5);
+    const generateAudio = Boolean(body.generate_audio);
+    const parsedSeed = parseOptionalSeed(body.seed);
+    const shootoutGroupId = targetProviders.length > 1 ? `so_${crypto.randomUUID().slice(0, 10)}` : "";
     const now = new Date().toISOString();
-    const jobIds = [];
 
-    for (let i = 0; i < count; i++) {
-      const sub = await provider.submit(env, {
-        prompt: finalPrompt,
-        imageUrl: refUrls[0] || "",
-        imageUrls: refUrls,
-        endImageUrl: body.end_image_url || "",
-        sourceVideoUrl: body.source_video_url || "",
-        aspectRatio,
-        duration: body.duration || 5,
-        generateAudio: Boolean(body.generate_audio),
-        voiceId: body.voice_id || "",
-        skuId,
-        projectId: proj?.id || body.project_id || "ADHOC",
-      });
+    const perProviderResults = await Promise.all(
+      targetProviders.map(async (provider) => {
+        // 组装该引擎参考图列表
+        const refUrls = Array.isArray(body.image_urls) ? body.image_urls.filter(Boolean) : [];
+        if (refUrls.length === 0 && baseVar?.r2_url) refUrls.push(baseVar.r2_url);
+        if (includeProduct && shotRow?.product_ref_url && !refUrls.includes(shotRow.product_ref_url) && provider.maxRefImages > 1) {
+          refUrls.push(shotRow.product_ref_url);
+        }
+        if (refUrls.length === 0 && proj?.model_ref_url && provider.maxRefImages > 0) {
+          refUrls.push(proj.model_ref_url);
+        }
 
-      const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
-      const jobType =
-        provider.mediaOutput === "video"
-          ? provider.capability === "video.v2v"
-            ? "runway_aleph2"
-            : "video_i2v"
-          : provider.mediaOutput === "audio"
-          ? "audio_gen"
-          : "image_gen";
+        const finalPrompt =
+          provider.mediaOutput === "image" && body.auto_compile !== false
+            ? compileCreativePrompt({
+                rawPrompt: effectiveRawPrompt,
+                modelCode,
+                skuRow,
+                includeProduct,
+                shadeText: shotRow?.lip_state || "",
+                basePrompt: body.keep_base_context && baseVar ? baseVar.prompt : "",
+              })
+            : effectiveRawPrompt;
 
-      const isSyncDone = sub.mode === "sync_done";
-      await env.DB.prepare(
-        `INSERT INTO jobs (
-           id, project_id, shot_id, shot_code, source_variant_id, job_type, engine,
-           external_id, status_url, response_url, prompt, params_json, status, output_r2_url,
-           created_by, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-        .bind(
-          jobId,
-          proj?.id || body.project_id || "B02-B2_v3",
-          shotRow?.id || baseVar?.shot_id || "",
-          shotRow?.code || baseVar?.shot_code || "SLOT",
-          baseVar?.id || modelCode,
-          jobType,
-          provider.id,
-          sub.externalId || "",
-          sub.statusUrl || "",
-          sub.responseUrl || "",
-          finalPrompt,
-          JSON.stringify({
+        const jobType = resolveJobType(provider, "image_gen");
+        const localJobIds = [];
+        let localCost = 0;
+
+        for (let i = 0; i < count; i++) {
+          const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
+          const webhookUrl = await makeWebhookUrl(url, env, jobId);
+          const jobSeed = parsedSeed !== null ? (count > 1 ? parsedSeed + i : parsedSeed) : null;
+          const estCost = Number(estimateJobCostUsd(provider.id, { duration, count: 1, generateAudio }) || 0);
+          localCost += estCost;
+
+          const sub = await provider.submit(env, {
+            prompt: finalPrompt,
+            imageUrl: refUrls[0] || "",
+            imageUrls: refUrls,
+            endImageUrl: body.end_image_url || "",
+            sourceVideoUrl: body.source_video_url || "",
+            aspectRatio,
+            duration,
+            generateAudio,
+            voiceId: body.voice_id || "",
+            seed: jobSeed,
+            webhookUrl,
+            skuId,
+            projectId: proj?.id || body.project_id || "ADHOC",
+          });
+
+          const isSyncDone = sub.mode === "sync_done";
+          const jobParams = {
             sku_id: skuId,
             tweak_note: body.tweak_note || rawPrompt.slice(0, 90),
             aspect_ratio: aspectRatio,
-            duration: body.duration || 5,
+            duration,
+            generate_audio: generateAudio,
             ref_urls: refUrls,
             end_image_url: body.end_image_url || "",
             source_video_url: body.source_video_url || "",
-          }),
-          isSyncDone ? "SUCCEEDED" : "QUEUED",
-          sub.r2Url || "",
-          user.username,
-          now,
-          now
-        )
-        .run();
-      jobIds.push(jobId);
-    }
+            seed: jobSeed,
+            safe_rewrite: Boolean(body.safe_rewrite),
+          };
+          if (shootoutGroupId) jobParams.shootout_group_id = shootoutGroupId;
 
-    return jsonResp({ ok: true, provider: provider.id, job_ids: jobIds, compiled_prompt: finalPrompt });
+          await env.DB.prepare(
+            `INSERT INTO jobs (
+               id, project_id, shot_id, shot_code, source_variant_id, job_type, engine,
+               external_id, status_url, response_url, prompt, params_json, status, output_r2_url,
+               seed, estimated_cost_usd, qc_status, take_role, created_by, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', 'candidate', ?, ?, ?)`
+          )
+            .bind(
+              jobId,
+              proj?.id || body.project_id || "B02-B2_v3",
+              shotRow?.id || baseVar?.shot_id || "",
+              shotRow?.code || baseVar?.shot_code || "SLOT",
+              baseVar?.id || modelCode,
+              jobType,
+              provider.id,
+              sub.externalId || "",
+              sub.statusUrl || "",
+              sub.responseUrl || "",
+              finalPrompt,
+              JSON.stringify(jobParams),
+              isSyncDone ? "SUCCEEDED" : "QUEUED",
+              sub.r2Url || "",
+              jobSeed,
+              estCost,
+              user.username,
+              now,
+              now
+            )
+            .run();
+          localJobIds.push(jobId);
+        }
+
+        return { providerId: provider.id, jobIds: localJobIds, compiledPrompt: finalPrompt, cost: localCost };
+      })
+    );
+
+    const jobIds = perProviderResults.flatMap((r) => r.jobIds);
+    const totalCost = perProviderResults.reduce((acc, r) => acc + r.cost, 0);
+
+    return jsonResp({
+      ok: true,
+      provider: targetProviders[0].id,
+      providers: targetProviders.map((p) => p.id),
+      shootout_group_id: shootoutGroupId || undefined,
+      job_ids: jobIds,
+      compiled_prompt: perProviderResults[0]?.compiledPrompt || effectiveRawPrompt,
+      estimated_total_cost_usd: Number(totalCost.toFixed(4)),
+    });
   }
 
-  // 兼容保留 v2.0 /api/tweak（自动接入 v3.0 护栏编译器与多引擎）
+  // 兼容保留 v2.0 /api/tweak（接入 v3.1 护栏编译器、seed、safe_rewrite、Webhook 与成本估算）
   if (route === "/tweak" && request.method === "POST") {
-    const { variant_id, instruction, count = 1, aspect_ratio = "9:16", provider_id = "fal:flux-kontext", extra_ref_urls = [] } =
-      await request.json();
+    const {
+      variant_id,
+      instruction,
+      count = 1,
+      aspect_ratio = "9:16",
+      provider_id = "fal:flux-kontext",
+      extra_ref_urls = [],
+      seed = null,
+      safe_rewrite = false,
+    } = await request.json();
     const baseVar = await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(variant_id).first();
     if (!baseVar) return jsonResp({ ok: false, error: "基准母板不存在" }, 404);
+
+    const ciIssues = evaluateBrandCi("母板微调指令", instruction || "", false);
+    if (ciIssues.length > 0) {
+      return jsonResp({ ok: false, error: `微调指令触发望舒品牌红线拦截：${ciIssues.join("；")}` }, 400);
+    }
 
     const refUrls = [baseVar.r2_url, ...(Array.isArray(extra_ref_urls) ? extra_ref_urls.filter(Boolean) : [])];
     const chosenId = refUrls.length > 1 && provider_id === "fal:flux-kontext" ? "fal:flux-kontext-multi" : provider_id;
@@ -913,30 +1321,45 @@ export async function onRequest(context) {
     const skuId = baseVar.sku_id || proj?.sku_id || "WS-LIP-001";
     const skuRow = await env.DB.prepare("SELECT * FROM skus WHERE id=?").bind(skuId).first();
     const shotRow = await env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(baseVar.shot_id).first();
+    const modelCode = proj?.model_id || "EU-03";
+    const effectiveInstruction = applySafeRewriteIfEnabled(instruction, modelCode, Boolean(safe_rewrite));
 
     const mergedPrompt = compileCreativePrompt({
-      rawPrompt: instruction,
-      modelCode: proj?.model_id || "EU-03",
+      rawPrompt: effectiveInstruction,
+      modelCode,
       skuRow,
       includeProduct: Boolean(shotRow?.include_product) || refUrls.length > 1,
       basePrompt: baseVar.prompt,
     });
 
     const n = Math.min(Math.max(Number(count) || 1, 1), 4);
+    const parsedSeed = parseOptionalSeed(seed);
     const createdJobs = [];
+    let totalCost = 0;
     const now = new Date().toISOString();
 
     for (let i = 0; i < n; i++) {
+      const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
+      const webhookUrl = await makeWebhookUrl(url, env, jobId);
+      const jobSeed = parsedSeed !== null ? (n > 1 ? parsedSeed + i : parsedSeed) : null;
+      const estCost = Number(estimateJobCostUsd(provider.id, { count: 1 }) || 0);
+      totalCost += estCost;
+
       const q = await provider.submit(env, {
         prompt: mergedPrompt,
         imageUrl: baseVar.r2_url,
         imageUrls: refUrls,
         aspectRatio: aspect_ratio,
+        seed: jobSeed,
+        webhookUrl,
       });
-      const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
+
       await env.DB.prepare(
-        `INSERT INTO jobs (id, project_id, shot_id, shot_code, source_variant_id, job_type, engine, external_id, status_url, response_url, prompt, params_json, status, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'image_tweak', ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?)`
+        `INSERT INTO jobs (
+           id, project_id, shot_id, shot_code, source_variant_id, job_type, engine,
+           external_id, status_url, response_url, prompt, params_json, status,
+           seed, estimated_cost_usd, qc_status, take_role, created_by, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, 'image_tweak', ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, 'ok', 'candidate', ?, ?, ?)`
       )
         .bind(
           jobId,
@@ -949,7 +1372,17 @@ export async function onRequest(context) {
           q.statusUrl || "",
           q.responseUrl || "",
           mergedPrompt,
-          JSON.stringify({ sku_id: skuId, tweak_note: instruction.trim(), batch_index: i + 1, aspect_ratio, ref_urls: refUrls }),
+          JSON.stringify({
+            sku_id: skuId,
+            tweak_note: String(instruction || "").trim(),
+            batch_index: i + 1,
+            aspect_ratio,
+            ref_urls: refUrls,
+            seed: jobSeed,
+            safe_rewrite: Boolean(safe_rewrite),
+          }),
+          jobSeed,
+          estCost,
           user.username,
           now,
           now
@@ -957,67 +1390,144 @@ export async function onRequest(context) {
         .run();
       createdJobs.push(jobId);
     }
-    return jsonResp({ ok: true, job_ids: createdJobs });
+    return jsonResp({
+      ok: true,
+      job_ids: createdJobs,
+      compiled_prompt: mergedPrompt,
+      estimated_total_cost_usd: Number(totalCost.toFixed(4)),
+    });
   }
 
-  // 兼容升级 v2.0 /api/video（支持 Runway 全系 + Kling 3.0 Pro + Veo 3.1 Fast）
+  // 兼容升级 v3.1 /api/video（支持 Runway / Kling 3.0 Pro / Veo 3.1 / FLF 首尾帧 / 视频延长 / 双引擎并排 PK 对决）
   if (route === "/video" && request.method === "POST") {
     const {
-      variant_id,
+      variant_id = "",
+      project_id = "",
+      shot_id = "",
+      shot_code = "",
       model = "runway:gen4.5",
-      motion_prompt,
+      shootout_providers = [],
+      motion_prompt = "",
       duration = 5,
       ratio = "9:16",
       source_video_url = "",
       end_image_url = "",
       generate_audio = false,
+      seed = null,
+      safe_rewrite = false,
     } = await request.json();
 
-    const baseVar = await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(variant_id).first();
-    if (!baseVar) return jsonResp({ ok: false, error: "母板不存在" }, 404);
+    const baseVar = variant_id ? await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(variant_id).first() : null;
+    if (variant_id && !baseVar) return jsonResp({ ok: false, error: "母板不存在" }, 404);
+    if (!baseVar && !source_video_url) return jsonResp({ ok: false, error: "母板不存在或未提供原视频 URL" }, 404);
 
-    const provider = findProvider(model);
-    if (!provider) return jsonResp({ ok: false, error: `不支持的视频引擎: ${model}` }, 400);
-    if (!hasEnvKey(env, provider.secretKey)) {
-      return jsonResp({ ok: false, error: `服务端尚未配置 ${provider.secretKey} Secret，请在 Cloudflare Pages 密钥中添加` }, 500);
+    const resolvedProjectId = baseVar?.project_id || project_id || "B02-B2_v3";
+    const resolvedShotId = baseVar?.shot_id || shot_id || "";
+    const resolvedShotCode = baseVar?.shot_code || shot_code || "CLIP";
+    const proj = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(resolvedProjectId).first();
+    const modelCode = proj?.model_id || "EU-03";
+    const skuId = baseVar?.sku_id || proj?.sku_id || "WS-LIP-001";
+
+    const ciIssues = evaluateBrandCi("视频运镜提示词", motion_prompt || "", false);
+    if (ciIssues.length > 0) {
+      return jsonResp({ ok: false, error: `运镜提示词触发望舒品牌红线拦截：${ciIssues.join("；")}` }, 400);
     }
 
-    const sub = await provider.submit(env, {
-      prompt: motion_prompt || "",
-      imageUrl: baseVar.r2_url,
-      imageUrls: [baseVar.r2_url],
-      endImageUrl: end_image_url,
-      sourceVideoUrl: source_video_url,
-      duration,
-      aspectRatio: ratio,
-      generateAudio: generate_audio,
-    });
+    const targetIds =
+      Array.isArray(shootout_providers) && shootout_providers.length > 0
+        ? [...new Set(shootout_providers.filter(Boolean))].slice(0, 2)
+        : [model];
 
+    const targetProviders = [];
+    for (const pid of targetIds) {
+      const p = findProvider(pid);
+      if (!p) return jsonResp({ ok: false, error: `不支持的视频引擎: ${pid}` }, 400);
+      if (!hasEnvKey(env, p.secretKey)) {
+        return jsonResp({ ok: false, error: `服务端尚未配置 ${p.secretKey} Secret，请在 Cloudflare Pages 密钥中添加` }, 500);
+      }
+      targetProviders.push(p);
+    }
+
+    const effectivePrompt = applySafeRewriteIfEnabled(motion_prompt || "", modelCode, Boolean(safe_rewrite));
+    const parsedSeed = parseOptionalSeed(seed);
+    const shootoutGroupId = targetProviders.length > 1 ? `so_${crypto.randomUUID().slice(0, 10)}` : "";
     const now = new Date().toISOString();
-    const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
-    await env.DB.prepare(
-      `INSERT INTO jobs (id, project_id, shot_id, shot_code, source_variant_id, job_type, engine, external_id, status_url, response_url, prompt, params_json, status, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?)`
-    )
-      .bind(
-        jobId,
-        baseVar.project_id,
-        baseVar.shot_id,
-        baseVar.shot_code,
-        baseVar.id,
-        provider.capability === "video.v2v" ? "runway_aleph2" : "runway_i2v",
-        provider.id,
-        sub.externalId || "",
-        sub.statusUrl || "",
-        sub.responseUrl || "",
-        motion_prompt || "",
-        JSON.stringify({ sku_id: baseVar.sku_id || "WS-LIP-001", duration, ratio, source_video_url, end_image_url }),
-        user.username,
-        now,
-        now
-      )
-      .run();
-    return jsonResp({ ok: true, job_id: jobId, external_id: sub.externalId });
+
+    const created = await Promise.all(
+      targetProviders.map(async (provider) => {
+        const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
+        const webhookUrl = await makeWebhookUrl(url, env, jobId);
+        const estCost = Number(
+          estimateJobCostUsd(provider.id, { duration, count: 1, generateAudio: Boolean(generate_audio) }) || 0
+        );
+        const jobType = resolveJobType(provider, "video_i2v");
+
+        const sub = await provider.submit(env, {
+          prompt: effectivePrompt,
+          imageUrl: baseVar?.r2_url || "",
+          imageUrls: baseVar?.r2_url ? [baseVar.r2_url] : [],
+          endImageUrl: end_image_url,
+          sourceVideoUrl: source_video_url,
+          duration,
+          aspectRatio: ratio,
+          generateAudio: Boolean(generate_audio),
+          seed: parsedSeed,
+          webhookUrl,
+        });
+
+        const paramsObj = {
+          sku_id: skuId,
+          duration,
+          ratio,
+          source_video_url,
+          end_image_url,
+          generate_audio: Boolean(generate_audio),
+          seed: parsedSeed,
+          safe_rewrite: Boolean(safe_rewrite),
+        };
+        if (shootoutGroupId) paramsObj.shootout_group_id = shootoutGroupId;
+
+        await env.DB.prepare(
+          `INSERT INTO jobs (
+             id, project_id, shot_id, shot_code, source_variant_id, job_type, engine,
+             external_id, status_url, response_url, prompt, params_json, status,
+             seed, estimated_cost_usd, qc_status, take_role, created_by, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, 'ok', 'candidate', ?, ?, ?)`
+        )
+          .bind(
+            jobId,
+            resolvedProjectId,
+            resolvedShotId,
+            resolvedShotCode,
+            baseVar?.id || "",
+            jobType,
+            provider.id,
+            sub.externalId || "",
+            sub.statusUrl || "",
+            sub.responseUrl || "",
+            effectivePrompt,
+            JSON.stringify(paramsObj),
+            parsedSeed,
+            estCost,
+            user.username,
+            now,
+            now
+          )
+          .run();
+
+        return { jobId, externalId: sub.externalId || "", providerId: provider.id, cost: estCost };
+      })
+    );
+
+    const totalCost = created.reduce((acc, c) => acc + c.cost, 0);
+    return jsonResp({
+      ok: true,
+      job_id: created[0].jobId,
+      job_ids: created.map((c) => c.jobId),
+      external_id: created[0].externalId,
+      shootout_group_id: shootoutGroupId || undefined,
+      estimated_total_cost_usd: Number(totalCost.toFixed(4)),
+    });
   }
 
   // 7. 轮询推进所有未完成异步任务（含树状锚点自动接力）
@@ -1037,12 +1547,12 @@ export async function onRequest(context) {
 
     const updated = [];
     for (const j of active) {
-      updated.push(await pollSingleJob(env, j));
+      updated.push(await pollSingleJob(env, j, url));
     }
     return jsonResp({ ok: true, checked: updated.length, updated });
   }
 
-  // 8. 批量连续性母板 / 平面组图生成器（支持单图树状锚定 + SKU 产品参考多图融合）
+  // 8. 批量连续性母板 / 平面组图生成器（支持单图树状锚定 + SKU 产品参考多图融合 + seed + safe_rewrite + 成本预估）
   if (route === "/projects/batch-generate" && request.method === "POST") {
     if (!env.FAL_KEY) {
       return jsonResp({ ok: false, error: "服务端尚未配置 FAL_KEY Secret，请先添加到 Cloudflare Pages 密钥" }, 500);
@@ -1056,11 +1566,19 @@ export async function onRequest(context) {
       base_variant_id = "",
       variants_per_shot = 1,
       aspect_ratio = "9:16",
+      seed = null,
+      safe_rewrite = false,
       shots: reqShots = [],
     } = await request.json();
 
     if (!project_id || !Array.isArray(reqShots) || reqShots.length === 0) {
       return jsonResp({ ok: false, error: "请提供 project_id 及至少一个镜头/版位提示词" }, 400);
+    }
+
+    const batchCiText = reqShots.map((s) => `${s.title || ""} ${s.prompt || ""}`).join("\n");
+    const batchCiIssues = evaluateBrandCi(`批量母板(${model_code})`, `${model_code}\n${batchCiText}`, false);
+    if (batchCiIssues.length > 0) {
+      return jsonResp({ ok: false, error: `批量母板提示词触发望舒品牌红线拦截：${batchCiIssues.join("；")}` }, 400);
     }
 
     const proj = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(project_id).first();
@@ -1093,10 +1611,12 @@ export async function onRequest(context) {
     }
 
     const perShot = Math.min(Math.max(Number(variants_per_shot) || 1, 1), 4);
+    const parsedSeed = parseOptionalSeed(seed);
     const now = new Date().toISOString();
     const submittedJobIds = [];
     const waitingJobIds = [];
     let anchorJobId = null;
+    let totalCost = 0;
 
     for (let sIdx = 0; sIdx < reqShots.length; sIdx++) {
       const sh = reqShots[sIdx];
@@ -1104,9 +1624,10 @@ export async function onRequest(context) {
       const shotId = sh.shot_id || `${project_id}_${shotCode}`;
       const includeProd = Boolean(sh.include_product);
       const prodRefUrl = String(sh.product_ref_url || "").trim();
+      const effectiveShotPrompt = applySafeRewriteIfEnabled(sh.prompt || "", model_code, Boolean(safe_rewrite));
 
       const fullPrompt = compileCreativePrompt({
-        rawPrompt: sh.prompt || "",
+        rawPrompt: effectiveShotPrompt,
         modelCode: model_code,
         skuRow,
         includeProduct: includeProd,
@@ -1138,11 +1659,19 @@ export async function onRequest(context) {
         const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
         const isFirstAnchor = anchor_mode === "chained" && !base_variant_id && sIdx === 0 && k === 0;
         if (isFirstAnchor) anchorJobId = jobId;
+        const jobSeed = parsedSeed !== null ? parsedSeed + sIdx * 10 + k : null;
 
         if (shouldDeferToAnchor) {
+          const targetEngine = extraRefUrls.length > 0 ? "fal:flux-kontext-multi" : "fal:flux-kontext";
+          const estCost = Number(estimateJobCostUsd(targetEngine, { count: 1 }) || 0);
+          totalCost += estCost;
+
           await env.DB.prepare(
-            `INSERT INTO jobs (id, project_id, shot_id, shot_code, source_variant_id, job_type, engine, external_id, status_url, response_url, prompt, params_json, status, created_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, 'batch_master', ?, '', '', '', ?, ?, 'WAITING_ANCHOR', ?, ?, ?)`
+            `INSERT INTO jobs (
+               id, project_id, shot_id, shot_code, source_variant_id, job_type, engine,
+               external_id, status_url, response_url, prompt, params_json, status,
+               seed, estimated_cost_usd, qc_status, take_role, created_by, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, 'batch_master', ?, '', '', '', ?, ?, 'WAITING_ANCHOR', ?, ?, 'ok', 'candidate', ?, ?, ?)`
           )
             .bind(
               jobId,
@@ -1150,7 +1679,7 @@ export async function onRequest(context) {
               shotId,
               shotCode,
               anchorJobId,
-              extraRefUrls.length > 0 ? "fal:flux-kontext-multi" : "fal:flux-kontext",
+              targetEngine,
               fullPrompt,
               JSON.stringify({
                 sku_id: resolvedSkuId,
@@ -1158,7 +1687,11 @@ export async function onRequest(context) {
                 aspect_ratio: sh.aspect_ratio || aspect_ratio,
                 is_anchor: false,
                 extra_ref_urls: extraRefUrls,
+                seed: jobSeed,
+                safe_rewrite: Boolean(safe_rewrite),
               }),
+              jobSeed,
+              estCost,
               user.username,
               now,
               now
@@ -1168,15 +1701,24 @@ export async function onRequest(context) {
         } else {
           const refUrls = [baseImageUrl, ...extraRefUrls.filter((u) => u !== baseImageUrl)];
           const provider = refUrls.length > 1 ? findProvider("fal:flux-kontext-multi") : findProvider("fal:flux-kontext");
+          const webhookUrl = await makeWebhookUrl(url, env, jobId);
+          const estCost = Number(estimateJobCostUsd(provider.id, { count: 1 }) || 0);
+          totalCost += estCost;
+
           const q = await provider.submit(env, {
             prompt: fullPrompt,
             imageUrl: baseImageUrl,
             imageUrls: refUrls,
             aspectRatio: sh.aspect_ratio || aspect_ratio,
+            seed: jobSeed,
+            webhookUrl,
           });
           await env.DB.prepare(
-            `INSERT INTO jobs (id, project_id, shot_id, shot_code, source_variant_id, job_type, engine, external_id, status_url, response_url, prompt, params_json, status, created_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, 'batch_master', ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?)`
+            `INSERT INTO jobs (
+               id, project_id, shot_id, shot_code, source_variant_id, job_type, engine,
+               external_id, status_url, response_url, prompt, params_json, status,
+               seed, estimated_cost_usd, qc_status, take_role, created_by, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, 'batch_master', ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, 'ok', 'candidate', ?, ?, ?)`
           )
             .bind(
               jobId,
@@ -1195,7 +1737,11 @@ export async function onRequest(context) {
                 aspect_ratio: sh.aspect_ratio || aspect_ratio,
                 is_anchor: isFirstAnchor,
                 ref_urls: refUrls,
+                seed: jobSeed,
+                safe_rewrite: Boolean(safe_rewrite),
               }),
+              jobSeed,
+              estCost,
               user.username,
               now,
               now
@@ -1213,6 +1759,7 @@ export async function onRequest(context) {
       waiting_anchor_count: waitingJobIds.length,
       submitted_job_ids: submittedJobIds,
       waiting_job_ids: waitingJobIds,
+      estimated_total_cost_usd: Number(totalCost.toFixed(4)),
     });
   }
 
@@ -1602,7 +2149,860 @@ export async function onRequest(context) {
     return jsonResp({ ok: true, ingested_variants: variants.length });
   }
 
-  // 14. 增强版 Final Cut Pro 原生 .fcpxml (v1.10) 多轨工程导出
+  // 14. ==================== v3.1 AI 导演零粘贴双向同步、节点画布、多 Take 与高频预设库 ====================
+
+  // 14A. AI 导演故事板一键发布入库（CI 拦截 + R2 JSON 归档 + D1 Upsert + Notion 双向同步）
+  if (route === "/storyboards/publish" && request.method === "POST") {
+    const body = await request.json();
+    const skuId = String(body.sku_id || "WS-LIP-001").trim().toUpperCase();
+    const campaignType = body.campaign_type === "image" ? "image" : "video";
+    const pid = String(body.project_id || body.code || `SB-${Date.now().toString().slice(-6)}`).trim();
+    const code = String(body.code || pid).trim();
+    const title = String(body.title || "").trim();
+    const modelId = String(body.model_id || "EU-03").trim().toUpperCase();
+    const aspectRatio = String(body.aspect_ratio || (campaignType === "image" ? "4:5" : "9:16")).trim();
+    const scriptBody = String(body.script_body || "").trim();
+    const subtitles = Array.isArray(body.subtitles) ? body.subtitles : [];
+    const viOverlayKey = String(body.vi_overlay_key || "01_wangshu_wordmark_gold").trim();
+    const inputShots = Array.isArray(body.shots) ? body.shots : [];
+
+    if (!title) {
+      return jsonResp({ ok: false, error: "请填写故事板企划标题 (title)" }, 400);
+    }
+
+    const shotCiChunks = inputShots
+      .map((s) => `${s.title || ""} ${s.prompt || ""} ${s.default_motion_prompt || s.motion_prompt || ""} ${s.ru_subtitle || ""}`)
+      .join("\n");
+    const ciIssues = evaluateBrandCi(title, `${modelId}\n${scriptBody}\n${shotCiChunks}`, false);
+    if (ciIssues.length > 0) {
+      return jsonResp(
+        { ok: false, error: `故事板触发望舒品牌红线拦截：${ciIssues.join("；")}`, issues: ciIssues },
+        400
+      );
+    }
+
+    const modelCode = ["EU-03", "EU-01", "AS-03"].includes(modelId) ? modelId : "EU-03";
+    const now = new Date().toISOString();
+    const [modelRow, skuRow, existing] = await Promise.all([
+      env.DB.prepare("SELECT * FROM signed_models WHERE code=?").bind(modelCode).first().catch(() => null),
+      env.DB.prepare("SELECT * FROM skus WHERE id=?").bind(skuId).first().catch(() => null),
+      env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(pid).first().catch(() => null),
+    ]);
+
+    const storyboardArchive = await putJsonToR2(
+      env,
+      `storyboards/${pid}`,
+      {
+        version: "3.1",
+        published_at: now,
+        published_by: user.username,
+        project_id: pid,
+        code,
+        title,
+        sku_id: skuId,
+        model_id: modelCode,
+        campaign_type: campaignType,
+        aspect_ratio: aspectRatio,
+        script_body: scriptBody,
+        subtitles,
+        vi_overlay_key: viOverlayKey,
+        shots: inputShots,
+      },
+      {
+        skuId,
+        projectId: pid,
+        filenameStem: code,
+        notes: `AI 导演故事板归档 · ${title}`,
+      }
+    );
+    const storyboardR2Url = storyboardArchive?.r2Url || "";
+
+    const prevBrief = safeJsonParse(existing?.brief_json, {});
+    const mergedBrief = {
+      ...prevBrief,
+      ...(typeof body.brief === "object" && body.brief ? body.brief : {}),
+      storyboard_r2_url: storyboardR2Url,
+      last_published_by: user.username,
+      last_published_at: now,
+    };
+
+    const projectRow = {
+      id: pid,
+      code,
+      title,
+      sku_id: skuId,
+      campaign_type: campaignType,
+      aspect_ratio: aspectRatio,
+      model_id: modelCode,
+      model_name: modelRow?.title || existing?.model_name || `${modelCode} 签约数字模特`,
+      model_ref_url: modelRow?.primary_r2_url || existing?.model_ref_url || "",
+      notion_page_id: existing?.notion_page_id || "",
+      status: body.status || existing?.status || "制作中",
+      sheet_r2_url: existing?.sheet_r2_url || "",
+      script_body: scriptBody,
+      subtitles_json: JSON.stringify(subtitles),
+      vi_overlay_key: viOverlayKey,
+      brief_json: JSON.stringify(mergedBrief),
+      updated_at: now,
+    };
+
+    await env.DB.prepare(
+      `INSERT INTO projects (
+         id, code, title, sku_id, campaign_type, aspect_ratio, model_id, model_name, model_ref_url,
+         notion_page_id, status, sheet_r2_url, script_body, subtitles_json, vi_overlay_key, brief_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         code = excluded.code,
+         title = excluded.title,
+         sku_id = excluded.sku_id,
+         campaign_type = excluded.campaign_type,
+         aspect_ratio = excluded.aspect_ratio,
+         model_id = excluded.model_id,
+         model_name = excluded.model_name,
+         model_ref_url = excluded.model_ref_url,
+         status = excluded.status,
+         script_body = excluded.script_body,
+         subtitles_json = excluded.subtitles_json,
+         vi_overlay_key = excluded.vi_overlay_key,
+         brief_json = excluded.brief_json,
+         updated_at = excluded.updated_at`
+    )
+      .bind(
+        projectRow.id,
+        projectRow.code,
+        projectRow.title,
+        projectRow.sku_id,
+        projectRow.campaign_type,
+        projectRow.aspect_ratio,
+        projectRow.model_id,
+        projectRow.model_name,
+        projectRow.model_ref_url,
+        projectRow.notion_page_id,
+        projectRow.status,
+        projectRow.sheet_r2_url,
+        projectRow.script_body,
+        projectRow.subtitles_json,
+        projectRow.vi_overlay_key,
+        projectRow.brief_json,
+        projectRow.updated_at
+      )
+      .run();
+
+    const defaultProductRef =
+      (
+        await env.DB.prepare(
+          "SELECT r2_url FROM sku_assets WHERE sku_id=? AND asset_role IN ('handheld_ref','packshot') ORDER BY sort_order ASC LIMIT 1"
+        )
+          .bind(skuId)
+          .first()
+          .catch(() => null)
+      )?.r2_url ||
+      skuRow?.cover_r2_url ||
+      "";
+
+    const upsertedShots = [];
+    for (let i = 0; i < inputShots.length; i++) {
+      const sh = inputShots[i] || {};
+      const shotCode = String(sh.code || `${campaignType === "image" ? "KV" : "M"}-${i + 1}`).trim();
+      const shotId = String(sh.id || `${pid}_${shotCode}`).trim();
+      const prevShot = await env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(shotId).first().catch(() => null);
+      const includeProd = Number(sh.include_product ?? prevShot?.include_product ?? 0) ? 1 : 0;
+      const prodRefUrl = String(
+        sh.product_ref_url ?? prevShot?.product_ref_url ?? (includeProd ? defaultProductRef : "")
+      ).trim();
+
+      const shotObj = {
+        id: shotId,
+        project_id: pid,
+        code: shotCode,
+        sort_order: Number(sh.sort_order ?? i + 1),
+        title: String(sh.title ?? prevShot?.title ?? `${shotCode} 分镜`).trim(),
+        lip_state: String(sh.lip_state ?? prevShot?.lip_state ?? skuRow?.hero_shade ?? "默认妆效").trim(),
+        default_motion_prompt: String(
+          sh.default_motion_prompt ?? sh.motion_prompt ?? prevShot?.default_motion_prompt ?? ""
+        ).trim(),
+        edit_duration: Number(sh.edit_duration ?? prevShot?.edit_duration ?? (campaignType === "image" ? 0 : 3.2)),
+        include_product: includeProd,
+        product_ref_url: prodRefUrl,
+        model_angle: String(sh.model_angle ?? prevShot?.model_angle ?? "02_3quarter_left").trim(),
+        aspect_ratio: String(sh.aspect_ratio ?? prevShot?.aspect_ratio ?? aspectRatio).trim(),
+        ru_subtitle: String(sh.ru_subtitle ?? prevShot?.ru_subtitle ?? "").trim(),
+        locked_video_job_id: String(prevShot?.locked_video_job_id || ""),
+      };
+
+      await env.DB.prepare(
+        `INSERT INTO shots (
+           id, project_id, code, sort_order, title, lip_state, default_motion_prompt, edit_duration,
+           include_product, product_ref_url, model_angle, aspect_ratio, ru_subtitle, locked_video_job_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           code = excluded.code,
+           sort_order = excluded.sort_order,
+           title = excluded.title,
+           lip_state = excluded.lip_state,
+           default_motion_prompt = excluded.default_motion_prompt,
+           edit_duration = excluded.edit_duration,
+           include_product = excluded.include_product,
+           product_ref_url = excluded.product_ref_url,
+           model_angle = excluded.model_angle,
+           aspect_ratio = excluded.aspect_ratio,
+           ru_subtitle = excluded.ru_subtitle`
+      )
+        .bind(
+          shotObj.id,
+          shotObj.project_id,
+          shotObj.code,
+          shotObj.sort_order,
+          shotObj.title,
+          shotObj.lip_state,
+          shotObj.default_motion_prompt,
+          shotObj.edit_duration,
+          shotObj.include_product,
+          shotObj.product_ref_url,
+          shotObj.model_angle,
+          shotObj.aspect_ratio,
+          shotObj.ru_subtitle,
+          shotObj.locked_video_job_id
+        )
+        .run();
+
+      upsertedShots.push({ ...shotObj, suggested_prompt: sh.prompt || "" });
+    }
+
+    let notionSync = { synced: false };
+    if (body.sync_notion !== false && env.NOTION_TOKEN) {
+      notionSync = await pushCampaignToNotion(env, projectRow, upsertedShots);
+    }
+
+    return jsonResp({
+      ok: true,
+      project: projectRow,
+      shots: upsertedShots,
+      storyboard_r2_url: storyboardR2Url,
+      notion_sync: notionSync,
+    });
+  }
+
+  // 14B. 项目审片状态结构化回传（供 AI 导演 / 自动化脚本一键读取定稿、打回批注、视频多 Take 与成本汇总）
+  const reviewSummaryMatch = route.match(/^\/projects\/([^/]+)\/review-summary$/);
+  if (reviewSummaryMatch && request.method === "GET") {
+    const pid = decodeURIComponent(reviewSummaryMatch[1]);
+    const project = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(pid).first();
+    if (!project) return jsonResp({ ok: false, error: `未找到项目 ${pid}` }, 404);
+
+    const [sku, shots, variants, comments, jobs, costSummary] = await Promise.all([
+      env.DB.prepare("SELECT * FROM skus WHERE id=?").bind(project.sku_id || "WS-LIP-001").first().catch(() => null),
+      env.DB.prepare("SELECT * FROM shots WHERE project_id=? ORDER BY sort_order ASC").bind(pid).all().then((r) => r.results || []),
+      env.DB.prepare("SELECT * FROM variants WHERE project_id=? ORDER BY version ASC").bind(pid).all().then((r) => r.results || []),
+      env.DB.prepare("SELECT * FROM comments WHERE project_id=? ORDER BY created_at ASC").bind(pid).all().then((r) => r.results || []),
+      env.DB.prepare("SELECT * FROM jobs WHERE project_id=? ORDER BY created_at DESC").bind(pid).all().then((r) => r.results || []),
+      computeCostSummary(env, pid),
+    ]);
+
+    const videoJobs = jobs.filter(
+      (j) =>
+        j.job_type.startsWith("runway") ||
+        j.job_type.startsWith("video_") ||
+        String(j.output_r2_url || "").endsWith(".mp4")
+    );
+    const audioClips = jobs.filter(
+      (j) => j.job_type === "audio_gen" || String(j.output_r2_url || "").endsWith(".mp3")
+    );
+
+    const enrichedShots = shots.map((shot) => {
+      const shotVars = variants.filter((v) => v.shot_id === shot.id);
+      const shotVarIds = new Set(shotVars.map((v) => v.id));
+      const shotComments = comments.filter((c) => shotVarIds.has(c.variant_id));
+      const shotVideos = videoJobs.filter((j) => j.shot_id === shot.id);
+
+      const primary =
+        shotVideos.find(
+          (j) => j.take_role === "primary" || (shot.locked_video_job_id && j.id === shot.locked_video_job_id)
+        ) || null;
+      const auditions = shotVideos.filter((j) => j.id !== primary?.id && j.take_role === "audition");
+      const candidates = shotVideos.filter((j) => j.id !== primary?.id && j.take_role !== "audition");
+
+      return {
+        ...shot,
+        locked_variant: shotVars.find((v) => v.status === "locked") || null,
+        needs_tweak_variants: shotVars.filter((v) => v.status === "needs_tweak"),
+        candidate_variants: shotVars.filter((v) => v.status === "candidate"),
+        all_variants: shotVars,
+        comments: shotComments,
+        video_takes: {
+          primary,
+          auditions,
+          candidates,
+        },
+      };
+    });
+
+    return jsonResp({
+      ok: true,
+      project,
+      sku: sku || null,
+      cost_summary: {
+        project_cost_usd: costSummary.project_cost_usd,
+        today_team_cost_usd: costSummary.today_team_cost_usd,
+      },
+      shots: enrichedShots,
+      audio_clips: audioClips,
+    });
+  }
+
+  // 14C. 交互式视频/连续性节点连线画布读取与持久化 (/api/projects/:id/graph)
+  const graphMatch = route.match(/^\/projects\/([^/]+)\/graph$/);
+  if (graphMatch && request.method === "GET") {
+    const pid = decodeURIComponent(graphMatch[1]);
+    const [existingNodes, existingEdges] = await Promise.all([
+      env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=? ORDER BY pos_x ASC, pos_y ASC")
+        .bind(pid)
+        .all()
+        .then((r) => r.results || [])
+        .catch(() => []),
+      env.DB.prepare("SELECT * FROM canvas_edges WHERE project_id=? ORDER BY sort_order ASC, created_at ASC")
+        .bind(pid)
+        .all()
+        .then((r) => r.results || [])
+        .catch(() => []),
+    ]);
+
+    if (existingNodes.length > 0) {
+      return jsonResp({ ok: true, nodes: existingNodes, edges: existingEdges, auto_generated: false });
+    }
+
+    // 若画布尚未保存过节点，按左->右（参考源 -> 母板图 -> 视频/音频片段 -> FCP 输出）自动合成初始拓扑
+    const now = new Date().toISOString();
+    const proj = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(pid).first().catch(() => null);
+    const skuId = proj?.sku_id || "WS-LIP-001";
+    const [sku, shots, variants, jobs] = await Promise.all([
+      env.DB.prepare("SELECT * FROM skus WHERE id=?").bind(skuId).first().catch(() => null),
+      env.DB.prepare("SELECT * FROM shots WHERE project_id=? ORDER BY sort_order ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
+      env.DB.prepare("SELECT * FROM variants WHERE project_id=? ORDER BY shot_id ASC, version ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
+      env.DB.prepare("SELECT * FROM jobs WHERE project_id=? ORDER BY created_at ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
+    ]);
+
+    const synthNodes = [];
+    const synthEdges = [];
+    let edgeSeq = 1;
+    const pushEdge = (sourceId, targetId, edgeType, sortOrder = edgeSeq++) => {
+      if (!sourceId || !targetId) return;
+      synthEdges.push({
+        id: `edge_auto_${edgeSeq}_${crypto.randomUUID().slice(0, 6)}`,
+        project_id: pid,
+        source_node_id: sourceId,
+        target_node_id: targetId,
+        edge_type: edgeType,
+        sort_order: sortOrder,
+        created_at: now,
+      });
+    };
+
+    // Column 1 (x=40): model_ref + sku_ref
+    const modelCode = proj?.model_id || "EU-03";
+    const modelNodeId = `node_model_${modelCode}`;
+    synthNodes.push({
+      id: modelNodeId,
+      project_id: pid,
+      node_type: "model_ref",
+      ref_id: modelCode,
+      label: proj?.model_name || `${modelCode} 签约数字模特`,
+      pos_x: 40,
+      pos_y: 60,
+      config_json: JSON.stringify({ model_code: modelCode, r2_url: proj?.model_ref_url || "" }),
+      updated_at: now,
+    });
+
+    const skuNodeId = `node_sku_${skuId}`;
+    if (sku) {
+      synthNodes.push({
+        id: skuNodeId,
+        project_id: pid,
+        node_type: "sku_ref",
+        ref_id: skuId,
+        label: `${sku.code} · ${sku.name_zh}`,
+        pos_x: 40,
+        pos_y: 320,
+        config_json: JSON.stringify({ sku_id: sku.id, r2_url: sku.cover_r2_url || "", hero_shade: sku.hero_shade || "" }),
+        updated_at: now,
+      });
+    }
+
+    // Column 2 (x=360): master_image variants
+    const shotOrderMap = new Map(shots.map((s, idx) => [s.id, idx]));
+    const shotById = new Map(shots.map((s) => [s.id, s]));
+    const activeVariants = variants
+      .filter((v) => v.status !== "rejected")
+      .sort((a, b) => {
+        const oa = shotOrderMap.get(a.shot_id) ?? 999;
+        const ob = shotOrderMap.get(b.shot_id) ?? 999;
+        if (oa !== ob) return oa - ob;
+        return Number(a.version || 0) - Number(b.version || 0);
+      });
+
+    const varNodeById = new Map();
+    const varNodeByR2Url = new Map();
+    activeVariants.forEach((v, idx) => {
+      const nodeId = `node_var_${v.id}`;
+      const node = {
+        id: nodeId,
+        project_id: pid,
+        node_type: "master_image",
+        ref_id: v.id,
+        label: `${v.shot_code} v${v.version}${v.status === "locked" ? " ★" : ""}`,
+        pos_x: 360,
+        pos_y: 60 + idx * 210,
+        config_json: JSON.stringify({
+          shot_id: v.shot_id,
+          shot_code: v.shot_code,
+          version: v.version,
+          r2_url: v.r2_url,
+          engine: v.engine,
+          status: v.status,
+          seed: v.seed ?? null,
+          qc_status: v.qc_status || "ok",
+          prompt: v.prompt,
+        }),
+        updated_at: v.created_at || now,
+      };
+      synthNodes.push(node);
+      varNodeById.set(v.id, nodeId);
+      if (v.r2_url) varNodeByR2Url.set(v.r2_url, nodeId);
+    });
+
+    activeVariants.forEach((v) => {
+      const targetId = varNodeById.get(v.id);
+      if (v.parent_variant_id && varNodeById.has(v.parent_variant_id)) {
+        pushEdge(varNodeById.get(v.parent_variant_id), targetId, "anchor_derive");
+      } else {
+        pushEdge(modelNodeId, targetId, "anchor_derive");
+      }
+      const sh = shotById.get(v.shot_id);
+      if (sku && sh?.include_product) {
+        pushEdge(skuNodeId, targetId, "product_ref");
+      }
+    });
+
+    // Column 3 (x=720): video_clip jobs & audio_clip jobs (bottom)
+    const videoJobs = jobs.filter(
+      (j) =>
+        j.job_type.startsWith("runway") ||
+        j.job_type.startsWith("video_") ||
+        String(j.output_r2_url || "").endsWith(".mp4")
+    );
+    const audioJobs = jobs.filter(
+      (j) => j.job_type === "audio_gen" || String(j.output_r2_url || "").endsWith(".mp3")
+    );
+
+    const videoNodeByJobId = new Map();
+    const videoNodeByR2Url = new Map();
+    videoJobs.forEach((j, idx) => {
+      const jParams = safeJsonParse(j.params_json, {});
+      const nodeId = `node_job_${j.id}`;
+      synthNodes.push({
+        id: nodeId,
+        project_id: pid,
+        node_type: "video_clip",
+        ref_id: j.id,
+        label: `${j.shot_code || "CLIP"} · ${j.engine}`,
+        pos_x: 720,
+        pos_y: 60 + idx * 210,
+        config_json: JSON.stringify({
+          shot_id: j.shot_id,
+          shot_code: j.shot_code,
+          engine: j.engine,
+          job_type: j.job_type,
+          status: j.status,
+          output_r2_url: j.output_r2_url || "",
+          take_role: j.take_role || "candidate",
+          qc_status: j.qc_status || "ok",
+          seed: j.seed ?? null,
+          estimated_cost_usd: Number(j.estimated_cost_usd || 0),
+          duration: Number(jParams.duration || 5),
+          shootout_group_id: jParams.shootout_group_id || "",
+          prompt: j.prompt,
+        }),
+        updated_at: j.updated_at || now,
+      });
+      videoNodeByJobId.set(j.id, nodeId);
+      if (j.output_r2_url) videoNodeByR2Url.set(j.output_r2_url, nodeId);
+    });
+
+    videoJobs.forEach((j) => {
+      const targetId = videoNodeByJobId.get(j.id);
+      const jParams = safeJsonParse(j.params_json, {});
+      if (j.source_variant_id && varNodeById.has(j.source_variant_id)) {
+        pushEdge(varNodeById.get(j.source_variant_id), targetId, "first_frame");
+      }
+      if (jParams.end_image_url && varNodeByR2Url.has(jParams.end_image_url)) {
+        pushEdge(varNodeByR2Url.get(jParams.end_image_url), targetId, "last_frame");
+      }
+      if (jParams.source_video_url && videoNodeByR2Url.has(jParams.source_video_url)) {
+        pushEdge(videoNodeByR2Url.get(jParams.source_video_url), targetId, "extend_from");
+      }
+    });
+
+    const audioBaseY = Math.max(60 + videoJobs.length * 210 + 40, 500);
+    const audioNodeIds = [];
+    audioJobs.forEach((aj, idx) => {
+      const nodeId = `node_audio_${aj.id}`;
+      synthNodes.push({
+        id: nodeId,
+        project_id: pid,
+        node_type: "audio_clip",
+        ref_id: aj.id,
+        label: `音频 · ${aj.engine}`,
+        pos_x: 720,
+        pos_y: audioBaseY + idx * 150,
+        config_json: JSON.stringify({
+          engine: aj.engine,
+          status: aj.status,
+          output_r2_url: aj.output_r2_url || "",
+          prompt: aj.prompt,
+        }),
+        updated_at: aj.updated_at || now,
+      });
+      audioNodeIds.push(nodeId);
+    });
+
+    // Column 4 (x=1080): fcp_output
+    const fcpNodeId = `node_fcp_${pid}`;
+    synthNodes.push({
+      id: fcpNodeId,
+      project_id: pid,
+      node_type: "fcp_output",
+      ref_id: "fcp",
+      label: `FCPXML 成片时间轴 · ${pid}`,
+      pos_x: 1080,
+      pos_y: 220,
+      config_json: JSON.stringify({ project_id: pid, fps: 24 }),
+      updated_at: now,
+    });
+
+    // 按分镜顺序将各镜主选/最新视频片段连向 fcp_output
+    shots.forEach((s, idx) => {
+      const sVideos = videoJobs.filter((j) => j.shot_id === s.id && j.status === "SUCCEEDED");
+      const chosen =
+        sVideos.find((j) => j.take_role === "primary" || (s.locked_video_job_id && j.id === s.locked_video_job_id)) ||
+        sVideos[sVideos.length - 1];
+      if (chosen && videoNodeByJobId.has(chosen.id)) {
+        pushEdge(videoNodeByJobId.get(chosen.id), fcpNodeId, "sequence_next", idx + 1);
+      }
+    });
+    audioNodeIds.forEach((aNodeId, idx) => {
+      pushEdge(aNodeId, fcpNodeId, "audio_track", idx + 1);
+    });
+
+    return jsonResp({ ok: true, nodes: synthNodes, edges: synthEdges, auto_generated: true });
+  }
+
+  if (graphMatch && request.method === "POST") {
+    const pid = decodeURIComponent(graphMatch[1]);
+    const body = await request.json();
+    const nodes = Array.isArray(body.nodes) ? body.nodes : [];
+    const edges = Array.isArray(body.edges) ? body.edges : [];
+    const now = new Date().toISOString();
+
+    await env.DB.prepare("DELETE FROM canvas_edges WHERE project_id=?").bind(pid).run();
+    await env.DB.prepare("DELETE FROM canvas_nodes WHERE project_id=?").bind(pid).run();
+
+    for (const n of nodes) {
+      if (!n?.id || !n?.node_type) continue;
+      const cfgStr = typeof n.config_json === "string" ? n.config_json : JSON.stringify(n.config_json || n.config || {});
+      await env.DB.prepare(
+        `INSERT INTO canvas_nodes (id, project_id, node_type, ref_id, label, pos_x, pos_y, config_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          String(n.id),
+          pid,
+          String(n.node_type),
+          String(n.ref_id || ""),
+          String(n.label || n.id),
+          Number(n.pos_x ?? 0),
+          Number(n.pos_y ?? 0),
+          cfgStr,
+          now
+        )
+        .run();
+    }
+
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      if (!e?.source_node_id || !e?.target_node_id || !e?.edge_type) continue;
+      const edgeId = String(e.id || `edge_${crypto.randomUUID().slice(0, 10)}`);
+      await env.DB.prepare(
+        `INSERT INTO canvas_edges (id, project_id, source_node_id, target_node_id, edge_type, sort_order, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          edgeId,
+          pid,
+          String(e.source_node_id),
+          String(e.target_node_id),
+          String(e.edge_type),
+          Number(e.sort_order ?? i + 1),
+          e.created_at || now
+        )
+        .run();
+    }
+
+    return jsonResp({ ok: true, saved_nodes: nodes.length, saved_edges: edges.length });
+  }
+
+  // 14D. 视频 Take 角色切换（primary 主选 | audition 试演备选 | candidate 普通候选）
+  if (route === "/jobs/take-role" && request.method === "POST") {
+    const { job_id, take_role } = await request.json();
+    if (!job_id || !["primary", "audition", "candidate"].includes(take_role)) {
+      return jsonResp({ ok: false, error: "参数错误：take_role 必须为 primary / audition / candidate" }, 400);
+    }
+
+    const job = await env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(job_id).first();
+    if (!job) return jsonResp({ ok: false, error: "未找到对应任务" }, 404);
+
+    const now = new Date().toISOString();
+    if (take_role === "primary") {
+      if (job.shot_id) {
+        const demoted =
+          (
+            await env.DB.prepare("SELECT id FROM jobs WHERE shot_id=? AND take_role='primary' AND id!=?")
+              .bind(job.shot_id, job_id)
+              .all()
+              .catch(() => ({ results: [] }))
+          ).results || [];
+
+        await env.DB.prepare("UPDATE jobs SET take_role='audition', updated_at=? WHERE shot_id=? AND take_role='primary' AND id!=?")
+          .bind(now, job.shot_id, job_id)
+          .run();
+        await env.DB.prepare("UPDATE shots SET locked_video_job_id=? WHERE id=?")
+          .bind(job_id, job.shot_id)
+          .run();
+
+        for (const d of demoted) {
+          const dNode = await env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=? AND ref_id=? LIMIT 1")
+            .bind(job.project_id, d.id)
+            .first()
+            .catch(() => null);
+          if (dNode) {
+            const cfg = { ...safeJsonParse(dNode.config_json, {}), take_role: "audition" };
+            await env.DB.prepare("UPDATE canvas_nodes SET config_json=?, updated_at=? WHERE id=?")
+              .bind(JSON.stringify(cfg), now, dNode.id)
+              .run()
+              .catch(() => {});
+          }
+        }
+      }
+      await env.DB.prepare("UPDATE jobs SET take_role='primary', updated_at=? WHERE id=?").bind(now, job_id).run();
+    } else {
+      await env.DB.prepare("UPDATE jobs SET take_role=?, updated_at=? WHERE id=?").bind(take_role, now, job_id).run();
+      if (job.shot_id) {
+        await env.DB.prepare("UPDATE shots SET locked_video_job_id='' WHERE id=? AND locked_video_job_id=?")
+          .bind(job.shot_id, job_id)
+          .run();
+      }
+    }
+
+    const matchingNode = await env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=? AND ref_id=? LIMIT 1")
+      .bind(job.project_id, job_id)
+      .first()
+      .catch(() => null);
+    if (matchingNode) {
+      const cfg = { ...safeJsonParse(matchingNode.config_json, {}), take_role };
+      await env.DB.prepare("UPDATE canvas_nodes SET config_json=?, updated_at=? WHERE id=?")
+        .bind(JSON.stringify(cfg), now, matchingNode.id)
+        .run()
+        .catch(() => {});
+    }
+
+    return jsonResp({ ok: true, job_id, take_role });
+  }
+
+  // 14E. 视频任意帧截取转新母板（支持尾帧无缝续拍 + 自动挂入画布节点与连线）
+  if (route === "/variants/from-frame" && request.method === "POST") {
+    const {
+      project_id,
+      shot_id,
+      source_job_id = "",
+      sku_id = "WS-LIP-001",
+      data_url,
+      timestamp_sec = 0,
+      note = "",
+    } = await request.json();
+
+    if (!project_id || !shot_id || !data_url) {
+      return jsonResp({ ok: false, error: "缺少 project_id / shot_id / data_url" }, 400);
+    }
+
+    const { bytes, contentType, ext } = parseDataUrlBytes(data_url);
+    const tsLabel = `${Number(timestamp_sec || 0).toFixed(2)}s`;
+    const tweakNote = String(note || "").trim() || `视频抽帧 @${tsLabel}`;
+
+    const { r2Url } = await uploadBytesToR2(env, bytes, `drafts/extracted_frames/${project_id}`, ext, contentType, {
+      skuId: sku_id,
+      projectId: project_id,
+      notes: tweakNote,
+    });
+
+    const shotRow = await env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(shot_id).first().catch(() => null);
+    const maxRow = await env.DB.prepare("SELECT COALESCE(MAX(version), 0) AS mv FROM variants WHERE shot_id=?")
+      .bind(shot_id)
+      .first();
+    const nextVer = Number(maxRow?.mv || 0) + 1;
+    const varId = `var_${crypto.randomUUID().slice(0, 10)}`;
+    const now = new Date().toISOString();
+    const shotCode = shotRow?.code || "FRAME";
+
+    const notionId = await upsertAssetToNotion(env, {
+      title: `[${sku_id}] ${project_id}_${shotCode}_v${nextVer} · 视频抽帧(${tsLabel})`,
+      r2Url,
+      assetType: "视频首帧",
+      statusName: "待筛选",
+      modelName: "frame-extract",
+      prompt: tweakNote,
+      skuId: sku_id,
+      projectId: project_id,
+    });
+
+    await env.DB.prepare(
+      `INSERT INTO variants (
+         id, project_id, shot_id, shot_code, version, parent_variant_id, r2_url, prompt, tweak_note,
+         engine, status, created_by, notion_asset_id, sku_id, media_type, aspect_ratio, ref_urls_json,
+         seed, estimated_cost_usd, qc_status, take_role, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'frame-extract', 'candidate', ?, ?, ?, 'image', ?, '[]', NULL, 0, 'ok', 'candidate', ?)`
+    )
+      .bind(
+        varId,
+        project_id,
+        shot_id,
+        shotCode,
+        nextVer,
+        source_job_id || "",
+        r2Url,
+        tweakNote,
+        tweakNote,
+        user.username,
+        notionId || "",
+        sku_id,
+        shotRow?.aspect_ratio || "9:16",
+        now
+      )
+      .run();
+
+    // 若画布已有节点，自动插入 master_image 节点并从源 video_clip 建立 anchor_derive 连线
+    const existingNodes =
+      (
+        await env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=?")
+          .bind(project_id)
+          .all()
+          .catch(() => ({ results: [] }))
+      ).results || [];
+    if (existingNodes.length > 0) {
+      const imageNodes = existingNodes.filter((n) => n.node_type === "master_image");
+      const srcVideoNode = source_job_id
+        ? existingNodes.find((n) => n.ref_id === source_job_id || n.id === source_job_id)
+        : null;
+      const nodeId = `node_var_${varId}`;
+      const posX = srcVideoNode ? Number(srcVideoNode.pos_x || 720) + 280 : 360;
+      const posY = srcVideoNode ? Number(srcVideoNode.pos_y || 60) + 60 : 60 + imageNodes.length * 210;
+
+      await env.DB.prepare(
+        `INSERT OR REPLACE INTO canvas_nodes (id, project_id, node_type, ref_id, label, pos_x, pos_y, config_json, updated_at)
+         VALUES (?, ?, 'master_image', ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          nodeId,
+          project_id,
+          varId,
+          `${shotCode} v${nextVer} · 抽帧`,
+          posX,
+          posY,
+          JSON.stringify({
+            shot_id,
+            shot_code: shotCode,
+            version: nextVer,
+            r2_url: r2Url,
+            engine: "frame-extract",
+            status: "candidate",
+            qc_status: "ok",
+            timestamp_sec: Number(timestamp_sec || 0),
+            prompt: tweakNote,
+          }),
+          now
+        )
+        .run()
+        .catch(() => {});
+
+      if (srcVideoNode) {
+        await env.DB.prepare(
+          `INSERT INTO canvas_edges (id, project_id, source_node_id, target_node_id, edge_type, sort_order, created_at)
+           VALUES (?, ?, ?, ?, 'anchor_derive', ?, ?)`
+        )
+          .bind(`edge_${crypto.randomUUID().slice(0, 10)}`, project_id, srcVideoNode.id, nodeId, imageNodes.length + 1, now)
+          .run()
+          .catch(() => {});
+      }
+    }
+
+    return jsonResp({ ok: true, variant_id: varId, r2_url: r2Url, version: nextVer });
+  }
+
+  // 14F. 望舒高频 Prompt 预设词库 CRUD (/api/presets)
+  if (route === "/presets" && request.method === "GET") {
+    const scope = (url.searchParams.get("scope") || "").trim();
+    const category = (url.searchParams.get("category") || "").trim();
+    const allPresets =
+      (
+        await env.DB.prepare("SELECT * FROM prompt_presets ORDER BY category ASC, created_at ASC")
+          .all()
+          .catch(() => ({ results: [] }))
+      ).results || [];
+    const filtered = allPresets.filter((p) => {
+      if (scope && p.scope !== scope && p.scope !== "global") return false;
+      if (category && p.category !== category) return false;
+      return true;
+    });
+    return jsonResp({ ok: true, presets: filtered });
+  }
+
+  if (route === "/presets" && request.method === "POST") {
+    const body = await request.json();
+    const category = String(body.category || "光影场景").trim();
+    const title = String(body.title || "").trim();
+    const promptText = String(body.prompt_text || "").trim();
+    const scope = ["image", "video", "global"].includes(body.scope) ? body.scope : "global";
+
+    if (!title || !promptText) {
+      return jsonResp({ ok: false, error: "请填写预设标题 (title) 与提示词内容 (prompt_text)" }, 400);
+    }
+
+    const ciIssues = evaluateBrandCi(title, promptText, false);
+    if (ciIssues.length > 0) {
+      return jsonResp({ ok: false, error: `预设词触发望舒品牌红线拦截：${ciIssues.join("；")}` }, 400);
+    }
+
+    const id = String(body.id || `preset_${crypto.randomUUID().slice(0, 10)}`).trim();
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      `INSERT OR REPLACE INTO prompt_presets (id, category, title, prompt_text, scope, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+      .bind(id, category, title, promptText, scope, now)
+      .run();
+
+    return jsonResp({
+      ok: true,
+      preset: { id, category, title, prompt_text: promptText, scope, created_at: now },
+    });
+  }
+
+  if (route === "/presets" && request.method === "DELETE") {
+    const id = (url.searchParams.get("id") || "").trim();
+    if (!id) return jsonResp({ ok: false, error: "缺少预设 id" }, 400);
+    await env.DB.prepare("DELETE FROM prompt_presets WHERE id=?").bind(id).run();
+    return jsonResp({ ok: true, id });
+  }
+
+  // 15. 增强版 Final Cut Pro 原生 .fcpxml (v1.10) 多轨工程导出（支持画布 sequence_next 排片、primary+audition 试演集与 media_manifest）
   if (route === "/export-fcpxml" && (request.method === "GET" || request.method === "POST")) {
     let pid = url.searchParams.get("project_id") || "B02-B2_v3";
     let format = url.searchParams.get("format") || "json";
@@ -1621,22 +3021,105 @@ export async function onRequest(context) {
       if (body.include_vi_logo !== undefined) includeViLogo = Boolean(body.include_vi_logo);
     }
 
-    const proj = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(pid).first();
-    const shots = (
-      await env.DB.prepare("SELECT * FROM shots WHERE project_id=? ORDER BY sort_order ASC").bind(pid).all()
-    ).results || [];
-    const allJobs = (
-      await env.DB.prepare(
+    const [proj, rawShots, allJobs, canvasNodes, canvasEdges] = await Promise.all([
+      env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(pid).first(),
+      env.DB.prepare("SELECT * FROM shots WHERE project_id=? ORDER BY sort_order ASC").bind(pid).all().then((r) => r.results || []),
+      env.DB.prepare(
         "SELECT * FROM jobs WHERE project_id=? AND status='SUCCEEDED' AND output_r2_url != '' ORDER BY created_at DESC"
       )
         .bind(pid)
         .all()
-    ).results || [];
+        .then((r) => r.results || []),
+      env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=?").bind(pid).all().then((r) => r.results || []).catch(() => []),
+      env.DB.prepare("SELECT * FROM canvas_edges WHERE project_id=? ORDER BY sort_order ASC, created_at ASC")
+        .bind(pid)
+        .all()
+        .then((r) => r.results || [])
+        .catch(() => []),
+    ]);
 
     const videoJobs = allJobs.filter(
-      (j) => j.job_type.startsWith("runway") || j.job_type === "video_i2v" || j.output_r2_url.endsWith(".mp4")
+      (j) =>
+        j.job_type.startsWith("runway") ||
+        j.job_type.startsWith("video_") ||
+        String(j.output_r2_url || "").endsWith(".mp4")
     );
-    const audioJobs = allJobs.filter((j) => j.job_type === "audio_gen" || j.output_r2_url.endsWith(".mp3"));
+    const audioJobs = allJobs.filter(
+      (j) => j.job_type === "audio_gen" || String(j.output_r2_url || "").endsWith(".mp3")
+    );
+
+    // 若画布存在自定义 sequence_next -> fcp_output 连线，优先按画布排片顺序组织分镜
+    let shots = rawShots;
+    const seqEdges = canvasEdges.filter((e) => e.edge_type === "sequence_next");
+    if (seqEdges.length > 0 && canvasNodes.length > 0) {
+      const nodeById = new Map(canvasNodes.map((n) => [n.id, n]));
+      const fcpNode = canvasNodes.find((n) => n.node_type === "fcp_output");
+      const jobById = new Map(allJobs.map((j) => [j.id, j]));
+      const shotById = new Map(rawShots.map((s) => [s.id, s]));
+
+      const resolveShotIdFromNode = (node) => {
+        if (!node) return "";
+        const cfg = safeJsonParse(node.config_json, {});
+        if (cfg.shot_id && shotById.has(cfg.shot_id)) return cfg.shot_id;
+        const matchedJob = jobById.get(node.ref_id);
+        if (matchedJob?.shot_id && shotById.has(matchedJob.shot_id)) return matchedJob.shot_id;
+        if (shotById.has(node.ref_id)) return node.ref_id;
+        if (cfg.shot_code) {
+          const byCode = rawShots.find((s) => s.code === cfg.shot_code);
+          if (byCode) return byCode.id;
+        }
+        return "";
+      };
+
+      const orderedNodeIds = [];
+      const directToFcp = fcpNode ? seqEdges.filter((e) => e.target_node_id === fcpNode.id) : [];
+      const chainEdges = fcpNode ? seqEdges.filter((e) => e.target_node_id !== fcpNode.id) : seqEdges;
+
+      if (chainEdges.length > 0) {
+        // 支持链式 sequence_next（clipA -> clipB -> clipC -> fcp_output）
+        const targetsSet = new Set(seqEdges.map((e) => e.target_node_id));
+        const nextMap = new Map();
+        for (const e of seqEdges) {
+          if (!nextMap.has(e.source_node_id)) nextMap.set(e.source_node_id, []);
+          nextMap.get(e.source_node_id).push(e.target_node_id);
+        }
+        const heads = seqEdges
+          .map((e) => e.source_node_id)
+          .filter((srcId, idx, arr) => !targetsSet.has(srcId) && arr.indexOf(srcId) === idx);
+        const visited = new Set();
+        const walk = (nid) => {
+          if (!nid || visited.has(nid) || (fcpNode && nid === fcpNode.id)) return;
+          visited.add(nid);
+          orderedNodeIds.push(nid);
+          for (const nxt of nextMap.get(nid) || []) walk(nxt);
+        };
+        heads.forEach(walk);
+        // 兜底补齐未覆盖到的直连节点
+        for (const e of directToFcp) {
+          if (!visited.has(e.source_node_id)) orderedNodeIds.push(e.source_node_id);
+        }
+      } else {
+        for (const e of directToFcp) {
+          orderedNodeIds.push(e.source_node_id);
+        }
+      }
+
+      const customOrderedShots = [];
+      const seenShotIds = new Set();
+      for (const nid of orderedNodeIds) {
+        const sid = resolveShotIdFromNode(nodeById.get(nid));
+        if (sid && !seenShotIds.has(sid)) {
+          seenShotIds.add(sid);
+          customOrderedShots.push(shotById.get(sid));
+        }
+      }
+      if (customOrderedShots.length > 0) {
+        for (const s of rawShots) {
+          if (!seenShotIds.has(s.id)) customOrderedShots.push(s);
+        }
+        shots = customOrderedShots;
+      }
+    }
 
     let savedSubs = [];
     try {
@@ -1679,21 +3162,36 @@ export async function onRequest(context) {
         role: aj.engine.includes("sfx") ? "effects" : "dialogue",
       })),
       shots: shots.map((s) => {
-        const shotVideos = videoJobs.filter((j) => j.shot_id === s.id);
-        // 若主理人指定了 locked_video_job_id，将其排在 <audition> 第一位作为 FCP 默认激活 Take
-        shotVideos.sort((a, b) => {
+        const shotAllVideos = videoJobs.filter((j) => j.shot_id === s.id);
+        const primaries = shotAllVideos.filter(
+          (j) => j.take_role === "primary" || (s.locked_video_job_id && j.id === s.locked_video_job_id)
+        );
+        primaries.sort((a, b) => {
           if (s.locked_video_job_id && a.id === s.locked_video_job_id) return -1;
           if (s.locked_video_job_id && b.id === s.locked_video_job_id) return 1;
           return 0;
         });
-        const takes = shotVideos.map((j, idx) => ({
-          job_id: j.id,
-          is_primary: j.id === s.locked_video_job_id || idx === 0,
-          name: `${s.code}_take${idx + 1}_${j.engine.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
-          r2_url: j.output_r2_url,
-          path: `media/${pid}_${s.code}_take${idx + 1}.mp4`,
-          source_duration: 5.0,
-        }));
+        const primaryIds = new Set(primaries.map((j) => j.id));
+        const auditions = shotAllVideos.filter((j) => !primaryIds.has(j.id) && j.take_role === "audition");
+
+        // 优先导出 primary + audition 试演集；若该镜尚未标记 primary/audition，兜底回退到最新成功 candidate 兼容旧任务
+        let selectedVideos = [...primaries, ...auditions];
+        if (selectedVideos.length === 0 && shotAllVideos.length > 0) {
+          selectedVideos = [shotAllVideos[0]];
+        }
+
+        const takes = selectedVideos.map((j, idx) => {
+          const jParams = safeJsonParse(j.params_json, {});
+          return {
+            job_id: j.id,
+            is_primary: idx === 0,
+            take_role: j.take_role || (idx === 0 ? "primary" : "audition"),
+            name: `${s.code}_take${idx + 1}_${j.engine.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
+            r2_url: j.output_r2_url,
+            path: `media/${pid}_${s.code}_take${idx + 1}.mp4`,
+            source_duration: Number(jParams.duration || 5.0),
+          };
+        });
         return {
           shot_code: s.code,
           title: s.title,
@@ -1716,7 +3214,11 @@ export async function onRequest(context) {
         },
       });
     }
-    return jsonResp({ ok: true, config: fcpConfig });
+    return jsonResp({
+      ok: true,
+      config: fcpConfig,
+      media_manifest: collectFcpxmlMediaManifest(fcpConfig),
+    });
   }
 
   return jsonResp({ ok: false, error: `未知 API 路由: ${route}` }, 404);

@@ -1,17 +1,90 @@
 /**
- * 望舒 WangShu Creative OS v3.0 — 可插拔多 AI 引擎网关 (Pluggable Provider Registry)
+ * 望舒 WangShu Creative OS v3.1 — 可插拔多 AI 引擎网关 (Pluggable Provider Registry)
  *
  * 设计目标：
- *  1. 统一管理平面广告生图、多参考图（模特+SKU产品）同框融合、抠图放大、多引擎视频化、俄语配音与音效工具
- *  2. 未来接入新工具只需在 PROVIDERS 数组追加一个 Adapter 对象，前端引擎选择器与任务队列自动识别展示
+ *  1. 统一管理平面广告生图、多参考图（模特+SKU产品）同框融合、抠图放大、多引擎视频化（首尾帧/续写/实拍替换）、俄语配音与音效工具
+ *  2. 支持 fal.ai Webhook 回调、确定性 Seed 锁定与透传、实时单价预估与成本追踪
  *  3. 所有第三方密钥严格通过服务端 env.* 读取，绝不暴露给浏览器
  */
 
 import { hasEnvKey } from "../auth.js";
 import { uploadBytesToR2 } from "../r2_explorer.js";
 
-async function submitFalQueue(env, endpointPath, payload) {
-  const resp = await fetch(`https://queue.fal.run/${endpointPath}`, {
+function buildOptionalSeedObj(input) {
+  if (input?.seed !== undefined && input?.seed !== null && input?.seed !== "") {
+    const num = Number(input.seed);
+    if (!Number.isNaN(num)) {
+      return { seed: num };
+    }
+  }
+  return {};
+}
+
+export function extractFalOutput(provider, resData) {
+  const data = resData?.payload && typeof resData.payload === "object" ? resData.payload : resData || {};
+  const mediaOutput = provider?.mediaOutput || "";
+  const seed =
+    typeof data?.seed === "number"
+      ? data.seed
+      : typeof resData?.seed === "number"
+        ? resData.seed
+        : null;
+
+  if (mediaOutput === "video") {
+    const remoteUrl = data?.video?.url || data?.videos?.[0]?.url || "";
+    return {
+      remoteUrl,
+      ext: "mp4",
+      contentType: "video/mp4",
+      seed,
+    };
+  }
+
+  if (mediaOutput === "audio") {
+    const remoteUrl = data?.audio?.url || data?.audio_file?.url || "";
+    return {
+      remoteUrl,
+      ext: "mp3",
+      contentType: "audio/mpeg",
+      seed,
+    };
+  }
+
+  const imgUrl = data?.images?.[0]?.url || data?.image?.url || "";
+  if (imgUrl) {
+    return {
+      remoteUrl: imgUrl,
+      ext: "png",
+      contentType: "image/png",
+      seed,
+    };
+  }
+
+  const videoFallback = data?.video?.url || data?.videos?.[0]?.url || "";
+  if (videoFallback) {
+    return {
+      remoteUrl: videoFallback,
+      ext: "mp4",
+      contentType: "video/mp4",
+      seed,
+    };
+  }
+
+  return {
+    remoteUrl: "",
+    ext: "png",
+    contentType: "image/png",
+    seed,
+  };
+}
+
+async function submitFalQueue(env, endpointPath, payload, webhookUrl = "") {
+  let url = `https://queue.fal.run/${endpointPath}`;
+  const cleanWebhook = typeof webhookUrl === "string" ? webhookUrl.trim() : "";
+  if (cleanWebhook && cleanWebhook.startsWith("https://")) {
+    url += `?fal_webhook=${encodeURIComponent(cleanWebhook)}`;
+  }
+  const resp = await fetch(url, {
     method: "POST",
     headers: {
       Authorization: `Key ${env.FAL_KEY}`,
@@ -53,7 +126,19 @@ async function pollFalQueue(env, job, extractOutputFn) {
     if (!extracted?.remoteUrl) {
       return { status: "FAILED", errorMsg: "fal 队列已完成但未返回媒体 URL" };
     }
-    return { status: "SUCCEEDED", ...extracted };
+    const seed =
+      typeof extracted.seed === "number"
+        ? extracted.seed
+        : typeof resData?.seed === "number"
+          ? resData.seed
+          : null;
+    return {
+      status: "SUCCEEDED",
+      remoteUrl: extracted.remoteUrl,
+      ext: extracted.ext,
+      contentType: extracted.contentType,
+      seed,
+    };
   }
   if (st.status === "FAILED") {
     return { status: "FAILED", errorMsg: st.error || "fal 任务执行失败" };
@@ -91,23 +176,26 @@ export const PROVIDERS = [
     description: "基于单张模特锁脸图或母板衍生新角度、新妆效，严格保持人物骨相与 3200K 光影连贯。",
     supportedRatios: ["9:16", "4:5", "1:1", "16:9", "3:4"],
     maxRefImages: 1,
+    pricing: { unit: "image", usd: 0.04 },
     async submit(env, input) {
       const primaryImage = input.imageUrls?.[0] || input.imageUrl;
       if (!primaryImage) throw new Error("请提供至少 1 张参考图像 URL");
-      return submitFalQueue(env, "fal-ai/flux-pro/kontext", {
-        prompt: input.prompt,
-        image_url: primaryImage,
-        aspect_ratio: input.aspectRatio || "9:16",
-        output_format: "png",
-        safety_tolerance: "5",
-      });
+      return submitFalQueue(
+        env,
+        "fal-ai/flux-pro/kontext",
+        {
+          prompt: input.prompt,
+          image_url: primaryImage,
+          aspect_ratio: input.aspectRatio || "9:16",
+          output_format: "png",
+          safety_tolerance: "5",
+          ...buildOptionalSeedObj(input),
+        },
+        input.webhookUrl
+      );
     },
     async poll(env, job) {
-      return pollFalQueue(env, job, (d) => ({
-        remoteUrl: d?.images?.[0]?.url || d?.image?.url || "",
-        ext: "png",
-        contentType: "image/png",
-      }));
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
     },
   },
   {
@@ -122,24 +210,27 @@ export const PROVIDERS = [
     description: "同时输入「签约模特锁脸基准图 + SKU 官方白底图/手持尺度图 + 场景参考图」，精准合成人货同框高定广告大片。",
     supportedRatios: ["9:16", "4:5", "1:1", "16:9", "3:4"],
     maxRefImages: 4,
+    pricing: { unit: "image", usd: 0.08 },
     async submit(env, input) {
       const urls = (input.imageUrls || []).filter(Boolean);
       if (urls.length === 0 && input.imageUrl) urls.push(input.imageUrl);
       if (urls.length === 0) throw new Error("多图融合需至少选择 1~4 张参考图（如模特图 + SKU 参考图）");
-      return submitFalQueue(env, "fal-ai/flux-pro/kontext/max/multi", {
-        prompt: input.prompt,
-        image_urls: urls.slice(0, 4),
-        aspect_ratio: input.aspectRatio || "4:5",
-        output_format: "png",
-        safety_tolerance: "5",
-      });
+      return submitFalQueue(
+        env,
+        "fal-ai/flux-pro/kontext/max/multi",
+        {
+          prompt: input.prompt,
+          image_urls: urls.slice(0, 4),
+          aspect_ratio: input.aspectRatio || "4:5",
+          output_format: "png",
+          safety_tolerance: "5",
+          ...buildOptionalSeedObj(input),
+        },
+        input.webhookUrl
+      );
     },
     async poll(env, job) {
-      return pollFalQueue(env, job, (d) => ({
-        remoteUrl: d?.images?.[0]?.url || d?.image?.url || "",
-        ext: "png",
-        contentType: "image/png",
-      }));
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
     },
   },
   {
@@ -154,19 +245,21 @@ export const PROVIDERS = [
     description: "将新 SKU 实拍图或白底渲染图一键提取边缘干净的高清 Alpha 透明通道 PNG，用于海报合成与视频图层。",
     supportedRatios: ["原图比例"],
     maxRefImages: 1,
+    pricing: { unit: "image", usd: 0.01 },
     async submit(env, input) {
       const primaryImage = input.imageUrls?.[0] || input.imageUrl;
       if (!primaryImage) throw new Error("请提供待抠图的原图 URL");
-      return submitFalQueue(env, "fal-ai/birefnet/v2", {
-        image_url: primaryImage,
-      });
+      return submitFalQueue(
+        env,
+        "fal-ai/birefnet/v2",
+        {
+          image_url: primaryImage,
+        },
+        input.webhookUrl
+      );
     },
     async poll(env, job) {
-      return pollFalQueue(env, job, (d) => ({
-        remoteUrl: d?.image?.url || d?.images?.[0]?.url || "",
-        ext: "png",
-        contentType: "image/png",
-      }));
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
     },
   },
   {
@@ -181,20 +274,22 @@ export const PROVIDERS = [
     description: "针对定稿海报与唇妆/瓷管微距母板做高清细节增强，提升丝绒、白瓷与皮肤毛孔质感。",
     supportedRatios: ["原图比例"],
     maxRefImages: 1,
+    pricing: { unit: "image", usd: 0.03 },
     async submit(env, input) {
       const primaryImage = input.imageUrls?.[0] || input.imageUrl;
       if (!primaryImage) throw new Error("请提供待放大的原图 URL");
-      return submitFalQueue(env, "fal-ai/clarity-upscaler", {
-        image_url: primaryImage,
-        prompt: input.prompt || "high resolution luxury cosmetics photography, natural skin pores, crisp porcelain and gold reflections",
-      });
+      return submitFalQueue(
+        env,
+        "fal-ai/clarity-upscaler",
+        {
+          image_url: primaryImage,
+          prompt: input.prompt || "high resolution luxury cosmetics photography, natural skin pores, crisp porcelain and gold reflections",
+        },
+        input.webhookUrl
+      );
     },
     async poll(env, job) {
-      return pollFalQueue(env, job, (d) => ({
-        remoteUrl: d?.image?.url || d?.images?.[0]?.url || "",
-        ext: "png",
-        contentType: "image/png",
-      }));
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
     },
   },
 
@@ -208,12 +303,29 @@ export const PROVIDERS = [
     mediaOutput: "video",
     secretKey: "RUNWAYML_API_SECRET",
     badge: "电影主力",
-    description: "欧洲艺术院线级呼吸感与光影层次，适合人物微表情、镜前定场与推门散景镜头。",
+    description: "欧洲艺术院线级呼吸感与光影层次，适合人物微表情、镜前定场与推门散景镜头，支持可选尾帧过渡。",
     supportedRatios: ["9:16", "16:9", "1:1", "4:5"],
     supportedDurations: [5, 10],
-    maxRefImages: 1,
+    maxRefImages: 2,
+    supportsEndFrame: true,
+    pricing: { unit: "second", usd: 0.12 },
     async submit(env, input) {
       const promptImage = input.imageUrls?.[0] || input.imageUrl;
+      const endImage = String(input.endImageUrl || "").trim();
+      const promptImagePayload = endImage
+        ? [
+            { uri: promptImage, position: "first" },
+            { uri: endImage, position: "last" },
+          ]
+        : promptImage;
+      const payload = {
+        model: "gen4.5",
+        promptImage: promptImagePayload,
+        promptText: String(input.prompt || "").slice(0, 980),
+        duration: Number(input.duration) || 5,
+        ratio: ratioToRunway(input.aspectRatio),
+        ...buildOptionalSeedObj(input),
+      };
       const resp = await fetch("https://api.dev.runwayml.com/v1/image_to_video", {
         method: "POST",
         headers: {
@@ -221,13 +333,7 @@ export const PROVIDERS = [
           "X-Runway-Version": "2024-11-06",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          model: "gen4.5",
-          promptImage,
-          promptText: String(input.prompt || "").slice(0, 980),
-          duration: Number(input.duration) || 5,
-          ratio: ratioToRunway(input.aspectRatio),
-        }),
+        body: JSON.stringify(payload),
       });
       if (!resp.ok) throw new Error(`Runway Gen-4.5 提交失败: ${await resp.text()}`);
       const task = await resp.json();
@@ -246,12 +352,29 @@ export const PROVIDERS = [
     mediaOutput: "video",
     secretKey: "RUNWAYML_API_SECRET",
     badge: "极速试拍",
-    description: "高性价比快速验证运镜节奏与剪辑走位，适合正式出片前的多版本走位测试。",
+    description: "高性价比快速验证运镜节奏与剪辑走位，支持首尾帧控制，适合正式出片前的多版本走位测试。",
     supportedRatios: ["9:16", "16:9", "1:1", "4:5"],
     supportedDurations: [5, 10],
-    maxRefImages: 1,
+    maxRefImages: 2,
+    supportsEndFrame: true,
+    pricing: { unit: "second", usd: 0.05 },
     async submit(env, input) {
       const promptImage = input.imageUrls?.[0] || input.imageUrl;
+      const endImage = String(input.endImageUrl || "").trim();
+      const promptImagePayload = endImage
+        ? [
+            { uri: promptImage, position: "first" },
+            { uri: endImage, position: "last" },
+          ]
+        : promptImage;
+      const payload = {
+        model: "gen4_turbo",
+        promptImage: promptImagePayload,
+        promptText: String(input.prompt || "").slice(0, 980),
+        duration: Number(input.duration) || 5,
+        ratio: ratioToRunway(input.aspectRatio),
+        ...buildOptionalSeedObj(input),
+      };
       const resp = await fetch("https://api.dev.runwayml.com/v1/image_to_video", {
         method: "POST",
         headers: {
@@ -259,13 +382,7 @@ export const PROVIDERS = [
           "X-Runway-Version": "2024-11-06",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          model: "gen4_turbo",
-          promptImage,
-          promptText: String(input.prompt || "").slice(0, 980),
-          duration: Number(input.duration) || 5,
-          ratio: ratioToRunway(input.aspectRatio),
-        }),
+        body: JSON.stringify(payload),
       });
       if (!resp.ok) throw new Error(`Runway Gen-4 Turbo 提交失败: ${await resp.text()}`);
       const task = await resp.json();
@@ -289,6 +406,7 @@ export const PROVIDERS = [
     supportedDurations: [5, 10],
     maxRefImages: 2,
     supportsEndFrame: true,
+    pricing: { unit: "second", usd: 0.14 },
     async submit(env, input) {
       const startImage = input.imageUrls?.[0] || input.imageUrl;
       if (!startImage) throw new Error("Kling 3.0 Pro 需要提供起始首帧母板 URL");
@@ -297,18 +415,15 @@ export const PROVIDERS = [
         prompt: input.prompt || "Subtle cinematic motion, steady luxury product interaction",
         duration: String(Number(input.duration) || 5),
         generate_audio: Boolean(input.generateAudio),
+        ...buildOptionalSeedObj(input),
       };
       if (input.endImageUrl) {
         payload.end_image_url = input.endImageUrl;
       }
-      return submitFalQueue(env, "fal-ai/kling-video/v3/pro/image-to-video", payload);
+      return submitFalQueue(env, "fal-ai/kling-video/v3/pro/image-to-video", payload, input.webhookUrl);
     },
     async poll(env, job) {
-      return pollFalQueue(env, job, (d) => ({
-        remoteUrl: d?.video?.url || "",
-        ext: "mp4",
-        contentType: "video/mp4",
-      }));
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
     },
   },
   {
@@ -324,25 +439,105 @@ export const PROVIDERS = [
     supportedRatios: ["9:16", "16:9"],
     supportedDurations: [4, 6, 8],
     maxRefImages: 1,
+    pricing: { unit: "second", usd: 0.1 },
     async submit(env, input) {
       const startImage = input.imageUrls?.[0] || input.imageUrl;
       if (!startImage) throw new Error("Veo 3.1 需要提供首帧母板 URL");
       const durNum = [4, 6, 8].includes(Number(input.duration)) ? Number(input.duration) : 6;
       const ar = input.aspectRatio === "16:9" ? "16:9" : "9:16";
-      return submitFalQueue(env, "fal-ai/veo3.1/fast/image-to-video", {
-        image_url: startImage,
-        prompt: input.prompt || "Smooth cinematic camera motion with warm tungsten reflections",
-        aspect_ratio: ar,
-        duration: `${durNum}s`,
-        generate_audio: Boolean(input.generateAudio),
-      });
+      return submitFalQueue(
+        env,
+        "fal-ai/veo3.1/fast/image-to-video",
+        {
+          image_url: startImage,
+          prompt: input.prompt || "Smooth cinematic camera motion with warm tungsten reflections",
+          aspect_ratio: ar,
+          duration: `${durNum}s`,
+          generate_audio: Boolean(input.generateAudio),
+          ...buildOptionalSeedObj(input),
+        },
+        input.webhookUrl
+      );
     },
     async poll(env, job) {
-      return pollFalQueue(env, job, (d) => ({
-        remoteUrl: d?.video?.url || "",
-        ext: "mp4",
-        contentType: "video/mp4",
-      }));
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
+    },
+  },
+  {
+    id: "fal:veo3.1-flf",
+    legacyAliases: ["fal-ai/veo3.1/fast/first-last-frame-to-video"],
+    name: "Google Veo 3.1 Fast FLF（首尾帧丝滑衔接）",
+    vendor: "fal.ai",
+    capability: "video.flf",
+    mediaOutput: "video",
+    secretKey: "FAL_KEY",
+    badge: "首尾帧衔接",
+    description: "同时锚定起始首帧与目标尾帧母板，由 Google Veo 3.1 自动生成电影级首尾过渡镜头，彻底消除转场跳切。",
+    supportedRatios: ["9:16", "16:9"],
+    supportedDurations: [4, 6, 8],
+    maxRefImages: 2,
+    supportsEndFrame: true,
+    pricing: { unit: "second", usd: 0.1 },
+    async submit(env, input) {
+      const firstFrame = input.imageUrls?.[0] || input.imageUrl;
+      const lastFrame = input.endImageUrl || input.imageUrls?.[1];
+      if (!firstFrame || !lastFrame) {
+        throw new Error("Veo 3.1 Fast FLF 需要同时提供起始首帧与目标尾帧母板 URL");
+      }
+      const durNum = [4, 6, 8].includes(Number(input.duration)) ? Number(input.duration) : 6;
+      const ar = input.aspectRatio === "16:9" ? "16:9" : "9:16";
+      return submitFalQueue(
+        env,
+        "fal-ai/veo3.1/fast/first-last-frame-to-video",
+        {
+          first_frame_url: firstFrame,
+          last_frame_url: lastFrame,
+          prompt: input.prompt || "Smooth luxury cinema transition between start and end frames",
+          aspect_ratio: ar,
+          duration: `${durNum}s`,
+          generate_audio: Boolean(input.generateAudio),
+          ...buildOptionalSeedObj(input),
+        },
+        input.webhookUrl
+      );
+    },
+    async poll(env, job) {
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
+    },
+  },
+  {
+    id: "fal:flux3-extend",
+    legacyAliases: ["blackforestlabs/flux-3/extend-video"],
+    name: "Flux 3 Extend Video（尾帧向后无缝续写）",
+    vendor: "fal.ai",
+    capability: "video.extend",
+    mediaOutput: "video",
+    secretKey: "FAL_KEY",
+    badge: "尾帧续写",
+    description: "基于既有视频片段尾帧向后无缝延续镜头，完整继承 3200K 暖洞石光影、人物妆容与景深运镜。",
+    supportedRatios: ["原视频比例"],
+    supportedDurations: [5, 8],
+    maxRefImages: 0,
+    supportsSourceVideo: true,
+    pricing: { unit: "second", usd: 0.12 },
+    async submit(env, input) {
+      if (!input.sourceVideoUrl) {
+        throw new Error("Flux 3 Extend Video 必须提供待续写的源视频 R2 URL");
+      }
+      return submitFalQueue(
+        env,
+        "blackforestlabs/flux-3/extend-video",
+        {
+          video_url: input.sourceVideoUrl,
+          prompt: input.prompt || "Continue the cinematic shot smoothly with consistent 3200K warm travertine lighting",
+          duration: Number(input.duration) || 5,
+          ...buildOptionalSeedObj(input),
+        },
+        input.webhookUrl
+      );
+    },
+    async poll(env, job) {
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
     },
   },
   {
@@ -359,6 +554,7 @@ export const PROVIDERS = [
     supportedDurations: [5],
     maxRefImages: 1,
     supportsSourceVideo: true,
+    pricing: { unit: "second", usd: 0.15 },
     async submit(env, input) {
       if (!input.sourceVideoUrl) throw new Error("Aleph 2.0 模式必须提供原实拍视频 R2 URL");
       const keyframeUri = input.imageUrls?.[0] || input.imageUrl;
@@ -366,6 +562,7 @@ export const PROVIDERS = [
         model: "aleph2",
         videoUri: input.sourceVideoUrl,
         promptText: String(input.prompt || "").slice(0, 980),
+        ...buildOptionalSeedObj(input),
       };
       if (keyframeUri) {
         payload.keyframes = [{ uri: keyframeUri, seconds: 0 }];
@@ -401,6 +598,7 @@ export const PROVIDERS = [
     description: "配置 ELEVENLABS_API_KEY 后一键生成克制清冷的俄语电影独白 MP3，直存 R2 并自动挂载进 FCPXML 音轨。",
     supportedRatios: [],
     maxRefImages: 0,
+    pricing: { unit: "request", usd: 0.05 },
     async submit(env, input) {
       const voiceId = input.voiceId || "EXAVITQu4vr4xnSDxMaL"; // Sarah Multilingual luxury calm female default
       const resp = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
@@ -443,6 +641,7 @@ export const PROVIDERS = [
     description: "生成白瓷方管抽拉阻尼声、镜面金轻叩声、剧院走廊高跟鞋回响等 Foley 音效，直通 FCPXML effects 音轨。",
     supportedRatios: [],
     maxRefImages: 0,
+    pricing: { unit: "request", usd: 0.05 },
     async submit(env, input) {
       const resp = await fetch("https://api.elevenlabs.io/v1/sound-generation", {
         method: "POST",
@@ -483,6 +682,7 @@ export const PROVIDERS = [
     description: "根据选定 SKU 物理规格与签约模特锁脸规则，一键编排平面广告组图版位或视频分镜 + 俄语字幕 + 英文摄影级 Prompt。",
     supportedRatios: ["9:16", "4:5", "1:1", "16:9"],
     maxRefImages: 0,
+    pricing: { unit: "request", usd: 0 },
     async submit() {
       throw new Error("请调用 /api/assist/plan 同步获取分镜方案");
     },
@@ -523,6 +723,22 @@ export function findProvider(idOrAlias) {
   );
 }
 
+export function estimateJobCostUsd(providerId, { duration = 5, count = 1, generateAudio = false } = {}) {
+  const provider = findProvider(providerId);
+  if (!provider || !provider.pricing) return 0;
+  const { unit, usd } = provider.pricing;
+  const safeCount = Math.max(1, Number(count) || 1);
+  const safeDuration = Math.max(1, Number(duration) || 5);
+  let cost = 0;
+  if (unit === "second") {
+    const audioFactor = generateAudio ? 1.3 : 1;
+    cost = usd * safeDuration * audioFactor * safeCount;
+  } else {
+    cost = usd * safeCount;
+  }
+  return Math.round(cost * 1000) / 1000;
+}
+
 export function getProvidersCatalog(env) {
   return PROVIDERS.map((p) => ({
     id: p.id,
@@ -539,5 +755,7 @@ export function getProvidersCatalog(env) {
     maxRefImages: p.maxRefImages ?? 1,
     supportsEndFrame: Boolean(p.supportsEndFrame),
     supportsSourceVideo: Boolean(p.supportsSourceVideo),
+    pricing: p.pricing || { unit: "request", usd: 0 },
   }));
 }
+

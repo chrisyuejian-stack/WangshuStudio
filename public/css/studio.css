@@ -639,3 +639,556 @@ a:hover {
   overflow: hidden;
 }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+
+/* ==========================================================================
+   WangShu Creative OS v3.1 — 交互式连续性节点连线画布 / 粗剪预览 / QC 哨兵 / 盲测
+   ========================================================================== */
+
+/* 1. 节点连线画布主容器与工具栏 */
+.node-graph-wrap {
+  background: var(--ws-surface);
+  border: 1px solid var(--ws-border-strong);
+  border-radius: var(--ws-radius-lg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--ws-shadow);
+}
+
+.node-graph-toolbar {
+  background: linear-gradient(180deg, rgba(28, 23, 19, 0.98) 0%, rgba(18, 15, 13, 0.96) 100%);
+  border-bottom: 1px solid var(--ws-border);
+  padding: 12px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ng-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  background: var(--ws-bg-deep);
+  border: 1px solid var(--ws-border);
+  border-radius: 10px;
+}
+
+.ng-legend-strip {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(51, 44, 37, 0.75);
+  font-size: 11px;
+  color: var(--ws-ivory-muted);
+}
+
+.ng-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ng-legend-line {
+  display: inline-block;
+  width: 24px;
+  height: 0;
+}
+
+.node-graph-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 372px;
+  min-height: 640px;
+  align-items: stretch;
+}
+
+@media (max-width: 1120px) {
+  .node-graph-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 2. 无限画布舞台、视口与 SVG 贝塞尔连线层 */
+.node-graph-stage {
+  position: relative;
+  min-height: 640px;
+  height: 680px;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  background-color: #110E0C;
+  background-image:
+    radial-gradient(rgba(222, 186, 118, 0.16) 1px, transparent 1px),
+    radial-gradient(rgba(244, 235, 222, 0.045) 1px, transparent 1px);
+  background-size: 24px 24px, 120px 120px;
+}
+
+.node-graph-stage.is-panning {
+  cursor: grabbing;
+}
+
+.node-graph-viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.node-graph-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.graph-edge-group {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.graph-edge-group:hover path:nth-child(2) {
+  stroke-width: 3.4;
+  filter: drop-shadow(0 0 6px rgba(222, 186, 118, 0.45));
+}
+
+.graph-edge-mid {
+  opacity: 0.78;
+  transition: opacity 0.15s ease;
+}
+
+.graph-edge-group:hover .graph-edge-mid,
+.graph-edge-group.is-active .graph-edge-mid {
+  opacity: 1;
+}
+
+.ng-loading-pill {
+  position: absolute;
+  bottom: 14px;
+  left: 14px;
+  z-index: 12;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--ws-gold);
+  background: rgba(18, 15, 13, 0.9);
+  border: 1px solid rgba(222, 186, 118, 0.45);
+}
+
+/* 3. 画布节点卡片与磁吸输入/输出端口 */
+.graph-node {
+  position: absolute;
+  width: 232px;
+  background: rgba(26, 22, 19, 0.97);
+  border: 1px solid var(--ws-border-strong);
+  border-radius: 14px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  z-index: 4;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.graph-node:hover {
+  border-color: rgba(222, 186, 118, 0.65);
+}
+
+.graph-node.selected {
+  border-color: var(--ws-gold);
+  box-shadow: 0 0 0 2px rgba(222, 186, 118, 0.36), 0 18px 42px rgba(0, 0, 0, 0.68);
+  z-index: 8;
+}
+
+.graph-node[data-node-type="video_clip"] {
+  border-top: 2px solid var(--ws-crimson);
+}
+
+.graph-node[data-node-type="master_image"],
+.graph-node[data-node-type="model_ref"] {
+  border-top: 2px solid var(--ws-gold);
+}
+
+.graph-node[data-node-type="sku_ref"] {
+  border-top: 2px solid var(--ws-ivory);
+}
+
+.graph-node[data-node-type="audio_clip"] {
+  border-top: 2px solid #B89C66;
+}
+
+.graph-node[data-node-type="fcp_output"] {
+  border-top: 2px solid var(--ws-emerald);
+}
+
+.graph-node.is-qc-alert {
+  border-color: rgba(226, 93, 102, 0.85);
+  box-shadow: 0 0 0 2px rgba(226, 93, 102, 0.28), 0 14px 32px rgba(0, 0, 0, 0.55);
+}
+
+.graph-node-head {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ws-border);
+  background: rgba(34, 29, 25, 0.9);
+  border-radius: 12px 12px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: move;
+}
+
+.ng-node-icon {
+  color: var(--ws-gold);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.ng-node-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ws-ivory);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.graph-node-thumb {
+  position: relative;
+  width: 100%;
+  height: 112px;
+  background: #0D0B0A;
+  overflow: hidden;
+  border-bottom: 1px solid var(--ws-border);
+}
+
+.graph-node-thumb img,
+.graph-node-thumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.graph-node-thumb.is-contain img {
+  object-fit: contain;
+  padding: 6px;
+}
+
+.ng-thumb-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: radial-gradient(circle at 50% 35%, rgba(158, 27, 36, 0.16), #0E0B0A 78%);
+}
+
+.ng-thumb-audio {
+  height: 74px;
+  background: radial-gradient(circle at 50% 35%, rgba(184, 156, 102, 0.16), #0E0B0A 78%);
+}
+
+.ng-thumb-qc-mask {
+  position: absolute;
+  inset: auto 0 0 0;
+  background: rgba(158, 27, 36, 0.9);
+  color: #FFF5F5;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-align: center;
+  padding: 3px 6px;
+}
+
+.ng-thumb-play-pill {
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(12, 10, 9, 0.82);
+  color: var(--ws-gold);
+  border: 1px solid rgba(222, 186, 118, 0.4);
+}
+
+.ng-node-body {
+  padding: 8px 0 9px;
+}
+
+.ng-node-body > .flex-row {
+  padding: 0 10px;
+}
+
+.ng-ports-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ng-port-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 22px;
+}
+
+.ng-port-slot-left {
+  display: flex;
+  align-items: center;
+}
+
+.ng-port-slot-right {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+
+.graph-port {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  padding: 2px 6px;
+  color: var(--ws-ivory-muted);
+  font-size: 11px;
+  font-family: inherit;
+  cursor: crosshair;
+  transition: color 0.14s ease;
+}
+
+.graph-port:hover {
+  color: var(--ws-gold);
+}
+
+.graph-port-in {
+  margin-left: -7px;
+  padding-left: 0;
+}
+
+.graph-port-out {
+  margin-right: -7px;
+  padding-right: 0;
+}
+
+.ng-port-dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--ws-bg-deep);
+  border: 2px solid var(--ws-border-strong);
+  box-shadow: 0 0 0 2px rgba(18, 15, 13, 0.9);
+  transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+  flex-shrink: 0;
+}
+
+.graph-port-in.is-connected .ng-port-dot {
+  background: var(--ws-crimson);
+  border-color: var(--ws-gold);
+}
+
+.graph-port-out.is-connected .ng-port-dot {
+  background: var(--ws-gold);
+  border-color: var(--ws-ivory);
+}
+
+.graph-port:hover .ng-port-dot {
+  transform: scale(1.24);
+  border-color: var(--ws-gold);
+  background: var(--ws-gold);
+}
+
+.graph-port.is-compatible .ng-port-dot {
+  transform: scale(1.32);
+  border-color: var(--ws-gold);
+  background: var(--ws-crimson);
+  box-shadow: 0 0 0 4px rgba(222, 186, 118, 0.35);
+}
+
+.ng-port-label {
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* 4. 右侧/底部零 URL 语义检视面板 */
+.graph-inspector {
+  background: #171310;
+  border-left: 1px solid var(--ws-border);
+  padding: 16px;
+  overflow-y: auto;
+  max-height: 680px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+@media (max-width: 1120px) {
+  .graph-inspector {
+    border-left: none;
+    border-top: 1px solid var(--ws-border);
+    max-height: none;
+  }
+}
+
+.ng-resolved-slot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--ws-surface-2);
+  border: 1px solid var(--ws-border);
+}
+
+.ng-slot-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #0D0B0A;
+  border: 1px solid var(--ws-border);
+  flex-shrink: 0;
+}
+
+.ng-slot-thumb-empty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ws-gold);
+  font-size: 13px;
+}
+
+/* 5. 页内连续粗剪预览条 (Rough-Cut Sequencer Bar) */
+.rough-cut-bar {
+  background: var(--ws-surface);
+  border: 1px solid var(--ws-border-strong);
+  border-radius: var(--ws-radius-lg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rough-cut-player {
+  position: relative;
+  background: #0B0908;
+  border: 1px solid var(--ws-border-strong);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 240px;
+  max-height: 420px;
+}
+
+.rough-cut-player video {
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  display: block;
+}
+
+.rough-cut-timeline {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 8px;
+  background: var(--ws-bg-deep);
+  border: 1px solid var(--ws-border);
+  border-radius: 10px;
+}
+
+.rough-cut-seg {
+  flex: 1 0 132px;
+  min-width: 126px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ws-surface-2);
+  border: 1px solid var(--ws-border);
+  color: var(--ws-ivory-muted);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.14s ease;
+}
+
+.rough-cut-seg:hover {
+  border-color: rgba(222, 186, 118, 0.55);
+  color: var(--ws-ivory);
+}
+
+.rough-cut-seg.active {
+  border-color: var(--ws-gold);
+  color: var(--ws-ivory);
+  background: linear-gradient(135deg, rgba(158, 27, 36, 0.3) 0%, rgba(222, 186, 118, 0.16) 100%);
+  box-shadow: 0 0 0 1px rgba(222, 186, 118, 0.38);
+}
+
+/* 6. QC 废片告警条、实时费用胶囊、盲测对比网格、预设词栏 */
+.qc-alert-banner {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(226, 93, 102, 0.68);
+  background: linear-gradient(135deg, rgba(112, 24, 32, 0.58), rgba(52, 13, 17, 0.78));
+  color: #FFD7DA;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cost-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ws-gold);
+  background: rgba(222, 186, 118, 0.12);
+  border: 1px solid rgba(222, 186, 118, 0.45);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.shootout-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(18, 15, 13, 0.88);
+  border: 1px dashed rgba(222, 186, 118, 0.45);
+}
+
+@media (max-width: 640px) {
+  .shootout-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  background: var(--ws-bg-deep);
+  border: 1px solid var(--ws-border);
+}
+

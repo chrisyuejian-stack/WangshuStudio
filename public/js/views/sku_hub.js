@@ -189,9 +189,9 @@ export function renderSkuHub() {
         <div class="ws-section-head" style="margin-bottom:4px;">
           <div>
             <h3 style="font-size:16px;">${escHtml(sku.code)} 标准参考图锚点 & 品牌透明 VI 库</h3>
-            <p class="text-xs text-muted">用于 Flux Kontext Multi 人货同框生图锚定、BiRefNet 抠透明底及海报/FCPXML 金标合成</p>
+            <p class="text-xs text-muted">全云端自动索引 R2 与 Notion 官方资产（零手动上传），用于 Flux Kontext Multi 人货同框、BiRefNet 抠图及 FCPXML 金标合成</p>
           </div>
-          <button type="button" class="ws-btn ws-btn-surface" data-open-r2-upload="${escHtml(sku.id)}">+ 上传/绑定 SKU 参考图至 R2</button>
+          <button type="button" class="ws-btn ws-btn-surface" data-jump-tab="assets">前往全域资产库认领 / 同步 ↗</button>
         </div>
 
         <div class="text-xs text-gold" style="font-weight:600;">A. 官方母版白底图 (${packshots.length}) & 扩展参考 (${extraAssets.length})</div>

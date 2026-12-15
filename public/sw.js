@@ -1,4 +1,4 @@
-const CACHE_NAME = "wangshu-studio-pwa-v3";
+const CACHE_NAME = "wangshu-studio-pwa-v3.1";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
@@ -11,6 +11,7 @@ const SHELL_ASSETS = [
   "/js/views/sku_hub.js",
   "/js/views/image_studio.js",
   "/js/views/video_studio.js",
+  "/js/views/video_node_graph.js",
   "/js/views/asset_explorer.js",
   "/js/views/engines_ci.js",
 ];

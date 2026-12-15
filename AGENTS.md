@@ -20,22 +20,24 @@
 - **Flux Kontext 安全过滤避坑**：特写/微距镜头避免使用 `"extreme intimate ... lips parted"` 等易触发黑图误杀的词汇，改用 `"Luxury cosmetics editorial 100mm macro close-up portrait"` 风格的干净美妆杂志描述。
 - **Hero SKU `WS-LIP-001` 物理尺寸**：`20.5×20.5×68.5 mm` 暖象牙瓷白 `#F4EBDE` 方管 + `12 mm` 镜面亮金圆顶旋钮（总高 `80.5 mm`，3.93:1 细长比例），正面 `#DEBA76` 香槟金梅花与单框「望舒」印章、`WANGSHU` 衬线字标。
 
-## 3. 关键文件地图
-- `public/index.html` + `public/css/studio.css` + `public/js/*`：零构建模块化 PWA 前端（五大工作区：SKU 产品指挥舱、平面广告工坊、视频广告工坊、Notion×R2 全域资产总览、AI 引擎矩阵 & CI）。
-- `functions/api/[[route]].js` + `server/*`：Cloudflare Pages Functions 统一后端与可插拔多 AI 引擎网关（ES Modules，纯 Web Fetch + WebCrypto + D1 + R2，零 Node 专属依赖）。
-- `migrations/0001_init.sql`、`0002_cloud_pipeline.sql`、`0003_sku_creative_os.sql`：D1 数据库结构与种子数据。
+## 3. 关键文件地图（v3.1）
+- `public/index.html` + `public/css/studio.css` + `public/js/*`：零构建模块化 PWA 前端（五大工作区：SKU 产品指挥舱、平面广告工坊、视频广告工坊含**镜头卡片视图 ⇄ 交互式视频节点连线画布 + 粗剪连播 + FCP 离线 ZIP 打包**、Notion×R2 全域资产总览、AI 引擎矩阵 & CI）。
+  - 核心新模块：`public/js/views/video_node_graph.js`（拖拽连线自动推导单帧 I2V / 首尾帧 FLF / 尾帧续写 / Aleph 换物语义）。
+- `functions/api/[[route]].js` + `server/*`：Cloudflare Pages Functions 统一后端与 14 引擎可插拔网关（ES Modules，纯 Web Fetch + WebCrypto + D1 + R2，零 Node 专属依赖）。
+  - 主工作流 AI 零粘贴对接入口：`POST /api/storyboards/publish`（推送结构化分镜包自动存 R2 + 写 D1 + 同步 Notion）、`GET /api/projects/:id/review-summary`（读取锁定母板、批注、主 Take/试演集与成本摘要）、`POST /api/webhooks/fal`（fal.ai 后台自动收割与废片黑帧 QC 哨兵）。
+- `migrations/0001_init.sql`、`0002_cloud_pipeline.sql`、`0003_sku_creative_os.sql`、`0004_video_graph_and_ops.sql`：D1 17 张表结构与种子数据（含 `canvas_nodes`、`canvas_edges`、`prompt_presets` 及 `seed/estimated_cost_usd/qc_status/take_role`）。
 - `wrangler.toml`：Cloudflare 绑定配置（D1 `DB`、R2 `ASSETS_BUCKET` 及公开 `[vars]`）。
 - `docs/WANGSHU_PROJECT_BIBLE.md`：望舒项目完整业务圣经（品牌、SKU、模特、Notion OS、SOP v3.1、B02-B2_v3 案例）。
-- `docs/ARCHITECTURE_AND_API.md`：接口文档、14 张数据库表定义、多引擎扩展契约。
+- `docs/ARCHITECTURE_AND_API.md`：v3.1 完整接口契约、17 张数据库表定义与 14 大多引擎扩展文档。
 - `config/`：品牌规范、透明金标 VI 与手持比例参考 R2 注册表、Notion IDs。
 
 ## 4. 部署与验证命令
 ```bash
-# 1. 语法校验
-node --input-type=module --check < functions/api/\[\[route\]\].js
+# 1. 全量语法校验
+for f in functions/api/\[\[route\]\].js server/*.js server/providers/*.js public/sw.js public/js/*.js public/js/views/*.js; do node --check "$f" || exit 1; done
 
 # 2. 新增 D1 迁移时先执行远程迁移
-npx wrangler d1 execute wangshu-continuity-db --remote --yes --file=migrations/000X_xxx.sql
+npx wrangler d1 execute wangshu-continuity-db --remote --yes --file=migrations/0004_video_graph_and_ops.sql
 
 # 3. 部署到 Cloudflare Pages
 npx wrangler pages deploy public --project-name=wangshu-continuity-studio --branch=main --commit-dirty=true

@@ -1,4 +1,4 @@
-# 架构说明、API 契约与可扩展 AI 引擎接入指南（v3.0）
+# 架构说明、API 契约与可扩展 AI 引擎接入指南（v3.1）
 
 ## 1. Cloudflare 全云端资源清单
 
@@ -11,64 +11,85 @@
 
 ---
 
-## 2. D1 数据表结构（14 张表，兼容 v2.0 平滑演进）
+## 2. D1 数据表结构（17 张表，兼容 v2.0 → v3.0 → v3.1 平滑迁移）
 
 ### A. SKU 数字孪生与标准参考底座
-1. `skus`：SKU 主档案（`id`/`code` 如 `WS-LIP-001`、中俄双语名称、色号列表 `shades_json`、物理参数 `specs_json`、AI 强制注入物理锚点 `prompt_anchor`、卖点与 Notion 映射）
-2. `sku_assets`：SKU 标准参考资产与全局透明品牌 VI（`asset_role`: `packshot | handheld_ref | swatch | brand_vi | moodboard`，`sku_id` 为具体 SKU 或 `GLOBAL_VI`）
+1. `skus`：SKU 主档案（`id`/`code` 如 `WS-LIP-001`、中俄双语名称、色号 `shades_json`、物理参数 `specs_json`、强制注入锚点 `prompt_anchor`、Notion 映射）
+2. `sku_assets`：SKU 标准参考资产与全局透明品牌 VI（`packshot | handheld_ref | swatch | brand_vi | moodboard`）
 
-### B. 双轨广告企划制作流（平面 `image` + 视频 `video`）
-3. `projects`：广告企划 / 视频脚本（`sku_id`、`campaign_type`: `image | video`、`aspect_ratio`、`model_id`、`script_body`、`subtitles_json`、`vi_overlay_key`、`sheet_r2_url`）
-4. `shots`：动态 N 镜视频分镜或平面广告版位（`include_product`、`product_ref_url`、`ru_subtitle`、`edit_duration`、`locked_video_job_id`）
-5. `variants`：图像/海报/母板版本树（`sku_id`、`media_type`: `image | transparent_png | composited_ad`、`ref_urls_json` 多参考图溯源、`status`: `candidate | needs_tweak | locked | rejected`）
+### B. 双轨广告企划、视频节点画布与运营控制（v3.1 新增 3 表 + 4 运营字段）
+3. `projects`：广告企划 / 视频脚本（`sku_id`、`campaign_type`: `image | video`、`aspect_ratio`、`model_id`、`script_body`、`subtitles_json`、`vi_overlay_key`）
+4. `shots`：动态 N 镜视频分镜或平面版位（`include_product`、`product_ref_url`、`ru_subtitle`、`edit_duration`、`locked_video_job_id`）
+5. `variants`：母板/广告图版本树（含 v3.1 扩展字段：`seed`、`estimated_cost_usd`、`qc_status`: `ok | black_frame | warning`、`take_role`）
 6. `comments`：多人协同审片批注
-7. `jobs`：统一多引擎异步任务队列（`WAITING_ANCHOR | QUEUED | RUNNING | SUCCEEDED | FAILED`）
+7. `jobs`：统一多引擎异步任务队列（含 v3.1 扩展字段：`seed`、`estimated_cost_usd`、`qc_status`、`take_role`: `primary | audition | candidate`）
+8. **`canvas_nodes`（v3.1 新增）**：视频节点连线画布节点持久化（`id, project_id, node_type (model_ref | sku_ref | master_image | video_clip | audio_clip | fcp_output), ref_id, label, pos_x, pos_y, config_json, updated_at`）
+9. **`canvas_edges`（v3.1 新增）**：节点语义连线持久化（`id, project_id, source_node_id, target_node_id, edge_type (anchor_derive | first_frame | last_frame | extend_from | product_ref | audio_track | sequence_next), sort_order, created_at`）
+10. **`prompt_presets`（v3.1 新增）**：望舒高定高频 Prompt 预设词库（`id, category, title, prompt_text, scope (image | video | global), created_at`）
 
 ### C. Notion 6 大库双向镜像 & R2 全桶三态对账
-8. `signed_models`：签约数字模特多角度基准库（`EU-03`、`EU-01`、`AS-03`，自动拦截淘汰模特）
-9. `notion_assets`：Notion AI 素材库（DB 4）双向镜像表
-10. `notion_references`：Notion 视觉参考与灵感库镜像表
-11. `notion_worklogs`：Notion 工作日志库镜像表
-12. `notion_docs`：Notion 三大顶层规范文档（`00 Master` / `01 Roles` / `02 SOP v3.1`）正文缓存
-13. `r2_objects`：Cloudflare R2 全桶扫描索引与三态对账表（`link_status`: `linked | cataloged | orphan`）
-14. `ci_reports`：望舒品牌红线 CI 巡检记录
+11. `signed_models`：签约数字模特多角度基准库（仅限 `EU-03` / `EU-01` / `AS-03`）
+12. `notion_assets`：Notion AI 素材库（DB 4）双向镜像表
+13. `notion_references`：Notion 视觉参考与灵感库镜像表
+14. `notion_worklogs`：Notion 工作日志库镜像表
+15. `notion_docs`：Notion 三大顶层规范文档（`00 Master` / `01 Roles` / `02 SOP v3.1`）缓存
+16. `r2_objects`：Cloudflare R2 全桶扫描索引与三态对账表（`linked | cataloged | orphan`）
+17. `ci_reports`：望舒品牌红线 CI 巡检记录
 
 ---
 
 ## 3. 后端 REST API 契约（`functions/api/[[route]].js`）
 
-除 `GET /api/health` 与 `POST /api/auth/login` 外，其余接口均需请求头 `Authorization: Bearer <token>`（HMAC-SHA256 签名，无 Cloudflare Access）。
+除 `GET /api/health`、`GET /api/r2/proxy`、`POST /api/webhooks/fal`（HMAC 签名校验）与 `POST /api/auth/login` 外，其余接口均需请求头 `Authorization: Bearer <token>`（内部专用用户名 + 密码鉴权，无 Cloudflare Access）。
 
+### 基础与鉴权
 | 方法与路由 | 功能说明 |
 | --- | --- |
-| `GET /api/health` | 公开健康探针，支持线上 Pages 与本地 `wrangler pages dev` 自动识别云端模式 |
-| `POST /api/auth/login` | 基础用户名 + 密码登录，签发 7 天 HMAC-SHA256 Token |
-| `GET /api/auth/me` / `GET /api/cloud/status` | 返回当前用户、云端密钥就绪状态与可插拔 AI 引擎目录 |
-| `GET /api/providers/catalog` | 获取全部已注册 AI 工具列表、能力标签、参数规格与密钥状态 |
-| `GET /api/bootstrap?sku_id=...&project_id=...` | 拉取 SKU 档案、标准参考图、双轨企划、分镜/版位、版本树、任务、模特与统计 |
-| `POST /api/skus/upsert` | 新建或编辑 SKU 数字孪生档案（含品牌 CI 校验 + 自动反向同步 Notion SKU 库） |
-| `POST /api/skus/assets` / `DELETE /api/skus/assets` | 绑定/直传或移除 SKU 标准参考图与品牌透明 VI |
-| `POST /api/projects/upsert` | 在指定 SKU 下新建/更新平面或视频企划（AI 导演自动初始化版位/分镜 + 反向同步 Notion 脚本库） |
-| `POST /api/assist/plan` | 调用望舒 AI 创意导演按 SKU 物理锚点生成合规分镜/版位、俄语字幕与摄影 Prompt |
-| `POST /api/shots/upsert` / `reorder` / `delete` / `lock-video` | 动态 N 镜/版位增删改、排序及设定本镜主选视频 Take |
-| `POST /api/generate` | **统一多引擎生成网关**：支持多参考图人货融合、单图编辑、透明抠图、4K 放大、多引擎生视频、俄语配音与拟音 |
-| `POST /api/tweak` / `POST /api/video` / `POST /api/projects/batch-generate` | 单图/融合微调、视频提交及树状锚定自动接力批量生图 |
-| `POST /api/images/upload-composited` | 上传浏览器 Canvas 合成的品牌透明 VI + 俄语标题定稿海报直存 R2 并同步 Notion DB 4 |
-| `POST /api/projects/upload-sheet` | 上传连续性审片总图直存 R2 并同步 Notion |
-| `POST /api/jobs/poll` | 推进异步队列、成片自动归档 R2、双向更新 Notion DB 4 并唤醒树状子镜头 |
-| `GET /api/assets/overview` | 一次性返回 R2 全桶目录树/三态对账明细与 Notion 6 大库全景数据 |
-| `GET /api/r2/browse` / `POST /api/r2/reindex` / `upload` / `claim` | R2 存储桶实时遍历对账、本地媒体直传 R2、孤儿文件一键认领绑定至 SKU 与 Notion |
-| `POST /api/notion/sync` | 全量分页拉取 Notion 6 大数据库 + 3 篇总控文档，并与 R2 交叉对账 |
-| `POST /api/ci/run` | 在线文本即时品牌红线预检（含否定前 12 字豁免）或 Notion「PR待审」批量巡检回写 |
-| `GET/POST /api/export-fcpxml` | 导出 Final Cut Pro v1.10 `.fcpxml`（含主选 Take `<audition>`、俄语字幕轨、透明金标轨与配音轨） |
-| `POST /api/ingest` | JSON 批量清单直接落库 D1 接口 |
+| `GET /api/health` | 公开健康探针（返回 `version: "3.1.0"` 与 D1/R2 绑定状态） |
+| `GET /api/r2/proxy?url=...` | 同源 R2 媒体 CORS 安全代理（仅白名单望舒 R2 桶，支撑视频截帧、海报落版与 FCP 离线 ZIP） |
+| `POST /api/auth/login` / `GET /api/auth/me` | 用户名 + 密码登录签发 7 天 HMAC-SHA256 Token；返回用户信息、密钥状态与 14 引擎目录 |
+| `GET /api/bootstrap?sku_id=...&project_id=...` | 拉取 SKU、参考图、企划、分镜、版本树、任务、模特、**Prompt 预设库 `presets`** 与 **成本汇总 `costSummary`** |
+
+### AI 导演 ↔ Studio 零粘贴双向同步 & 节点画布（v3.1 核心新增）
+| 方法与路由 | 功能说明 |
+| --- | --- |
+| `POST /api/storyboards/publish` | 外部 AI 导演直推结构化分镜包：① 品牌 CI 校验；② JSON 归档 R2 `storyboards/{project_id}/{ts}.json`；③ 幂等写入 D1 `projects` + `shots`；④ 同步 Notion 脚本库 |
+| `GET /api/projects/:id/review-summary` | 返回项目结构化审片摘要（各镜锁定母板、待微调版本、R2 直链、Prompt、全部批注、主 Take / 试演集与累计费用），供主工作流 AI 直接读取反馈 |
+| `GET /api/projects/:id/graph` | 读取 `canvas_nodes` 与 `canvas_edges`；若为空则自动合成从左到右的 SOP v3.1 初始节点拓扑 |
+| `POST /api/projects/:id/graph` | 持久化画布节点坐标与语义连线 |
+| `POST /api/jobs/take-role` | 切换视频 Take 角色（`primary` 同镜互斥自动将旧主 Take 降为 `audition` / `audition` / `candidate`） |
+| `POST /api/variants/from-frame` | 接收浏览器视频当前帧无损 PNG，直存 R2 `drafts/extracted_frames/`、写入 `variants`、同步 Notion DB 4 并自动在节点画布新增带血缘连线的 `master_image` 节点 |
+| `GET/POST/DELETE /api/presets` | 查询、新增/更新（含品牌 CI 校验）与删除望舒高频 Prompt 预设词 |
+| `POST /api/webhooks/fal` | fal.ai 队列完成回调（HMAC 签名校验 + 幂等去重），关闭网页也能自动拉片入 R2 + 废片黑帧哨兵 QC + 写 D1 + 同步 Notion DB 4 |
+
+### SKU、双轨创作、多引擎队列与全域资产
+| 方法与路由 | 功能说明 |
+| --- | --- |
+| `POST /api/skus/upsert` / `POST /api/projects/upsert` | 新建或编辑 SKU 与双轨企划并反向同步 Notion |
+| `POST /api/shots/upsert` / `reorder` / `delete` | 动态 N 镜/版位增删改与排序 |
+| `POST /api/generate` / `/tweak` / `/video` / `/projects/batch-generate` | 统一可插拔多引擎提交（支持 `seed`、`end_image_url`、`source_video_url`、`safe_rewrite` 安全改写重绘、`shootout_providers` 双模型并发盲测、自动计算 `estimated_cost_usd` 并挂载 fal Webhook） |
+| `POST /api/jobs/poll` | 手动/定时兜底轮询 Runway 与 fal 队列并执行 `finalizeCompletedJob`（含废片黑帧哨兵与树状接力） |
+| `GET /api/assets/overview` / `POST /api/r2/reindex` / `claim` | Notion 6 大库全景与 R2 存储桶目录扫描、三态对账及孤儿资产一键认领 |
+| `POST /api/notion/sync` / `POST /api/ci/run` | Notion 6 大数据源双向分页同步；在线文本或 Notion「PR待审」品牌红线 CI 巡检 |
+| `GET/POST /api/export-fcpxml` | 返回含 `media_manifest`（供前端 JSZip 打包离线 ZIP）的配置 JSON 或直接下载 FCP v1.10 `.fcpxml`（主轨 `primary` + `<audition>` 试演集 + `lane=-1/-2` 音轨 + `lane=1` 俄语字幕 + `lane=2` 透明金标） |
 
 ---
 
-## 4. 如何接入新的第三方 AI 工具（插件化扩展指南）
+## 4. 已接入的 14 大可插拔 AI 引擎矩阵（`server/providers/registry.js`）
 
-打开 [`server/providers/registry.js`](../server/providers/registry.js)，在 `PROVIDERS` 数组中新增一个对象即可（前端引擎下拉框、引擎矩阵卡片与异步轮询队列会自动识别，无需改路由架构）：
-
-1. 声明 `id`（如 `"vendor:model-name"`）、`capability`（`image.edit` / `image.multi_ref` / `image.utility` / `video.i2v` / `video.v2v` / `audio.tts` / `audio.sfx`）、`mediaOutput` 与服务端密钥变量名 `secretKey`。
-2. 实现 `async submit(env, input)`：发起第三方 REST 请求，返回 `{ mode: "async", externalId, statusUrl, responseUrl }` 或同步落盘 `{ mode: "sync_done", r2Url }`。
-3. 实现 `async poll(env, job)`：查询任务进度并在完成时返回 `{ status: "SUCCEEDED", remoteUrl, ext, contentType }`，系统会自动完成 R2 归档、D1 版本树入库与 Notion DB 4 回写。
+| Provider ID | 能力分类 | 密钥 | 参考单价 | 核心能力说明 |
+| --- | --- | --- | --- | --- |
+| `fal:flux-kontext` | `image.edit` | `FAL_KEY` | \$0.04/张 | 单图连续性衍生微调，支持 Seed 与 Webhook |
+| `fal:flux-kontext-multi` | `image.multi_ref` | `FAL_KEY` | \$0.08/张 | 模特 + SKU 白底/手持图多参考同框融合 |
+| `fal:birefnet` | `image.utility` | `FAL_KEY` | \$0.01/张 | 商品白底高精抠透明底 PNG |
+| `fal:clarity-upscaler` | `image.utility` | `FAL_KEY` | \$0.03/张 | 商业级 4K 纹理放大 |
+| `runway:gen4.5` | `video.i2v` | `RUNWAYML_API_SECRET` | \$0.12/秒 | 旗舰电影级 I2V，传入 `endImageUrl` 自动切 `first`+`last` 首尾帧衔接 |
+| `runway:gen4_turbo` | `video.i2v` | `RUNWAYML_API_SECRET` | \$0.05/秒 | 极速试拍，同样支持 `first`+`last` 首尾帧衔接 |
+| `fal:kling-v3-pro` | `video.i2v` | `FAL_KEY` | \$0.14/秒 | 手部持管物理稳定度强项，支持首尾帧过渡 |
+| `fal:veo3.1-fast` | `video.i2v` | `FAL_KEY` | \$0.10/秒 | 自然物理光影与发丝/散景动态 |
+| **`fal:veo3.1-flf`** | `video.flf` | `FAL_KEY` | \$0.10/秒 | **v3.1 新增**：`fal-ai/veo3.1/fast/first-last-frame-to-video` 首尾帧丝滑衔接 |
+| **`fal:flux3-extend`** | `video.extend` | `FAL_KEY` | \$0.12/秒 | **v3.1 新增**：`blackforestlabs/flux-3/extend-video` 尾帧向后无缝续写 |
+| `runway:aleph2` | `video.v2v` | `RUNWAYML_API_SECRET` | \$0.15/秒 | 真品实拍换产品 / 换高定场景 |
+| `elevenlabs:tts` | `audio.tts` | `ELEVENLABS_API_KEY` | \$0.05/次 | 俄语高定旁白 MP3 直存 R2 入 FCP 音轨 |
+| `elevenlabs:sfx` | `audio.sfx` | `ELEVENLABS_API_KEY` | \$0.05/次 | 开盖磁吸 / 环境 Foley 拟音直入 FCP 音轨 |
+| `wangshu:director` | `assist.prompt` | 内置常驻 | \$0 | SKU 物理锚点合规分镜与摄影 Prompt 编排器 |

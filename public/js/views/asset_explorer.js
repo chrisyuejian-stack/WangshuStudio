@@ -44,7 +44,6 @@ export function renderAssetExplorer() {
           </div>
           <div class="flex-row flex-wrap">
             <button type="button" class="ws-btn ws-btn-surface" id="reindexR2Btn">↻ 扫描 R2 全桶对账</button>
-            <button type="button" class="ws-btn ws-btn-surface" data-open-r2-upload="${escHtml(state.activeSkuId)}">+ 上传本地媒体直存 R2</button>
             <button type="button" class="ws-btn ws-btn-gold" id="syncAllNotionBtn">⇄ 一键双向同步 Notion 6 大库</button>
           </div>
         </div>

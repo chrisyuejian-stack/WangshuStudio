@@ -1,6 +1,6 @@
 /**
- * 望舒 WangShu Creative OS v3.0 — 前端主控制器
- * 连接五大工作区、全局 SKU 选择器、统一微调/多引擎视频抽屉以及 SKU / 企划 / R2 上传 / FCPXML 弹窗
+ * 望舒 WangShu Creative OS v3.1 — 前端主控制器
+ * 连接五大工作区、视频节点画布、全局 SKU 选择器、统一微调/多引擎首尾帧与盲测抽屉、FCP 离线 ZIP 打包器
  */
 
 import { DEMO_USERS } from "./demo_seed.js";
@@ -8,6 +8,8 @@ import {
   state,
   escHtml,
   statusMeta,
+  formatUsd,
+  estimateClientCostUsd,
   safeGetStorage,
   safeSetStorage,
   safeRemoveStorage,
@@ -20,13 +22,15 @@ import {
   getSkuProjects,
   refreshWorkspace,
   loadAssetsOverview,
-  fileToDataUrl,
+  toCanvasSafeUrl,
 } from "./state.js";
 import { renderSkuHub } from "./views/sku_hub.js";
 import { renderImageStudio } from "./views/image_studio.js";
 import { renderVideoStudio } from "./views/video_studio.js";
 import { renderAssetExplorer } from "./views/asset_explorer.js";
 import { renderEnginesAndCi } from "./views/engines_ci.js";
+
+let latestFcpExportConfig = null;
 
 function renderTopBar() {
   const skuSel = document.getElementById("globalSkuSelect");
@@ -165,6 +169,28 @@ function enterStudio() {
 }
 
 // ==================== 统一母板/广告图检视、微调 & 多引擎视频抽屉 ====================
+function updateDrawerVideoControls() {
+  const engineId = document.getElementById("drawerVideoEngineSelect")?.value || "runway:gen4.5";
+  const dur = Number(document.getElementById("drawerVideoDurSelect")?.value || 5);
+  const isShootout = Boolean(document.getElementById("drawerShootoutChk")?.checked);
+  const secondEngineId = document.getElementById("drawerSecondVideoEngineSelect")?.value || "";
+  const prov = state.providers.find((p) => p.id === engineId);
+
+  const needsEndFrame = Boolean(prov?.supportsEndFrame);
+  const needsSourceVideo = Boolean(prov?.supportsSourceVideo);
+
+  document.getElementById("drawerEndFrameWrap")?.classList.toggle("hidden", !needsEndFrame);
+  document.getElementById("drawerSourceVideoWrap")?.classList.toggle("hidden", !needsSourceVideo);
+  document.getElementById("drawerSecondVideoEngineSelect")?.classList.toggle("hidden", !isShootout);
+
+  let est = estimateClientCostUsd(engineId, { duration: dur, count: 1 });
+  if (isShootout && secondEngineId && secondEngineId !== engineId) {
+    est += estimateClientCostUsd(secondEngineId, { duration: dur, count: 1 });
+  }
+  const badge = document.getElementById("drawerVideoCostBadge");
+  if (badge) badge.textContent = `预估 ${formatUsd(est)}${isShootout ? " (双模型)" : ""}`;
+}
+
 function openDrawer(variantId) {
   state.drawerVariantId = variantId;
   populateDrawer(variantId);
@@ -187,10 +213,40 @@ function populateDrawer(variantId) {
   document.getElementById("drawerTitle").textContent = shot ? shot.title : v.shot_code;
   document.getElementById("drawerImg").src = v.r2_url;
   document.getElementById("drawerR2Link").href = v.r2_url;
-  document.getElementById("drawerVersionMeta").textContent = `引擎: ${v.engine} · 创建: ${v.created_by}${v.locked_by ? ` · 锁定: ${v.locked_by}` : ""}`;
+  document.getElementById("drawerVersionMeta").textContent =
+    `引擎: ${v.engine}${v.seed ? ` · Seed:${v.seed}` : ""} · 创建: ${v.created_by}${v.locked_by ? ` · 锁定: ${v.locked_by}` : ""}`;
   document.getElementById("drawerPromptText").textContent = v.prompt;
 
-  // 填充微调可选附加 SKU 参考图下拉框（实现微调时一键把口红参考图融进去）
+  // 废片黑帧哨兵警示条
+  const qcBanner = document.getElementById("drawerQcBanner");
+  const isQcBad = v.qc_status === "black_frame" || v.qc_status === "warning";
+  qcBanner?.classList.toggle("hidden", !isQcBad);
+  if (isQcBad) {
+    const qcMsg = document.getElementById("drawerQcMsg");
+    if (qcMsg) qcMsg.textContent = v.qc_status === "black_frame" ? "⚠ 废片哨兵检测到疑似黑帧（安全过滤误杀），建议点击右侧一键安全化改写重绘" : "⚠ 画面体积偏小，建议复核或重新生成";
+  }
+
+  // 望舒高频 Prompt 预设词下拉（微调 + 视频运镜）
+  const tweakPresetSel = document.getElementById("drawerTweakPresetSelect");
+  if (tweakPresetSel) {
+    tweakPresetSel.innerHTML =
+      `<option value="">+ 插入望舒高频预设词...</option>` +
+      (state.presets || [])
+        .filter((pr) => pr.scope === "image" || pr.scope === "global")
+        .map((pr) => `<option value="${escHtml(pr.prompt_text)}">[${escHtml(pr.category)}] ${escHtml(pr.title)}</option>`)
+        .join("");
+  }
+  const vidPresetSel = document.getElementById("drawerVideoPresetSelect");
+  if (vidPresetSel) {
+    vidPresetSel.innerHTML =
+      `<option value="">+ 插入望舒运镜预设...</option>` +
+      (state.presets || [])
+        .filter((pr) => pr.scope === "video" || pr.scope === "global")
+        .map((pr) => `<option value="${escHtml(pr.prompt_text)}">[${escHtml(pr.category)}] ${escHtml(pr.title)}</option>`)
+        .join("");
+  }
+
+  // SKU 参考图下拉
   const skuId = v.sku_id || proj?.sku_id || "WS-LIP-001";
   const skuRefs = state.skuAssets.filter((a) => a.sku_id === skuId);
   const refSel = document.getElementById("drawerExtraSkuRefSelect");
@@ -200,23 +256,41 @@ function populateDrawer(variantId) {
       skuRefs.map((a) => `<option value="${escHtml(a.r2_url)}">+ 融合 SKU 参考：${escHtml(a.title)}</option>`).join("");
   }
 
-  // 填充视频引擎下拉框（Runway Gen-4.5 / Turbo / Kling 3.0 Pro / Veo 3.1 / Aleph 2.0）
+  // 视频引擎下拉（含 FLF 首尾帧与 Flux 3 Extend 续写）
+  const vidProviders = state.providers.filter((p) => p.capability.startsWith("video."));
   const vidEngineSel = document.getElementById("drawerVideoEngineSelect");
+  const secEngineSel = document.getElementById("drawerSecondVideoEngineSelect");
   if (vidEngineSel && vidEngineSel.dataset.loaded !== "1") {
-    const vidProviders = state.providers.filter((p) => p.capability.startsWith("video."));
-    vidEngineSel.innerHTML = vidProviders
-      .map((p) => `<option value="${escHtml(p.id)}">${escHtml(p.name)}</option>`)
-      .join("");
+    vidEngineSel.innerHTML = vidProviders.map((p) => `<option value="${escHtml(p.id)}">${escHtml(p.name)}</option>`).join("");
     vidEngineSel.dataset.loaded = "1";
   }
+  if (secEngineSel && secEngineSel.dataset.loaded !== "1") {
+    secEngineSel.innerHTML = vidProviders
+      .filter((p) => p.capability === "video.i2v" || p.capability === "video.flf")
+      .map((p, idx) => `<option value="${escHtml(p.id)}" ${idx === 2 ? "selected" : ""}>盲测对比模型: ${escHtml(p.name)}</option>`)
+      .join("");
+    secEngineSel.dataset.loaded = "1";
+  }
 
-  // 填充 Kling 首尾帧过渡可选尾帧下拉框
+  // 首尾帧尾帧母板选择器（零手动填 URL）
   const endFrameSel = document.getElementById("drawerEndFrameSelect");
   if (endFrameSel) {
     const otherVars = state.variants.filter((x) => x.project_id === v.project_id && x.id !== v.id);
     endFrameSel.innerHTML =
-      `<option value="">不指定尾帧（标准单首帧生视频）</option>` +
-      otherVars.map((ov) => `<option value="${escHtml(ov.r2_url)}">尾帧过渡至 -> ${escHtml(ov.shot_code)} v${ov.version}</option>`).join("");
+      `<option value="">不指定尾帧（单首帧 I2V）</option>` +
+      otherVars.map((ov) => `<option value="${escHtml(ov.r2_url)}">尾帧衔接至 -> ${escHtml(ov.shot_code)} v${ov.version} (${escHtml(ov.status)})</option>`).join("");
+  }
+
+  // 已有 R2 视频源选择器（用于 Flux 3 Extend 尾帧续写 & Aleph 2.0 换物，零手动贴 URL）
+  const srcVidSel = document.getElementById("drawerSourceVideoSelect");
+  if (srcVidSel) {
+    const existingVideos = state.jobs.filter((j) => j.status === "SUCCEEDED" && j.output_r2_url && j.output_r2_url.endsWith(".mp4"));
+    srcVidSel.innerHTML =
+      existingVideos.length === 0
+        ? `<option value="">当前尚无已归档 R2 视频片段（请先生成任意一段 I2V 视频）</option>`
+        : existingVideos
+            .map((j) => `<option value="${escHtml(j.output_r2_url)}">${escHtml(j.project_id)} · ${escHtml(j.shot_code)} (${escHtml(j.engine)})</option>`)
+            .join("");
   }
 
   const motionEl = document.getElementById("drawerMotionInput");
@@ -243,6 +317,8 @@ function populateDrawer(variantId) {
             </div>`
           )
           .join("");
+
+  updateDrawerVideoControls();
 }
 
 async function setVariantStatus(variantId, status) {
@@ -271,7 +347,7 @@ async function setVariantStatus(variantId, status) {
   showToast(`已将 ${target.shot_code} v${target.version} 设为「${statusMeta(status).label}」`, "success");
 }
 
-// ==================== 弹窗控制（新建/编辑 SKU、新建双轨企划、R2 上传、FCPXML 导出） ====================
+// ==================== 弹窗控制（新建/编辑 SKU、新建企划、FCPXML + 离线 ZIP） ====================
 function openSkuModal(editSkuId = "") {
   const existing = editSkuId ? state.skus.find((s) => s.id === editSkuId) : null;
   document.getElementById("skuModalTitle").textContent = existing ? `编辑 SKU 档案 · ${existing.code}` : "新建望舒 SKU 数字孪生档案";
@@ -281,9 +357,21 @@ function openSkuModal(editSkuId = "") {
   document.getElementById("skuNameRuInput").value = existing?.name_ru || "";
   document.getElementById("skuCategoryInput").value = existing?.category || "唇部彩妆";
   document.getElementById("skuHeroShadeInput").value = existing?.hero_shade || "";
-  document.getElementById("skuCoverUrlInput").value = existing?.cover_r2_url || "";
   document.getElementById("skuPromptAnchorInput").value = existing?.prompt_anchor || "";
   document.getElementById("skuSellingPointsInput").value = existing?.selling_points || "";
+
+  const coverSel = document.getElementById("skuCoverSelect");
+  if (coverSel) {
+    const r2Candidates = state.skuAssets.filter((a) => a.sku_id !== "GLOBAL_VI");
+    coverSel.innerHTML =
+      `<option value="">自动沿用 / 同步自 Notion SKU 库</option>` +
+      r2Candidates
+        .map(
+          (a) =>
+            `<option value="${escHtml(a.r2_url)}" ${a.r2_url === existing?.cover_r2_url ? "selected" : ""}>[${escHtml(a.sku_id)}] ${escHtml(a.title)}</option>`
+        )
+        .join("");
+  }
   document.getElementById("skuModal").classList.remove("hidden");
 }
 
@@ -301,24 +389,15 @@ function openCampaignModal(defaultType = "video") {
   document.getElementById("campaignModal").classList.remove("hidden");
 }
 
-function openR2UploadModal(defaultSkuId = "WS-LIP-001") {
-  const skuId = defaultSkuId === "ALL" ? "WS-LIP-001" : defaultSkuId;
-  document.getElementById("r2UpSkuSelect").innerHTML = state.skus
-    .map((s) => `<option value="${escHtml(s.id)}" ${s.id === skuId ? "selected" : ""}>${escHtml(s.code)} · ${escHtml(s.name_zh)}</option>`)
-    .join("") + `<option value="GLOBAL_VI">GLOBAL_VI · 品牌通用透明金标/印章</option>`;
-  document.getElementById("r2UpFolderInput").value = `sku/${skuId}/refs`;
-  document.getElementById("r2UpTitleInput").value = "";
-  document.getElementById("r2UpFileInput").value = "";
-  document.getElementById("r2UploadModal").classList.remove("hidden");
-}
-
 async function openFcpxmlModal() {
   const pid = state.activeVideoProjectId || state.activeProjectId || "B02-B2_v3";
   let cfg = null;
+  let manifest = [];
   if (state.cloudMode) {
     try {
       const res = await apiCall(`/export-fcpxml?project_id=${encodeURIComponent(pid)}`);
       cfg = res.config;
+      manifest = res.media_manifest || [];
     } catch (err) {
       return showToast(err.message, "error");
     }
@@ -330,7 +409,8 @@ async function openFcpxmlModal() {
       project_name: `${proj?.sku_id || "WS-LIP-001"}_${pid}_WangShu_FCP_Timeline`,
       sku_id: proj?.sku_id || "WS-LIP-001",
       fps: 24,
-      vi_layers: viRow ? [{ key: viRow.sub_key, name: viRow.title, r2_url: viRow.r2_url, scale: 0.36, pos_y: 30 }] : [],
+      vi_layers: viRow ? [{ key: viRow.sub_key, name: viRow.title, r2_url: viRow.r2_url, path: `media/${viRow.sub_key}.png`, scale: 0.36, pos_y: 30 }] : [],
+      audio_clips: [],
       shots: projShots.map((s) => ({
         shot_code: s.code,
         title: s.title,
@@ -340,13 +420,108 @@ async function openFcpxmlModal() {
         takes: [],
       })),
     };
+    if (viRow) manifest = [{ filename: `${viRow.sub_key}.png`, media_path: `media/${viRow.sub_key}.png`, r2_url: viRow.r2_url, kind: "image" }];
   }
+
+  latestFcpExportConfig = { pid, cfg, manifest };
+  const totalTakes = (cfg.shots || []).reduce((s, sh) => s + (sh.takes?.length || 0), 0);
+  const summaryEl = document.getElementById("fcpManifestSummary");
+  if (summaryEl) {
+    summaryEl.innerHTML = `
+      <div class="flex-row flex-wrap" style="gap:12px;">
+        <span class="ws-badge ws-badge-gold">分镜数：${(cfg.shots || []).length}</span>
+        <span class="ws-badge ws-badge-ok">入选主 Take + 试演集：${totalTakes} 段</span>
+        <span class="ws-badge">俄语旁白 / 音效：${(cfg.audio_clips || []).length} 条</span>
+        <span class="ws-badge">透明 VI 金标层：${(cfg.vi_layers || []).length} 个</span>
+        <span class="ws-badge ws-badge-crimson">离线 ZIP 待打包媒体：${manifest.length} 个文件</span>
+      </div>
+    `;
+  }
+
   document.getElementById("jsonModalTitle").textContent = `导出 Final Cut Pro v1.10 多轨工程 (${pid})`;
-  document.getElementById("jsonModalDesc").textContent = "已自动整合 24fps、前 0.45s 解冻帧裁剪、主选 Take 置顶 <audition>、俄语 Basic Title 字幕轨、透明 WANGSHU 鎏金主标层与配音轨。";
+  document.getElementById("jsonModalDesc").textContent =
+    "自动将 primary Take 置主轨、audition 编入 <audition> 试演集，挂载 ElevenLabs 俄语配音/Foley 音效 (lane=-1/-2)、俄语 Basic Title 字幕 (lane=1) 及透明 WANGSHU 金标层 (lane=2)。";
   document.getElementById("jsonModalTextarea").value = JSON.stringify(cfg, null, 2);
-  document.getElementById("confirmImportJsonBtn").classList.add("hidden");
-  document.getElementById("downloadFcpxmlBtn").classList.remove("hidden");
+  document.getElementById("fcpZipProgress")?.classList.add("hidden");
   document.getElementById("jsonModal").classList.remove("hidden");
+}
+
+async function downloadFcpOfflineZip() {
+  if (!latestFcpExportConfig) return;
+  if (!window.JSZip) {
+    return showToast("JSZip 库尚未加载完成，请稍后重试", "error");
+  }
+  const { pid, manifest } = latestFcpExportConfig;
+  const progEl = document.getElementById("fcpZipProgress");
+  const btn = document.getElementById("downloadFcpZipBtn");
+  btn.disabled = true;
+  progEl.classList.remove("hidden");
+
+  try {
+    const zip = new window.JSZip();
+    progEl.textContent = "1/3 正在生成 Final Cut Pro v1.10 (.fcpxml) 时间轴文件...";
+
+    let xmlText = "";
+    if (state.cloudMode) {
+      const resp = await fetch(`/api/export-fcpxml?project_id=${encodeURIComponent(pid)}&format=xml`, {
+        headers: { Authorization: `Bearer ${state.token}` },
+      });
+      if (!resp.ok) throw new Error(`拉取 .fcpxml 失败 (HTTP ${resp.status})`);
+      xmlText = await resp.text();
+    } else {
+      xmlText = `<?xml version="1.0" encoding="UTF-8"?>\n<!-- Offline preview FCPXML placeholder for ${pid} -->\n<fcpxml version="1.10"/>`;
+    }
+
+    const xmlFilename = `${pid}_WangShu_FCP.fcpxml`;
+    zip.file(xmlFilename, xmlText);
+    const mediaFolder = zip.folder("media");
+
+    let fetchedCount = 0;
+    const failedFiles = [];
+    for (let i = 0; i < manifest.length; i++) {
+      const item = manifest[i];
+      progEl.textContent = `2/3 正在通过同源 R2 代理拉取离线媒体 (${i + 1}/${manifest.length}): ${item.filename}`;
+      try {
+        const res = await fetch(toCanvasSafeUrl(item.r2_url));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        mediaFolder.file(item.filename, blob);
+        fetchedCount++;
+      } catch (e) {
+        failedFiles.push(`${item.filename} (${e.message})`);
+      }
+    }
+
+    zip.file(
+      "README_FCP_IMPORT.txt",
+      [
+        `WangShu Creative OS v3.1 — Final Cut Pro 离线工程包`,
+        `项目编号: ${pid}`,
+        `打包时间: ${new Date().toISOString()}`,
+        `使用方法: 解压后直接双击 ${xmlFilename} 导入 Final Cut Pro，media/ 目录相对路径已严格对齐，零路径重连。`,
+        failedFiles.length ? `\n未拉取到的媒体文件:\n- ${failedFiles.join("\n- ")}` : `\n全部 ${fetchedCount} 个媒体文件已完整打包。`,
+      ].join("\n")
+    );
+
+    progEl.textContent = "3/3 正在压缩生成 .zip 离线工程包...";
+    const zipBlob = await zip.generateAsync({ type: "blob", compression: "STORE" });
+    const dlUrl = URL.createObjectURL(zipBlob);
+    const a = document.createElement("a");
+    a.href = dlUrl;
+    a.download = `${pid}_WangShu_FCP_Package.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(dlUrl);
+
+    progEl.textContent = `✓ 已打包完成（含 .fcpxml + ${fetchedCount} 个离线媒体文件）`;
+    showToast(`FCP 离线工程包 ZIP 已就绪（含 ${fetchedCount} 个媒体文件）`, "success");
+  } catch (err) {
+    progEl.textContent = `❌ 打包失败: ${err.message}`;
+    showToast(`打包 ZIP 失败: ${err.message}`, "error");
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 // ==================== 全局事件绑定 ====================
@@ -355,7 +530,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
 
-  // 登录表单
   document.getElementById("loginForm").addEventListener("submit", (e) => {
     e.preventDefault();
     handleLogin(document.getElementById("loginUser").value, document.getElementById("loginPass").value);
@@ -377,10 +551,10 @@ window.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("loginView").classList.remove("hidden");
   });
 
-  // 顶栏 SKU 切换器 & 主导航
   document.getElementById("globalSkuSelect").addEventListener("change", async (e) => {
     state.activeSkuId = e.target.value;
     state.assetsOverview = null;
+    state.graphState = null;
     const skuProjs = getSkuProjects();
     if (skuProjs[0]) state.activeProjectId = skuProjs[0].id;
     await refreshWorkspace();
@@ -388,13 +562,16 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   document.getElementById("openNewSkuModalBtn").addEventListener("click", () => openSkuModal(""));
   document.getElementById("globalRefreshBtn").addEventListener("click", async () => {
+    state.graphState = null;
     await refreshWorkspace();
     if (state.activeTab === "assets") await loadAssetsOverview();
     showToast("已同步最新工作台数据", "success");
   });
 
   document.querySelectorAll(".nav-tab-btn").forEach((btn) => {
-    btn.addEventListener("click", () => switchWorkspaceTab(btn.dataset.tab));
+    if (btn.dataset.tab) {
+      btn.addEventListener("click", () => switchWorkspaceTab(btn.dataset.tab));
+    }
   });
 
   // 全局事件委托
@@ -425,12 +602,16 @@ window.addEventListener("DOMContentLoaded", async () => {
     const newCampBtn = e.target.closest("[data-open-new-campaign]");
     if (newCampBtn) return openCampaignModal(newCampBtn.dataset.openNewCampaign);
 
+    const jumpTabBtn = e.target.closest("[data-jump-tab]");
+    if (jumpTabBtn) return switchWorkspaceTab(jumpTabBtn.dataset.jumpTab);
+
     const jumpCampBtn = e.target.closest("[data-jump-campaign]");
     if (jumpCampBtn) {
       const pid = jumpCampBtn.dataset.jumpCampaign;
       const ctype = jumpCampBtn.dataset.jumpType || "video";
       if (ctype === "image") state.activeImageProjectId = pid;
       else state.activeVideoProjectId = pid;
+      state.graphState = null;
       await refreshWorkspace(pid);
       switchWorkspaceTab(ctype === "image" ? "image" : "video");
       return;
@@ -464,18 +645,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       return;
     }
 
-    const openUpBtn = e.target.closest("[data-open-r2-upload]");
-    if (openUpBtn) return openR2UploadModal(openUpBtn.dataset.openR2Upload);
-
     if (e.target.id === "openFcpExportBtn") return openFcpxmlModal();
-    if (e.target.id === "openImportJsonBtn") {
-      document.getElementById("jsonModalTitle").textContent = "导入批量母板清单 JSON 并落库 D1";
-      document.getElementById("jsonModalDesc").textContent = "粘贴包含 panels: [{ id, title, lip_state, r2_url, prompt }] 的 JSON 清单，一键写入云端版本树。";
-      document.getElementById("jsonModalTextarea").value = "";
-      document.getElementById("confirmImportJsonBtn").classList.remove("hidden");
-      document.getElementById("downloadFcpxmlBtn").classList.add("hidden");
-      document.getElementById("jsonModal").classList.remove("hidden");
-    }
   });
 
   // ==================== 抽屉内部事件 ====================
@@ -490,11 +660,47 @@ window.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
-  document.querySelectorAll(".preset-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      const box = document.getElementById("drawerTweakInput");
-      box.value = box.value ? `${box.value}; ${chip.dataset.preset}` : chip.dataset.preset;
-    });
+  document.getElementById("drawerTweakPresetSelect").addEventListener("change", (e) => {
+    const val = e.target.value;
+    if (!val) return;
+    const box = document.getElementById("drawerTweakInput");
+    box.value = box.value.trim() ? `${box.value.trim()} ${val}` : val;
+    e.target.value = "";
+  });
+
+  document.getElementById("drawerVideoPresetSelect").addEventListener("change", (e) => {
+    const val = e.target.value;
+    if (!val) return;
+    const box = document.getElementById("drawerMotionInput");
+    box.value = box.value.trim() ? `${box.value.trim()} ${val}` : val;
+    e.target.value = "";
+  });
+
+  document.getElementById("drawerReuseSeedBtn").addEventListener("click", () => {
+    const v = state.variants.find((x) => x.id === state.drawerVariantId);
+    if (v?.seed) {
+      document.getElementById("drawerTweakSeedInput").value = String(v.seed);
+      showToast(`已填入当前版本 Seed: ${v.seed}`, "info");
+    } else {
+      showToast("当前版本未记录固定 Seed（新生成版本将自动记录）", "info");
+    }
+  });
+
+  document.getElementById("drawerSafeRedrawBtn").addEventListener("click", async () => {
+    if (!state.drawerVariantId) return;
+    if (!state.cloudMode) return showToast("云端模式下可执行一键安全化改写重绘", "info");
+    try {
+      await apiCall("/tweak", "POST", {
+        variant_id: state.drawerVariantId,
+        instruction: "Luxury cosmetics editorial clean macro close-up portrait, refined natural studio lighting",
+        count: 1,
+        safe_rewrite: true,
+      });
+      showToast("已执行安全词改写并重新提交生成", "success");
+      await refreshWorkspace();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   });
 
   document.getElementById("drawerSubmitTweakBtn").addEventListener("click", async () => {
@@ -502,28 +708,33 @@ window.addEventListener("DOMContentLoaded", async () => {
     const instruction = document.getElementById("drawerTweakInput").value.trim();
     const count = Number(document.getElementById("drawerTweakCount").value) || 1;
     const extraRef = document.getElementById("drawerExtraSkuRefSelect").value;
-    if (!instruction) return showToast("请输入微调指令或点选快捷预设", "error");
+    const seedRaw = document.getElementById("drawerTweakSeedInput").value.trim();
+    if (!instruction) return showToast("请输入微调指令或选择望舒高频预设词", "error");
     if (!state.cloudMode) return showToast("云端模式下可提交真实 Flux Kontext 微调队列", "info");
+
+    const estCost = estimateClientCostUsd(extraRef ? "fal:flux-kontext-multi" : "fal:flux-kontext", { count });
+    if (count > 1 && !window.confirm(`本次衍生 ${count} 张微调候选，预估消耗 ${formatUsd(estCost)}，确认提交？`)) {
+      return;
+    }
 
     try {
       await apiCall("/tweak", "POST", {
         variant_id: vid,
         instruction,
         count,
+        seed: seedRaw ? Number(seedRaw) : null,
         extra_ref_urls: extraRef ? [extraRef] : [],
       });
       document.getElementById("drawerTweakInput").value = "";
-      showToast(`已提交 ${count} 张${extraRef ? "人货多图融合" : "连续性"}微调任务`, "success");
+      showToast(`已提交 ${count} 张微调任务（预估 ${formatUsd(estCost)}），Webhook 将自动归档`, "success");
       await refreshWorkspace();
     } catch (err) {
       showToast(err.message, "error");
     }
   });
 
-  document.getElementById("drawerVideoEngineSelect").addEventListener("change", (e) => {
-    const val = e.target.value;
-    document.getElementById("drawerAlephVideoInput").classList.toggle("hidden", val !== "runway:aleph2");
-    document.getElementById("drawerEndFrameWrap").classList.toggle("hidden", val !== "fal:kling-v3-pro");
+  ["drawerVideoEngineSelect", "drawerVideoDurSelect", "drawerShootoutChk", "drawerSecondVideoEngineSelect"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", updateDrawerVideoControls);
   });
 
   document.getElementById("drawerSubmitVideoBtn").addEventListener("click", async () => {
@@ -532,23 +743,36 @@ window.addEventListener("DOMContentLoaded", async () => {
     const model = document.getElementById("drawerVideoEngineSelect").value;
     const duration = Number(document.getElementById("drawerVideoDurSelect").value) || 5;
     const motion = document.getElementById("drawerMotionInput").value.trim();
-    const srcVid = document.getElementById("drawerAlephVideoInput").value.trim();
+    const srcVid = document.getElementById("drawerSourceVideoSelect").value;
     const endFrame = document.getElementById("drawerEndFrameSelect").value;
+    const seedRaw = document.getElementById("drawerVideoSeedInput").value.trim();
+    const isShootout = document.getElementById("drawerShootoutChk").checked;
+    const secondModel = document.getElementById("drawerSecondVideoEngineSelect").value;
+    const prov = state.providers.find((p) => p.id === model);
 
     if (!motion) return showToast("请输入镜头运动提示词", "error");
-    if (model === "runway:aleph2" && !srcVid) return showToast("Aleph 2.0 需填写原实拍视频 R2 URL", "error");
+    if (prov?.supportsSourceVideo && !srcVid) return showToast("该模式需先有一段已归档的 R2 视频片段作为源视频", "error");
+    if (model === "fal:veo3.1-flf" && !endFrame) return showToast("Google Veo 3.1 首尾帧模式请选择尾帧母板", "error");
     if (!state.cloudMode) return showToast("云端模式下可调用多引擎视频生成", "info");
+
+    const shootoutList = isShootout && secondModel && secondModel !== model ? [model, secondModel] : undefined;
+    const estCost = (shootoutList || [model]).reduce((s, pid) => s + estimateClientCostUsd(pid, { duration, count: 1 }), 0);
+    if (shootoutList && !window.confirm(`双模型并发盲测 (${shootoutList.join(" + ")}) ${duration}s，本次预估消耗 ${formatUsd(estCost)}，确认提交？`)) {
+      return;
+    }
 
     try {
       await apiCall("/video", "POST", {
         variant_id: v.id,
         model,
+        shootout_providers: shootoutList,
         duration,
+        seed: seedRaw ? Number(seedRaw) : null,
         motion_prompt: motion,
         source_video_url: srcVid,
         end_image_url: endFrame,
       });
-      showToast(`已推送 ${v.shot_code} v${v.version} 至 ${model} 视频队列`, "success");
+      showToast(`已提交视频队列（预估 ${formatUsd(estCost)}），成片自动归档 R2`, "success");
       await refreshWorkspace();
       closeDrawer();
     } catch (err) {
@@ -583,7 +807,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       name_ru: document.getElementById("skuNameRuInput").value.trim(),
       category: document.getElementById("skuCategoryInput").value.trim(),
       hero_shade: document.getElementById("skuHeroShadeInput").value.trim(),
-      cover_r2_url: document.getElementById("skuCoverUrlInput").value.trim(),
+      cover_r2_url: document.getElementById("skuCoverSelect").value || "",
       prompt_anchor: document.getElementById("skuPromptAnchorInput").value.trim(),
       selling_points: document.getElementById("skuSellingPointsInput").value.trim(),
       sync_notion: true,
@@ -634,6 +858,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         state.activeSkuId = res.project.sku_id;
         if (payload.campaign_type === "image") state.activeImageProjectId = res.project.id;
         else state.activeVideoProjectId = res.project.id;
+        state.graphState = null;
         await refreshWorkspace(res.project.id);
       } else {
         state.projects.unshift({ id: payload.code, ...payload });
@@ -647,95 +872,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
-  // ==================== 本地文件直传 R2 弹窗 ====================
-  document.getElementById("closeR2UploadModalBtn").addEventListener("click", () => document.getElementById("r2UploadModal").classList.add("hidden"));
-  document.getElementById("r2UpSkuSelect").addEventListener("change", (e) => {
-    const v = e.target.value;
-    document.getElementById("r2UpFolderInput").value = v === "GLOBAL_VI" ? "brand/vi" : `sku/${v}/refs`;
-  });
-
-  document.getElementById("r2UploadForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (!state.cloudMode) return showToast("请在云端模式下直传文件至 R2", "error");
-    const file = document.getElementById("r2UpFileInput").files?.[0];
-    if (!file) return showToast("请选择本地图片、视频或音频文件", "error");
-
-    const btn = document.getElementById("r2UploadSubmitBtn");
-    btn.disabled = true;
-    btn.textContent = "正在直传 Cloudflare R2...";
-    try {
-      const dataUrl = await fileToDataUrl(file);
-      const skuId = document.getElementById("r2UpSkuSelect").value;
-      const role = document.getElementById("r2UpRoleSelect").value;
-      await apiCall("/r2/upload", "POST", {
-        data_url: dataUrl,
-        filename: file.name,
-        folder: document.getElementById("r2UpFolderInput").value.trim(),
-        sku_id: skuId,
-        title: document.getElementById("r2UpTitleInput").value.trim() || file.name,
-        asset_role: role,
-        sync_notion: true,
-      });
-      document.getElementById("r2UploadModal").classList.add("hidden");
-      showToast("文件已直传 R2 并完成索引绑定", "success");
-      await refreshWorkspace();
-      if (state.activeTab === "assets") await loadAssetsOverview();
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "上传并归档至 R2";
-    }
-  });
-
-  // ==================== JSON 导入落库 D1 & FCPXML 下载弹窗 ====================
+  // ==================== FCPXML & 一键打包离线 ZIP 工程包弹窗 ====================
   document.getElementById("closeJsonModalBtn").addEventListener("click", () => document.getElementById("jsonModal").classList.add("hidden"));
-  document.getElementById("copyJsonBtn").addEventListener("click", () => {
-    navigator.clipboard?.writeText(document.getElementById("jsonModalTextarea").value);
-    showToast("已复制到剪贴板", "success");
-  });
-
-  document.getElementById("confirmImportJsonBtn").addEventListener("click", async () => {
-    try {
-      const parsed = JSON.parse(document.getElementById("jsonModalTextarea").value);
-      const panels = parsed.panels || [];
-      if (!panels.length) throw new Error("未检测到 panels 数组");
-      const pid = state.activeProjectId || "B02-B2_v3";
-      const shots = panels.map((p, i) => ({
-        id: `${pid}_${p.id || `M-${i + 1}`}`,
-        project_id: pid,
-        code: p.id || `M-${i + 1}`,
-        sort_order: p.order || i + 1,
-        title: p.title || p.id,
-        lip_state: p.lip_state || "",
-        edit_duration: 3.2,
-      }));
-      const variants = panels.map((p, i) => ({
-        project_id: pid,
-        shot_id: `${pid}_${p.id || `M-${i + 1}`}`,
-        shot_code: p.id || `M-${i + 1}`,
-        version: 1,
-        r2_url: p.r2_url,
-        prompt: p.prompt || "",
-        tweak_note: "JSON 清单导入",
-        sku_id: state.activeSkuId === "ALL" ? "WS-LIP-001" : state.activeSkuId,
-      }));
-
-      if (state.cloudMode) {
-        await apiCall("/ingest", "POST", { shots, variants });
-        await refreshWorkspace(pid);
-      } else {
-        state.shots.push(...shots);
-        state.variants.push(...variants);
-        saveLocalDemoStore();
-        renderAll();
-      }
-      document.getElementById("jsonModal").classList.add("hidden");
-      showToast(`已成功导入 ${variants.length} 张母板至数据库`, "success");
-    } catch (err) {
-      showToast(`导入失败: ${err.message}`, "error");
-    }
-  });
+  document.getElementById("downloadFcpZipBtn").addEventListener("click", downloadFcpOfflineZip);
 
   document.getElementById("downloadFcpxmlBtn").addEventListener("click", async () => {
     if (!state.cloudMode) return showToast("云端模式下支持直接下载原生 .fcpxml 文件", "error");
@@ -761,7 +900,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
-  // 自动探测并恢复已登录会话
+  // 自动恢复云端登录态
   const hasApi = await probeApiBackend();
   const savedToken = safeGetStorage("ws_studio_token");
   const savedUser = safeGetStorage("ws_studio_user");

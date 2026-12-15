@@ -1,10 +1,12 @@
 /**
- * 望舒 WangShu Creative OS v3.0 — Cloudflare R2 全桶资产管理器与三态对账引擎
+ * 望舒 WangShu Creative OS v3.1 — Cloudflare R2 全桶资产管理器、黑帧质检归档与三态对账引擎
  * 支持：
- *  1. 远端媒体转存 R2 / Base64 直传 R2 / 对象删除
+ *  1. 远端媒体质检并转存 R2 / Base64 直传 R2 / JSON 归档 / 对象删除
  *  2. env.ASSETS_BUCKET.list() 全桶目录遍历与分页扫描
  *  3. R2 × D1 × Notion 三态对账（linked 已关联 SKU·企划 | cataloged 已在注册表/Notion | orphan 未归档孤儿资产）
  */
+
+import { inspectMediaQuality } from "./guardrails.js";
 
 export function getR2PublicBase(env) {
   return (env.R2_PUBLIC_DOMAIN || "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev").replace(/\/$/g, "");
@@ -113,27 +115,80 @@ export async function upsertR2IndexRow(env, {
     .run();
 }
 
-export async function archiveRemoteToR2(env, sourceUrl, keyPrefix, ext = "png", contentType = "image/png", indexMeta = {}) {
-  if (!env.ASSETS_BUCKET) return sourceUrl;
+export async function archiveRemoteToR2WithQc(
+  env,
+  sourceUrl,
+  keyPrefix,
+  ext = "png",
+  contentType = "image/png",
+  indexMeta = {}
+) {
   const resp = await fetch(sourceUrl);
   if (!resp.ok) throw new Error(`拉取远端媒体失败: HTTP ${resp.status}`);
   const buf = await resp.arrayBuffer();
+  const ct = String(contentType || "image/png");
+  const mediaType = ct.startsWith("video/") ? "video" : ct.startsWith("audio/") ? "audio" : "image";
+  const { qc_status, qc_reason } = inspectMediaQuality(buf, ct, mediaType);
+
+  if (!env.ASSETS_BUCKET) {
+    return { r2Url: sourceUrl, r2Key: "", sizeBytes: buf.byteLength, qc_status, qc_reason };
+  }
+
   const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
   const rand = crypto.randomUUID().slice(0, 6);
-  const key = `${keyPrefix.replace(/^\/|\/$/g, "")}/${ts}_${rand}.${ext}`;
-  await env.ASSETS_BUCKET.put(key, buf, { httpMetadata: { contentType } });
-  const r2Url = `${getR2PublicBase(env)}/${key}`;
+  const r2Key = `${String(keyPrefix || "assets").replace(/^\/|\/$/g, "")}/${ts}_${rand}.${ext}`;
+  await env.ASSETS_BUCKET.put(r2Key, buf, { httpMetadata: { contentType: ct } });
+  const r2Url = `${getR2PublicBase(env)}/${r2Key}`;
+
+  const baseNotes = String(indexMeta.notes || "").trim();
+  const qcNote = qc_status !== "ok" ? `[QC:${qc_status}] ${qc_reason}` : "";
+  const mergedNotes = [baseNotes, qcNote].filter(Boolean).join(" | ");
+
   await upsertR2IndexRow(env, {
-    r2Key: key,
+    r2Key,
     r2Url,
     sizeBytes: buf.byteLength,
     skuId: indexMeta.skuId || "",
     projectId: indexMeta.projectId || "",
     notionPageId: indexMeta.notionPageId || "",
     linkStatus: "linked",
-    notes: indexMeta.notes || "",
+    notes: mergedNotes,
   });
+
+  return { r2Url, r2Key, sizeBytes: buf.byteLength, qc_status, qc_reason };
+}
+
+export async function archiveRemoteToR2(env, sourceUrl, keyPrefix, ext = "png", contentType = "image/png", indexMeta = {}) {
+  if (!env.ASSETS_BUCKET) return sourceUrl;
+  const { r2Url } = await archiveRemoteToR2WithQc(env, sourceUrl, keyPrefix, ext, contentType, indexMeta);
   return r2Url;
+}
+
+export async function putJsonToR2(env, keyPrefix, jsonObj, indexMeta = {}) {
+  const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
+  const rand = crypto.randomUUID().slice(0, 6);
+  const safeSuffix = indexMeta.filenameStem
+    ? `_${String(indexMeta.filenameStem).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32)}`
+    : "";
+  const key = `${String(keyPrefix || "metadata").replace(/^\/|\/$/g, "")}/${ts}_${rand}${safeSuffix}.json`;
+  const bytes = new TextEncoder().encode(JSON.stringify(jsonObj, null, 2));
+  const r2Url = `${getR2PublicBase(env)}/${key}`;
+  if (env.ASSETS_BUCKET) {
+    await env.ASSETS_BUCKET.put(key, bytes, {
+      httpMetadata: { contentType: "application/json; charset=utf-8" },
+    });
+    await upsertR2IndexRow(env, {
+      r2Key: key,
+      r2Url,
+      sizeBytes: bytes.byteLength,
+      skuId: indexMeta.skuId || "",
+      projectId: indexMeta.projectId || "",
+      notionPageId: indexMeta.notionPageId || "",
+      linkStatus: indexMeta.skuId || indexMeta.projectId ? "linked" : "cataloged",
+      notes: indexMeta.notes || "JSON 元数据归档",
+    });
+  }
+  return { key, r2Url, sizeBytes: bytes.byteLength };
 }
 
 export async function uploadBytesToR2(env, bytes, keyPrefix, ext = "jpg", contentType = "image/jpeg", indexMeta = {}) {

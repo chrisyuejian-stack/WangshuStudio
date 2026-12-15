@@ -1,6 +1,6 @@
 /**
- * 望舒 WangShu Creative OS v3.0 — 全局状态仓库与云端 API 客户端
- * 自动探测 /api/health：无论是线上 *.pages.dev、自定义域名，还是本地 wrangler pages dev，均自动接通真实 D1 + R2！
+ * 望舒 WangShu Creative OS v3.1 — 全局状态仓库与云端 API 客户端
+ * 支持 v3.1 节点画布状态、Prompt 预设库、单片与团队成本估算、同源 R2 CORS 代理
  */
 
 import { INITIAL_SEED } from "./demo_seed.js";
@@ -11,6 +11,7 @@ export const state = {
   token: "",
   user: null,
   activeTab: "sku", // sku | image | video | assets | engines
+  videoViewMode: "cards", // cards | graph
   activeSkuId: "WS-LIP-001",
   activeImageProjectId: "IMG-WS001-KV1",
   activeVideoProjectId: "B02-B2_v3",
@@ -28,22 +29,28 @@ export const state = {
   models: [],
   ciReports: [],
   providers: [],
+  presets: [],
+  costSummary: { project_cost_usd: 0, today_team_cost_usd: 0, total_cost_usd: 0 },
   cloudStatus: null,
   counts: { notionAssets: 0, r2Objects: 0 },
+
+  // 视频节点画布状态（按项目缓存）
+  graphState: null,
 
   // 平面工坊交互状态
   selectedRefUrls: [],
   compositorBaseUrl: "",
   compositorViKey: "01_wangshu_wordmark_gold",
 
-  // 视频工坊 AB 对比
+  // 视频工坊 AB 对比 & 粗剪连播状态
   compareIds: [],
   showComparePanel: false,
+  selectedAudioJobId: "",
 
   // 全域资产总览 (Notion × R2) 缓存与过滤条件
   assetsOverview: null,
   assetSubView: "r2", // r2 | notion
-  notionSubTab: "skus", // skus | scripts | assets | models | refs | docs
+  notionSubTab: "skus",
   r2Filters: {
     prefix: "",
     mediaType: "",
@@ -84,6 +91,23 @@ export function formatBytes(bytes = 0) {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export function formatUsd(amount = 0) {
+  return `$${Number(amount || 0).toFixed(2)}`;
+}
+
+export function estimateClientCostUsd(providerId, { duration = 5, count = 1, generateAudio = false } = {}) {
+  const p = state.providers.find((x) => x.id === providerId);
+  if (!p || !p.pricing) return 0;
+  const n = Math.max(1, Number(count) || 1);
+  let unitCost = Number(p.pricing.usd || 0);
+  if (p.pricing.unit === "second") {
+    const dur = Math.max(1, Number(duration) || 5);
+    if (generateAudio && providerId.startsWith("fal:veo3.1")) unitCost *= 1.5;
+    return Math.round(unitCost * dur * n * 1000) / 1000;
+  }
+  return Math.round(unitCost * n * 1000) / 1000;
+}
+
 export function showToast(msg, type = "info") {
   const host = document.getElementById("toastHost");
   if (!host) return;
@@ -104,6 +128,17 @@ export function statusMeta(status) {
       return { label: "✕ 已淘汰", cls: "ws-badge-err" };
     default:
       return { label: "候选版本", cls: "ws-badge" };
+  }
+}
+
+export function takeRoleMeta(role) {
+  switch (role) {
+    case "primary":
+      return { label: "★ 主 Take (FCP主轨)", cls: "ws-badge-ok" };
+    case "audition":
+      return { label: "◎ 试演集 (Audition)", cls: "ws-badge-gold" };
+    default:
+      return { label: "候选 Take", cls: "ws-badge" };
   }
 }
 
@@ -143,7 +178,7 @@ export async function apiCall(path, method = "GET", bodyObj = null) {
 }
 
 export function loadLocalDemoStore() {
-  const raw = safeGetStorage("ws_creative_os_demo_v3");
+  const raw = safeGetStorage("ws_creative_os_demo_v31");
   const src = raw ? (() => { try { return JSON.parse(raw); } catch { return null; } })() : null;
   const base = src || JSON.parse(JSON.stringify(INITIAL_SEED));
 
@@ -155,12 +190,14 @@ export function loadLocalDemoStore() {
   state.comments = base.comments || INITIAL_SEED.comments;
   state.jobs = base.jobs || [];
   state.models = base.models || INITIAL_SEED.models;
+  state.presets = base.presets || INITIAL_SEED.presets;
+  state.costSummary = base.costSummary || INITIAL_SEED.costSummary;
   state.providers = INITIAL_SEED.providers;
 }
 
 export function saveLocalDemoStore() {
   if (state.cloudMode) return;
-  safeSetStorage("ws_creative_os_demo_v3", JSON.stringify({
+  safeSetStorage("ws_creative_os_demo_v31", JSON.stringify({
     skus: state.skus,
     skuAssets: state.skuAssets,
     projects: state.projects,
@@ -169,6 +206,8 @@ export function saveLocalDemoStore() {
     comments: state.comments,
     jobs: state.jobs,
     models: state.models,
+    presets: state.presets,
+    costSummary: state.costSummary,
   }));
 }
 
@@ -186,6 +225,7 @@ export function getSkuProjects(campaignType = "") {
 }
 
 export async function refreshWorkspace(targetProjectId = "") {
+  const prevPid = state.activeProjectId;
   if (targetProjectId) state.activeProjectId = targetProjectId;
   if (state.cloudMode) {
     const qs = new URLSearchParams({
@@ -204,8 +244,14 @@ export async function refreshWorkspace(targetProjectId = "") {
     state.models = data.models || [];
     state.ciReports = data.ciReports || [];
     state.providers = data.providers || [];
+    state.presets = data.presets || INITIAL_SEED.presets;
+    state.costSummary = data.costSummary || { project_cost_usd: 0, today_team_cost_usd: 0, total_cost_usd: 0 };
     state.cloudStatus = data.cloudStatus || null;
     state.counts = data.counts || { notionAssets: 0, r2Objects: 0 };
+
+    if (prevPid !== state.activeProjectId) {
+      state.graphState = null;
+    }
 
     const activeProj = state.projects.find((p) => p.id === state.activeProjectId);
     if (activeProj) {
@@ -229,7 +275,6 @@ export async function loadAssetsOverview() {
     });
     state.assetsOverview = await apiCall(`/assets/overview?${qs.toString()}`);
   } else {
-    // 离线回退拼装
     const allObjects = [
       ...state.skuAssets.map((a) => ({
         r2_key: a.r2_url.split(".r2.dev/")[1] || a.id,
@@ -272,15 +317,6 @@ export async function loadAssetsOverview() {
     };
   }
   if (state.renderCallback) state.renderCallback();
-}
-
-export function fileToDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
 }
 
 export function toCanvasSafeUrl(url) {

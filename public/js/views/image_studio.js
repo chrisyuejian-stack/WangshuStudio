@@ -17,6 +17,8 @@ import {
   refreshWorkspace,
   saveLocalDemoStore,
   toCanvasSafeUrl,
+  estimateClientCostUsd,
+  formatUsd,
 } from "../state.js";
 
 function aspectClass(ar = "4:5") {
@@ -183,18 +185,30 @@ export function renderImageStudio() {
           </div>
 
           <div>
-            <div class="flex-row justify-between" style="margin-bottom:6px;">
+            <div class="flex-row justify-between flex-wrap" style="margin-bottom:6px;">
               <label class="ws-label" style="margin:0;">摄影级视觉提示词（支持中/英，自动过望舒品牌禁词 CI）</label>
-              <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" id="fillDirectorImgPromptBtn">✦ AI 导演自动写此版位 Prompt</button>
+              <div class="flex-row flex-wrap">
+                <select id="imgPresetSelect" class="ws-select" style="width:auto;padding:4px 8px;font-size:11.5px;">
+                  <option value="">+ 插入望舒高频预设词...</option>
+                  ${(state.presets || [])
+                    .filter((pr) => pr.scope === "image" || pr.scope === "global")
+                    .map((pr) => `<option value="${escHtml(pr.prompt_text)}">[${escHtml(pr.category)}] ${escHtml(pr.title)}</option>`)
+                    .join("")}
+                </select>
+                <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" id="fillDirectorImgPromptBtn">✦ AI 导演自动写 Prompt</button>
+              </div>
             </div>
             <textarea id="imgGenPromptInput" rows="3" class="ws-textarea" placeholder="描述构图、动作、光影与产品陈列方式，例如：Luxury cosmetics editorial 4:5 portrait of EU-03 Mila holding WangShu WS-LIP-001 porcelain lipstick near collarbone in warm 3200K travertine lighting..."></textarea>
           </div>
 
           <div class="flex-row justify-between flex-wrap">
-            <label class="flex-row text-xs text-muted" style="cursor:pointer;">
-              <input type="checkbox" id="imgIncludeSkuSpecChk" checked />
-              <span>自动注入 ${escHtml(sku?.code || "WS-LIP-001")} 3.93:1 物理尺寸与锁脸约束</span>
-            </label>
+            <div class="flex-row flex-wrap" style="gap:10px;">
+              <label class="flex-row text-xs text-muted" style="cursor:pointer;">
+                <input type="checkbox" id="imgIncludeSkuSpecChk" checked />
+                <span>自动注入 ${escHtml(sku?.code || "WS-LIP-001")} 3.93:1 物理规格</span>
+              </label>
+              <input id="imgGenSeedInput" type="number" class="ws-input" style="width:125px;padding:5px 8px;font-size:11.5px;" placeholder="Seed (可选复现)" />
+            </div>
             <button type="button" class="ws-btn ws-btn-crimson" id="submitImageGenBtn">立即提交 AI 图像生成</button>
           </div>
         </div>
@@ -266,10 +280,7 @@ export function renderImageStudio() {
               </div>
               <div class="flex-row justify-between flex-wrap" style="padding-top:6px;">
                 <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="previewCompositorBtn">刷新预览</button>
-                <div class="flex-row">
-                  <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" id="downloadPosterLocalBtn">下载 JPG</button>
-                  <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="uploadPosterR2Btn">归档 R2 & 锁定成图</button>
-                </div>
+                <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="uploadPosterR2Btn">一键归档 R2 & 同步 Notion DB 4</button>
               </div>
             </div>
           </div>
@@ -521,6 +532,15 @@ function bindImageStudioEvents(activeProj, sku, projShots) {
     }
   });
 
+  document.getElementById("imgPresetSelect")?.addEventListener("change", (e) => {
+    const val = e.target.value;
+    if (!val) return;
+    const ta = document.getElementById("imgGenPromptInput");
+    ta.value = ta.value.trim() ? `${ta.value.trim()} ${val}` : val;
+    e.target.value = "";
+    showToast("已插入望舒高频预设词", "info");
+  });
+
   document.getElementById("submitImageGenBtn")?.addEventListener("click", async () => {
     const slotId = document.getElementById("imgGenSlotSelect")?.value;
     const providerId = document.getElementById("imgGenProviderSelect")?.value || "fal:flux-kontext-multi";
@@ -528,15 +548,21 @@ function bindImageStudioEvents(activeProj, sku, projShots) {
     const count = Number(document.getElementById("imgGenCountSelect")?.value || 1);
     const prompt = document.getElementById("imgGenPromptInput")?.value.trim();
     const includeProduct = document.getElementById("imgIncludeSkuSpecChk")?.checked;
+    const seedVal = document.getElementById("imgGenSeedInput")?.value.trim();
 
     if (providerId !== "fal:birefnet" && !prompt) {
-      return showToast("请先输入提示词，或点击「✦ AI 导演自动写此版位 Prompt」", "error");
+      return showToast("请先输入提示词，或点击「✦ AI 导演自动写 Prompt」", "error");
     }
     if (state.selectedRefUrls.length === 0) {
       return showToast("请至少点选 1 张模特或 SKU 参考图", "error");
     }
     if (!state.cloudMode) {
       return showToast("静态演示模式：连接 Cloudflare Functions 后即可提交真实多图融合队列", "info");
+    }
+
+    const estCost = estimateClientCostUsd(providerId, { count });
+    if (count > 1 && !window.confirm(`本次批量提交 ${count} 张图像任务至 ${providerId}，预估消耗 ${formatUsd(estCost)}，确认执行？`)) {
+      return;
     }
 
     const btn = document.getElementById("submitImageGenBtn");
@@ -552,10 +578,11 @@ function bindImageStudioEvents(activeProj, sku, projShots) {
         prompt,
         aspect_ratio: aspectRatio,
         count,
+        seed: seedVal ? Number(seedVal) : null,
         include_product: includeProduct,
         tweak_note: `[${providerId.split(":")[1]}] ${prompt.slice(0, 72)}`,
       });
-      showToast(`已提交 ${count} 张图像任务至 ${providerId}，完成后自动入库`, "success");
+      showToast(`已提交 ${count} 张图像任务（预估 ${formatUsd(estCost)}），完成后 Webhook 自动归档 R2`, "success");
       await refreshWorkspace(activeProj.id);
     } catch (err) {
       showToast(err.message, "error");
@@ -581,18 +608,6 @@ function bindImageStudioEvents(activeProj, sku, projShots) {
   });
 
   document.getElementById("previewCompositorBtn")?.addEventListener("click", drawViPosterPreview);
-
-  document.getElementById("downloadPosterLocalBtn")?.addEventListener("click", () => {
-    try {
-      const canvas = document.getElementById("viPosterCanvas");
-      const a = document.createElement("a");
-      a.href = canvas.toDataURL("image/jpeg", 0.94);
-      a.download = `${activeProj.id}_WangShu_Poster.jpg`;
-      a.click();
-    } catch (err) {
-      showToast(`导出需要底图 R2 允许匿名跨域读取: ${err.message}`, "error");
-    }
-  });
 
   document.getElementById("uploadPosterR2Btn")?.addEventListener("click", async () => {
     if (!state.cloudMode) return showToast("请在云端模式下归档合成海报至 R2", "error");

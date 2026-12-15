@@ -127,3 +127,30 @@ INSERT OR IGNORE INTO prompt_presets (id, category, title, prompt_text, scope, c
   'video',
   '2026-12-15T13:00:00Z'
 );
+
+-- =============================================================================
+-- v3.1.1 追加：Live 实时导演监视器 & 人工介入优先权（Human Override）
+-- =============================================================================
+
+-- 6. 实时制作过程流日志表（记录 AI 导演与主理人/团队每一步节点连线、Prompt、Take 选择与人工接管）
+CREATE TABLE IF NOT EXISTS activity_logs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  actor TEXT NOT NULL,            -- chris | director | editor | ai-director
+  action_type TEXT NOT NULL,      -- storyboard_publish | edge_connect | batch_submit | image_ready | video_submit | video_ready | take_selected | human_override | ai_paused
+  target_type TEXT DEFAULT '',    -- project | shot | variant | job | node | edge | comment
+  target_id TEXT DEFAULT '',
+  summary TEXT NOT NULL,
+  detail_json TEXT DEFAULT '{}',  -- 含完整 prompt、模型、seed、父子节点 ID、生成耗时与预估成本
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_activity_logs_project_time ON activity_logs(project_id, created_at DESC);
+
+-- 7. projects 表增加 ai_paused（0 = 正常 AI 协同，1 = 主理人正在人工介入暂停 AI 自动推进）
+ALTER TABLE projects ADD COLUMN ai_paused INTEGER DEFAULT 0;
+
+-- 8. variants 与 jobs 表增加 manual_override（0 = 默认，1 = 人类手动锁定/改词/指定主 Take，禁止 AI 覆盖）
+ALTER TABLE variants ADD COLUMN manual_override INTEGER DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN manual_override INTEGER DEFAULT 0;
+

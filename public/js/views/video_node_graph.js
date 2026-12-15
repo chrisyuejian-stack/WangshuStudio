@@ -704,15 +704,22 @@ function resolveNodeLiveInfo(node, projShots, projVars, projJobs) {
   if (node.node_type === "master_image") {
     const v = projVars.find((x) => x.id === node.ref_id) || state.variants.find((x) => x.id === node.ref_id);
     const shot = v ? projShots.find((s) => s.id === v.shot_id) : null;
+    const manualOverride = Boolean(Number(v?.manual_override ?? cfg.manual_override ?? 0));
+    const createdBy = v?.created_by || cfg.created_by || "";
+    const lockedBy = v?.locked_by || cfg.locked_by || "";
     return {
-      thumbUrl: v?.r2_url || cfg.thumb_url || "",
+      thumbUrl: v?.r2_url || cfg.thumb_url || cfg.r2_url || "",
       mediaKind: "image",
-      r2Url: v?.r2_url || cfg.thumb_url || "",
+      r2Url: v?.r2_url || cfg.thumb_url || cfg.r2_url || "",
       subtitle: shot ? `${shot.code} · ${shot.lip_state || ""}` : cfg.shot_code || "视觉母板",
       status: v?.status || cfg.status || "candidate",
       qcStatus: v?.qc_status || cfg.qc_status || "ok",
       seed: v?.seed ?? cfg.seed ?? null,
       costUsd: v?.estimated_cost_usd ?? cfg.estimated_cost_usd ?? 0,
+      manualOverride,
+      createdBy,
+      lockedBy,
+      isRunning: false,
       entity: v || null,
       shot,
     };
@@ -720,28 +727,40 @@ function resolveNodeLiveInfo(node, projShots, projVars, projJobs) {
   if (node.node_type === "video_clip") {
     const j = projJobs.find((x) => x.id === node.ref_id) || state.jobs.find((x) => x.id === node.ref_id);
     const outUrl = j?.output_r2_url || cfg.output_r2_url || "";
+    const status = j?.status || cfg.status || "DRAFT";
+    const manualOverride = Boolean(Number(j?.manual_override ?? cfg.manual_override ?? 0));
+    const createdBy = j?.created_by || cfg.created_by || "";
     return {
       thumbUrl: outUrl,
       mediaKind: outUrl && outUrl.endsWith(".mp4") ? "video" : "none",
       r2Url: outUrl,
       subtitle: j ? `${j.engine} · ${j.status}` : `${cfg.engine || "待连线推断"} · 草稿`,
-      status: j?.status || cfg.status || "DRAFT",
+      status,
       qcStatus: j?.qc_status || cfg.qc_status || "ok",
       seed: j?.seed ?? cfg.seed ?? null,
       costUsd: j?.estimated_cost_usd ?? cfg.estimated_cost_usd ?? 0,
+      manualOverride,
+      createdBy,
+      lockedBy: "",
+      isRunning: status === "QUEUED" || status === "RUNNING" || status === "WAITING_ANCHOR",
       entity: j || null,
     };
   }
   if (node.node_type === "audio_clip") {
     const j = projJobs.find((x) => x.id === node.ref_id) || state.jobs.find((x) => x.id === node.ref_id);
     const outUrl = j?.output_r2_url || cfg.output_r2_url || "";
+    const status = j?.status || cfg.status || "DRAFT";
     return {
       thumbUrl: "",
       mediaKind: outUrl ? "audio" : "none",
       r2Url: outUrl,
       subtitle: j ? `${j.engine} · ${j.status}` : `${cfg.engine || "elevenlabs:tts"} · 草稿`,
-      status: j?.status || cfg.status || "DRAFT",
+      status,
       costUsd: j?.estimated_cost_usd ?? cfg.estimated_cost_usd ?? 0,
+      manualOverride: Boolean(Number(j?.manual_override ?? cfg.manual_override ?? 0)),
+      createdBy: j?.created_by || cfg.created_by || "",
+      lockedBy: "",
+      isRunning: status === "QUEUED" || status === "RUNNING",
       entity: j || null,
     };
   }
@@ -1061,11 +1080,20 @@ function renderNodeCardHtml(node, gs, projShots, projVars, projJobs) {
   const live = resolveNodeLiveInfo(node, projShots, projVars, projJobs);
   const isSelected = gs.selectedNodeId === node.id;
   const isBlackFrame = live.qcStatus === "black_frame";
+  const isRunning = Boolean(live.isRunning);
+  const isSpotlight = Boolean(
+    state.spotlightTargetId &&
+      (state.spotlightTargetId === node.id || (node.ref_id && state.spotlightTargetId === node.ref_id))
+  );
+  const isLiveFlash = Array.isArray(state.livePulseNodeIds) && state.livePulseNodeIds.includes(node.id);
 
   let semanticBadgeHtml = "";
   if (node.node_type === "video_clip") {
     const sem = inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs);
     semanticBadgeHtml = `<span class="ws-badge ${sem.badgeCls}" style="font-size:10px;padding:1px 7px;">${escHtml(sem.modeTitle.split("（")[0])}</span>`;
+    if (isRunning) {
+      semanticBadgeHtml += `<span class="ws-badge ws-badge-warn" style="font-size:10px;padding:1px 7px;">● 生成中…</span>`;
+    }
   } else if (node.node_type === "master_image") {
     if (isBlackFrame) {
       semanticBadgeHtml = `<span class="ws-badge ws-badge-err" style="font-size:10px;padding:1px 7px;">⚠ 黑帧拦截</span>`;
@@ -1076,6 +1104,15 @@ function renderNodeCardHtml(node, gs, projShots, projVars, projJobs) {
     const seqCount = gs.edges.filter((e) => e.target_node_id === node.id && e.edge_type === "sequence_next").length;
     const audCount = gs.edges.filter((e) => e.target_node_id === node.id && e.edge_type === "audio_track").length;
     semanticBadgeHtml = `<span class="ws-badge ws-badge-ok" style="font-size:10px;padding:1px 7px;">主轨 ${seqCount} · 音轨 ${audCount}</span>`;
+  }
+
+  // 区分视觉徽章：主理人已接管（锁定保护） vs AI 导演
+  if (node.node_type === "master_image" || node.node_type === "video_clip") {
+    if (live.manualOverride) {
+      semanticBadgeHtml += `<span class="ws-badge badge-human-override" style="font-size:9.5px;padding:1px 6px;">✋ 主理人已接管（锁定保护）</span>`;
+    } else if (live.createdBy === "ai-director" || live.createdBy === "ai-pipeline") {
+      semanticBadgeHtml += `<span class="ws-badge badge-ai-actor" style="font-size:9.5px;padding:1px 6px;">🤖 AI 导演</span>`;
+    }
   }
 
   let thumbHtml = "";
@@ -1158,7 +1195,7 @@ function renderNodeCardHtml(node, gs, projShots, projVars, projJobs) {
   }
 
   return `
-    <div class="graph-node ${isSelected ? "selected" : ""} ${isBlackFrame ? "is-qc-alert" : ""}"
+    <div class="graph-node ${isSelected ? "selected" : ""} ${isBlackFrame ? "is-qc-alert" : ""} ${isRunning ? "is-running" : ""} ${isSpotlight ? "is-spotlight" : ""} ${isLiveFlash ? "is-live-flash" : ""}"
          data-node-id="${escHtml(node.id)}"
          data-node-type="${escHtml(node.node_type)}"
          style="left:${Math.round(node.pos_x)}px;top:${Math.round(node.pos_y)}px;width:${NODE_WIDTH}px;">
@@ -1753,15 +1790,22 @@ function drawAllEdges(hostEl, gs) {
     const p2 = getPortCenterInViewport(hostEl, gs, edge.target_node_id, targetPort, "in");
     const { d, mx, my } = buildBezierPath(p1.x, p1.y, p2.x, p2.y);
     const st = EDGE_STYLE_META[edge.edge_type] || EDGE_STYLE_META.anchor_derive;
+    const isSpotlightEdge = Boolean(
+      state.spotlightTargetId &&
+        (edge.id === state.spotlightTargetId ||
+          edge.target_node_id === state.spotlightTargetId ||
+          edge.source_node_id === state.spotlightTargetId)
+    );
     const isHighlighted =
-      gs.selectedNodeId &&
-      (edge.source_node_id === gs.selectedNodeId || edge.target_node_id === gs.selectedNodeId);
+      isSpotlightEdge ||
+      (gs.selectedNodeId &&
+        (edge.source_node_id === gs.selectedNodeId || edge.target_node_id === gs.selectedNodeId));
 
-    const strokeW = isHighlighted ? 3 : 2.2;
+    const strokeW = isSpotlightEdge ? 3.8 : isHighlighted ? 3 : 2.2;
     const dashAttr = st.dash ? `stroke-dasharray="${st.dash}"` : "";
 
     parts.push(`
-      <g class="graph-edge-group ${isHighlighted ? "is-active" : ""}" data-edge-id="${escHtml(edge.id)}">
+      <g class="graph-edge-group ${isHighlighted ? "is-active" : ""} ${isSpotlightEdge ? "is-spotlight" : ""}" data-edge-id="${escHtml(edge.id)}">
         <path d="${d}" fill="none" stroke="transparent" stroke-width="16" />
         <path d="${d}" fill="none" stroke="${st.color}" stroke-width="${strokeW}" ${dashAttr} stroke-linecap="round" opacity="${isHighlighted ? "1" : "0.86"}" />
         <circle cx="${p2.x.toFixed(1)}" cy="${p2.y.toFixed(1)}" r="3.6" fill="${st.color}" />
@@ -2526,3 +2570,102 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
     hostEl.querySelector("#ngExportFcpZipBtn")?.addEventListener("click", triggerFcpModal);
   }
 }
+
+let spotlightClearTimer = null;
+
+/**
+ * 从「实时制作过程流」点击日志项后，高亮定位画布上对应的节点或连线并平滑居中视口
+ */
+export function focusGraphTarget(targetId, detail = {}) {
+  const gs = state.graphState;
+  if (!gs || !Array.isArray(gs.nodes) || gs.nodes.length === 0) return false;
+
+  const candidates = [
+    detail?.node_id,
+    detail?.target_node_id,
+    targetId,
+    detail?.variant_id,
+    detail?.job_id,
+    detail?.source_node_id,
+    detail?.edge_id,
+  ].filter(Boolean);
+
+  let foundNode = null;
+  for (const cid of candidates) {
+    foundNode = gs.nodes.find(
+      (n) =>
+        n.id === cid ||
+        n.ref_id === cid ||
+        (n.ref_id && (cid === `node_var_${n.ref_id}` || cid === `node_master_${n.ref_id}` || cid === `node_job_${n.ref_id}`))
+    );
+    if (foundNode) break;
+  }
+
+  if (!foundNode && detail?.shot_id) {
+    foundNode = gs.nodes.find((n) => n.config?.shot_id === detail.shot_id);
+  }
+
+  const foundEdge =
+    !foundNode && detail?.edge_id
+      ? gs.edges.find((e) => e.id === detail.edge_id)
+      : detail?.source_node_id && detail?.target_node_id
+      ? gs.edges.find((e) => e.source_node_id === detail.source_node_id && e.target_node_id === detail.target_node_id)
+      : null;
+
+  if (!foundNode && foundEdge) {
+    foundNode = gs.nodes.find((n) => n.id === foundEdge.target_node_id) || gs.nodes.find((n) => n.id === foundEdge.source_node_id);
+  }
+
+  if (!foundNode) return false;
+
+  gs.selectedNodeId = foundNode.id;
+  state.spotlightTargetId = foundEdge ? foundEdge.id : foundNode.id;
+
+  // 计算将目标节点平滑居中到画布舞台的 panX / panY
+  const stage = document.getElementById("ngStage");
+  const sw = stage?.clientWidth || 760;
+  const sh = stage?.clientHeight || 620;
+  gs.panX = Math.round(sw / 2 - (foundNode.pos_x + NODE_WIDTH / 2) * gs.zoom);
+  gs.panY = Math.round(sh / 2 - (foundNode.pos_y + 115) * gs.zoom);
+
+  if (spotlightClearTimer) clearTimeout(spotlightClearTimer);
+  spotlightClearTimer = setTimeout(() => {
+    state.spotlightTargetId = "";
+    const hostEl = document.getElementById("videoNodeGraphHost");
+    if (hostEl && state.videoViewMode === "graph") {
+      hostEl.querySelectorAll(".is-spotlight").forEach((el) => el.classList.remove("is-spotlight"));
+    }
+  }, 4200);
+
+  return true;
+}
+
+/**
+ * Live 实时同步增量合并后端最新节点与连线（保留当前视角缩放、平移与选中状态，并标记新变更节点脉冲亮起）
+ */
+export function applyLiveGraphSnapshot(activeProj, srvNodes, srvEdges) {
+  if (!activeProj || !Array.isArray(srvNodes) || srvNodes.length === 0) return [];
+  const gs = state.graphState;
+  if (!gs || gs.projectId !== activeProj.id) return [];
+
+  const prevById = new Map(gs.nodes.map((n) => [n.id, JSON.stringify(n.config || {}) + "|" + n.label]));
+  const nextNodes = srvNodes.map((n) => normalizeServerNode(n, activeProj.id));
+  const nextEdges = (Array.isArray(srvEdges) ? srvEdges : []).map((e, i) => normalizeServerEdge(e, activeProj.id, i));
+
+  const changedIds = [];
+  for (const n of nextNodes) {
+    const sig = JSON.stringify(n.config || {}) + "|" + n.label;
+    if (!prevById.has(n.id) || prevById.get(n.id) !== sig) {
+      changedIds.push(n.id);
+    }
+  }
+
+  gs.nodes = nextNodes;
+  gs.edges = nextEdges;
+  gs.loaded = true;
+  if (!gs.nodes.some((n) => n.id === gs.selectedNodeId)) {
+    gs.selectedNodeId = gs.nodes.find((n) => n.node_type === "video_clip")?.id || gs.nodes[0]?.id || null;
+  }
+  return changedIds;
+}
+

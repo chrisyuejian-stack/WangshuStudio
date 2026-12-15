@@ -181,6 +181,78 @@ function parseDataUrlBytes(dataUrl) {
   return { bytes, contentType, ext };
 }
 
+/**
+ * 解析当前操作者身份（支持 X-Actor: ai-director 标识 AI 导演自动化调用）
+ */
+function resolveActor(request, user, body = null) {
+  const hdr = String(request?.headers?.get("X-Actor") || "").trim().toLowerCase();
+  if (hdr === "ai-director" || hdr === "chris" || hdr === "director" || hdr === "editor") {
+    return hdr;
+  }
+  const bodyActor = String(body?.actor || "").trim().toLowerCase();
+  if (bodyActor === "ai-director") return "ai-director";
+  return user?.username || "chris";
+}
+
+function isAiActorRequest(request, user, body = null) {
+  const actor = resolveActor(request, user, body);
+  return actor === "ai-director" || actor === "ai-pipeline";
+}
+
+/**
+ * 人工介入优先权守卫：当项目 ai_paused === 1 时，拒绝 AI 导演的自动推进写入（返回 409 Conflict）
+ */
+async function checkAiPausedGuard(env, projectId, isAi) {
+  if (!isAi || !projectId) return null;
+  const proj = await env.DB.prepare("SELECT id, ai_paused FROM projects WHERE id=?")
+    .bind(projectId)
+    .first()
+    .catch(() => null);
+  if (Number(proj?.ai_paused || 0) === 1) {
+    return jsonResp(
+      {
+        ok: false,
+        code: "AI_PAUSED",
+        error: "主理人已开启人工接管，请等待恢复",
+        project_id: projectId,
+        ai_paused: 1,
+      },
+      409
+    );
+  }
+  return null;
+}
+
+/**
+ * 写入实时导演过程流（activity_logs）
+ */
+async function logActivity(
+  env,
+  {
+    projectId,
+    actor = "chris",
+    actionType,
+    targetType = "",
+    targetId = "",
+    summary = "",
+    detail = {},
+    createdAt = "",
+  }
+) {
+  if (!projectId || !actionType || !summary) return null;
+  const id = `act_${crypto.randomUUID().slice(0, 12)}`;
+  const ts = createdAt || new Date().toISOString();
+  const detailStr = typeof detail === "string" ? detail : JSON.stringify(detail || {});
+  await env.DB.prepare(
+    `INSERT INTO activity_logs (id, project_id, actor, action_type, target_type, target_id, summary, detail_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(id, projectId, actor, actionType, targetType, targetId, summary, detailStr, ts)
+    .run()
+    .catch(() => {});
+  return { id, project_id: projectId, actor, action_type: actionType, target_type: targetType, target_id: targetId, summary, detail_json: detailStr, created_at: ts };
+}
+
 async function triggerWaitingChildrenForAnchor(env, anchorJobId, anchorR2Url, anchorVariantId, requestUrl = null) {
   const waiting =
     (
@@ -392,7 +464,7 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
   } else if (isVideo && r2Url) {
     const existingPrimary = current.shot_id
       ? await env.DB.prepare(
-          "SELECT id FROM jobs WHERE shot_id=? AND status='SUCCEEDED' AND take_role='primary' AND id!=? LIMIT 1"
+          "SELECT id, manual_override FROM jobs WHERE shot_id=? AND status='SUCCEEDED' AND (take_role='primary' OR manual_override=1) AND id!=? LIMIT 1"
         )
           .bind(current.shot_id, current.id)
           .first()
@@ -460,6 +532,43 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
     .bind(r2Url, varId, finalSeed, qcStatus, assignedRole, finalErrorMsg, now, current.id)
     .run();
   await env.DB.prepare("UPDATE projects SET updated_at=? WHERE id=?").bind(now, current.project_id).run().catch(() => {});
+
+  // 写入实时过程流日志（image_ready / video_ready）
+  const elapsedSec =
+    current.created_at && Number.isFinite(Date.parse(current.created_at))
+      ? Math.max(0.1, Number(((Date.now() - Date.parse(current.created_at)) / 1000).toFixed(1)))
+      : null;
+  const readyActor = current.created_by || "ai-director";
+  const readyActionType = isImage ? "image_ready" : "video_ready";
+  const readyTargetType = isImage ? "variant" : "job";
+  const readyTargetId = isImage ? varId || current.id : current.id;
+  const readyNodeId = isImage ? (varId ? `node_var_${varId}` : "") : `node_job_${current.id}`;
+  await logActivity(env, {
+    projectId: current.project_id,
+    actor: readyActor,
+    actionType: readyActionType,
+    targetType: readyTargetType,
+    targetId: readyTargetId,
+    summary: isImage
+      ? `${current.shot_code} 母板生成完成并归档 R2（${provider?.name || current.engine}${qcStatus !== "ok" ? ` · QC:${qcStatus}` : ""}）`
+      : `${current.shot_code} 视频成片已落 R2（${provider?.name || current.engine} · ${assignedRole === "primary" ? "自动设为主 Take" : "候选 Take"}${qcStatus !== "ok" ? ` · QC:${qcStatus}` : ""}）`,
+    detail: {
+      prompt: current.prompt || "",
+      model: provider?.id || current.engine,
+      model_name: provider?.name || current.engine,
+      seed: finalSeed ?? current.seed ?? null,
+      node_id: readyNodeId,
+      parent_variant_id: current.source_variant_id || "",
+      job_id: current.id,
+      variant_id: varId || "",
+      r2_url: r2Url,
+      qc_status: qcStatus,
+      take_role: assignedRole,
+      duration_sec: elapsedSec,
+      estimated_cost_usd: estCost,
+    },
+    createdAt: now,
+  });
 
   if (params.is_anchor && r2Url && qcStatus !== "black_frame") {
     await triggerWaitingChildrenForAnchor(env, current.id, r2Url, varId, requestUrl);
@@ -682,7 +791,7 @@ export async function onRequest(context) {
       null;
     const activeId = activeProject?.id || "B02-B2_v3";
 
-    const [shots, variants, comments, jobs, models, ciReports, notionAssetCount, r2Count, presets, costSummary] = await Promise.all([
+    const [shots, variants, comments, jobs, models, ciReports, notionAssetCount, r2Count, presets, costSummary, activityLogs] = await Promise.all([
       env.DB.prepare("SELECT * FROM shots WHERE project_id=? ORDER BY sort_order ASC").bind(activeId).all().then((r) => r.results || []),
       env.DB.prepare("SELECT * FROM variants WHERE project_id=? ORDER BY version ASC").bind(activeId).all().then((r) => r.results || []),
       env.DB.prepare("SELECT * FROM comments WHERE project_id=? ORDER BY created_at ASC").bind(activeId).all().then((r) => r.results || []),
@@ -693,6 +802,7 @@ export async function onRequest(context) {
       env.DB.prepare("SELECT COUNT(*) AS c FROM r2_objects").first().then((r) => Number(r?.c || 0)).catch(() => 0),
       env.DB.prepare("SELECT * FROM prompt_presets ORDER BY category ASC, created_at ASC").all().then((r) => r.results || []).catch(() => []),
       computeCostSummary(env, activeId),
+      env.DB.prepare("SELECT * FROM activity_logs WHERE project_id=? ORDER BY created_at DESC LIMIT 60").bind(activeId).all().then((r) => r.results || []).catch(() => []),
     ]);
 
     return jsonResp({
@@ -713,6 +823,7 @@ export async function onRequest(context) {
       ciReports,
       presets,
       costSummary,
+      activityLogs,
       counts: { notionAssets: notionAssetCount, r2Objects: r2Count },
     });
   }
@@ -983,6 +1094,10 @@ export async function onRequest(context) {
   if (route === "/shots/upsert" && request.method === "POST") {
     const body = await request.json();
     if (!body.project_id) return jsonResp({ ok: false, error: "缺少 project_id" }, 400);
+    const actor = resolveActor(request, user, body);
+    const isAi = isAiActorRequest(request, user, body);
+    const pauseBlock = await checkAiPausedGuard(env, body.project_id, isAi);
+    if (pauseBlock) return pauseBlock;
 
     const existingCount = await env.DB.prepare("SELECT COALESCE(MAX(sort_order), 0) AS mo FROM shots WHERE project_id=?")
       .bind(body.project_id)
@@ -1033,6 +1148,22 @@ export async function onRequest(context) {
       )
       .run();
 
+    await logActivity(env, {
+      projectId: row.project_id,
+      actor,
+      actionType: isAi ? "storyboard_publish" : "human_override",
+      targetType: "shot",
+      targetId: row.id,
+      summary: `${isAi ? "[AI 导演]" : `[${actor}]`} ${existing ? "更新分镜参数" : "新增分镜"} ${row.code} · ${row.title}`,
+      detail: {
+        shot_id: row.id,
+        shot_code: row.code,
+        prompt: row.default_motion_prompt || row.title,
+        ru_subtitle: row.ru_subtitle,
+        manual_override: isAi ? 0 : 1,
+      },
+    });
+
     return jsonResp({ ok: true, shot: row });
   }
 
@@ -1058,17 +1189,103 @@ export async function onRequest(context) {
   }
 
   if (route === "/shots/lock-video" && request.method === "POST") {
-    const { shot_id, job_id } = await request.json();
+    const body = await request.json();
+    const { shot_id, job_id } = body;
     if (!shot_id) return jsonResp({ ok: false, error: "缺少 shot_id" }, 400);
+    const shotRow = await env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(shot_id).first().catch(() => null);
+    const actor = resolveActor(request, user, body);
+    const isAi = isAiActorRequest(request, user, body);
+    if (shotRow) {
+      const pauseBlock = await checkAiPausedGuard(env, shotRow.project_id, isAi);
+      if (pauseBlock) return pauseBlock;
+    }
+
+    if (isAi && job_id) {
+      const humanLocked = await env.DB.prepare(
+        "SELECT id FROM jobs WHERE shot_id=? AND take_role='primary' AND manual_override=1 AND id!=? LIMIT 1"
+      )
+        .bind(shot_id, job_id)
+        .first()
+        .catch(() => null);
+      if (humanLocked) {
+        return jsonResp({
+          ok: true,
+          protected_by_human: true,
+          message: "该镜头主 Take 已由主理人锁定（manual_override=1），AI 不得覆盖",
+        });
+      }
+    }
+
     await env.DB.prepare("UPDATE shots SET locked_video_job_id=? WHERE id=?").bind(job_id || "", shot_id).run();
+    if (job_id) {
+      await env.DB.prepare("UPDATE jobs SET take_role='primary', manual_override=?, updated_at=? WHERE id=?")
+        .bind(isAi ? 0 : 1, new Date().toISOString(), job_id)
+        .run()
+        .catch(() => {});
+      if (shotRow) {
+        await logActivity(env, {
+          projectId: shotRow.project_id,
+          actor,
+          actionType: isAi ? "take_selected" : "human_override",
+          targetType: "job",
+          targetId: job_id,
+          summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 锁定 ${shotRow.code} 主轨视频 Take (${job_id})`,
+          detail: { shot_id, job_id, node_id: `node_job_${job_id}`, take_role: "primary", manual_override: isAi ? 0 : 1 },
+        });
+      }
+    }
     return jsonResp({ ok: true });
   }
 
   // 5. ==================== 版本选片状态流转与批注 ====================
   if (route === "/variants/status" && request.method === "POST") {
-    const { variant_id, status } = await request.json();
+    const body = await request.json();
+    const { variant_id, status } = body;
     const target = await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(variant_id).first();
     if (!target) return jsonResp({ ok: false, error: "未找到该母板/广告图版本" }, 404);
+
+    const actor = resolveActor(request, user, body);
+    const isAi = isAiActorRequest(request, user, body);
+    const pauseBlock = await checkAiPausedGuard(env, target.project_id, isAi);
+    if (pauseBlock) return pauseBlock;
+
+    // 人工介入保护：若该镜头已有主理人手动锁定版本（manual_override=1），禁止 AI 覆盖锁定状态，仅降级为 candidate
+    if (isAi) {
+      const humanLocked = await env.DB.prepare(
+        "SELECT id, version, locked_by FROM variants WHERE shot_id=? AND status='locked' AND manual_override=1 LIMIT 1"
+      )
+        .bind(target.shot_id)
+        .first()
+        .catch(() => null);
+      if (humanLocked && humanLocked.id !== variant_id) {
+        await env.DB.prepare("UPDATE variants SET status='candidate' WHERE id=?").bind(variant_id).run();
+        await logActivity(env, {
+          projectId: target.project_id,
+          actor,
+          actionType: "human_override",
+          targetType: "variant",
+          targetId: variant_id,
+          summary: `[保护拦截] ${target.shot_code} 已有主理人锁定母板 v${humanLocked.version}，AI 版本 v${target.version} 仅保留为 candidate 候选`,
+          detail: {
+            variant_id,
+            protected_variant_id: humanLocked.id,
+            node_id: `node_var_${variant_id}`,
+            prompt: target.prompt || "",
+            seed: target.seed ?? null,
+            protected_by_human: true,
+          },
+        });
+        return jsonResp({
+          ok: true,
+          status: "candidate",
+          protected_by_human: true,
+          message: "该镜头已有主理人手动锁定版本（manual_override=1），AI 仅保留为普通 candidate 候选",
+        });
+      }
+    }
+
+    const now = new Date().toISOString();
+    const nextManualOverride = !isAi && (status === "locked" || status === "needs_tweak") ? 1 : Number(target.manual_override || 0);
 
     if (status === "locked") {
       await env.DB.prepare("UPDATE variants SET status='candidate', locked_by='' WHERE shot_id=? AND status='locked'")
@@ -1076,7 +1293,7 @@ export async function onRequest(context) {
         .run();
       const notionId = await upsertAssetToNotion(env, {
         existingPageId: target.notion_asset_id || "",
-        title: `[LOCKED] ${target.project_id}_${target.shot_code}_v${target.version} (by ${user.username})`,
+        title: `[LOCKED] ${target.project_id}_${target.shot_code}_v${target.version} (by ${actor})`,
         r2Url: target.r2_url,
         assetType: "视频首帧",
         statusName: "已入选",
@@ -1085,28 +1302,70 @@ export async function onRequest(context) {
         skuId: target.sku_id || "WS-LIP-001",
         projectId: target.project_id,
       });
-      await env.DB.prepare("UPDATE variants SET status='locked', locked_by=?, notion_asset_id=? WHERE id=?")
-        .bind(user.username, notionId || target.notion_asset_id || "", variant_id)
+      await env.DB.prepare("UPDATE variants SET status='locked', locked_by=?, notion_asset_id=?, manual_override=? WHERE id=?")
+        .bind(actor, notionId || target.notion_asset_id || "", nextManualOverride, variant_id)
         .run();
     } else {
       await env.DB.prepare(
-        "UPDATE variants SET status=?, locked_by=CASE WHEN ?='locked' THEN locked_by ELSE '' END WHERE id=?"
+        "UPDATE variants SET status=?, locked_by=CASE WHEN ?='locked' THEN locked_by ELSE '' END, manual_override=? WHERE id=?"
       )
-        .bind(status, status, variant_id)
+        .bind(status, status, nextManualOverride, variant_id)
         .run();
     }
-    return jsonResp({ ok: true });
+
+    // 同步画布中对应的 master_image 节点状态与 manual_override 徽章
+    const matchingNode = await env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=? AND ref_id=? LIMIT 1")
+      .bind(target.project_id, variant_id)
+      .first()
+      .catch(() => null);
+    if (matchingNode) {
+      const cfg = { ...safeJsonParse(matchingNode.config_json, {}), status, manual_override: nextManualOverride, locked_by: status === "locked" ? actor : "" };
+      await env.DB.prepare("UPDATE canvas_nodes SET config_json=?, updated_at=? WHERE id=?")
+        .bind(JSON.stringify(cfg), now, matchingNode.id)
+        .run()
+        .catch(() => {});
+    }
+
+    await logActivity(env, {
+      projectId: target.project_id,
+      actor,
+      actionType: !isAi ? "human_override" : "take_selected",
+      targetType: "variant",
+      targetId: variant_id,
+      summary:
+        status === "locked"
+          ? `${isAi ? "[AI 导演]" : `[${actor}]`} 锁定 ${target.shot_code} v${target.version} 为定稿母板${!isAi ? "（已开启人工锁定保护）" : ""}`
+          : `${isAi ? "[AI 导演]" : `[${actor}]`} 将 ${target.shot_code} v${target.version} 标记为 ${status}`,
+      detail: {
+        variant_id,
+        shot_id: target.shot_id,
+        shot_code: target.shot_code,
+        version: target.version,
+        status,
+        node_id: `node_var_${variant_id}`,
+        prompt: target.prompt || "",
+        model: target.engine || "",
+        seed: target.seed ?? null,
+        manual_override: nextManualOverride,
+      },
+      createdAt: now,
+    });
+
+    return jsonResp({ ok: true, manual_override: nextManualOverride });
   }
 
   if (route === "/comments" && request.method === "POST") {
-    const { variant_id, project_id, body } = await request.json();
+    const reqBody = await request.json();
+    const { variant_id, project_id, body } = reqBody;
     if (!body || !body.trim()) return jsonResp({ ok: false, error: "批注内容不能为空" }, 400);
+    const actor = resolveActor(request, user, reqBody);
+    const isAi = isAiActorRequest(request, user, reqBody);
     const item = {
       id: `cmt_${crypto.randomUUID().slice(0, 10)}`,
       variant_id,
       project_id,
-      author: user.username,
-      role: user.role,
+      author: actor,
+      role: isAi ? "AI 导演" : user.role,
       body: body.trim(),
       created_at: new Date().toISOString(),
     };
@@ -1115,12 +1374,35 @@ export async function onRequest(context) {
     )
       .bind(item.id, item.variant_id, item.project_id, item.author, item.role, item.body, item.created_at)
       .run();
+
+    await logActivity(env, {
+      projectId: project_id,
+      actor,
+      actionType: isAi ? "storyboard_publish" : "human_override",
+      targetType: "variant",
+      targetId: variant_id || item.id,
+      summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 添加审片批注：${item.body.slice(0, 60)}`,
+      detail: {
+        comment_id: item.id,
+        variant_id,
+        node_id: variant_id ? `node_var_${variant_id}` : "",
+        prompt: item.body,
+        manual_override: isAi ? 0 : 1,
+      },
+      createdAt: item.created_at,
+    });
+
     return jsonResp({ ok: true, comment: item });
   }
 
   // 6. ==================== 统一可插拔多引擎 AI 创作接口 (/api/generate) ====================
   if (route === "/generate" && request.method === "POST") {
     const body = await request.json();
+    const actor = resolveActor(request, user, body);
+    const isAi = isAiActorRequest(request, user, body);
+    const pauseBlock = await checkAiPausedGuard(env, body.project_id || "", isAi);
+    if (pauseBlock) return pauseBlock;
+
     const rawTargetIds =
       Array.isArray(body.shootout_providers) && body.shootout_providers.length > 0
         ? [...new Set(body.shootout_providers.filter(Boolean))].slice(0, 2)
@@ -1173,6 +1455,7 @@ export async function onRequest(context) {
     const parsedSeed = parseOptionalSeed(body.seed);
     const shootoutGroupId = targetProviders.length > 1 ? `so_${crypto.randomUUID().slice(0, 10)}` : "";
     const now = new Date().toISOString();
+    const manualOverrideFlag = isAi ? 0 : 1;
 
     const perProviderResults = await Promise.all(
       targetProviders.map(async (provider) => {
@@ -1244,8 +1527,8 @@ export async function onRequest(context) {
             `INSERT INTO jobs (
                id, project_id, shot_id, shot_code, source_variant_id, job_type, engine,
                external_id, status_url, response_url, prompt, params_json, status, output_r2_url,
-               seed, estimated_cost_usd, qc_status, take_role, created_by, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', 'candidate', ?, ?, ?)`
+               seed, estimated_cost_usd, qc_status, take_role, manual_override, created_by, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', 'candidate', ?, ?, ?, ?)`
           )
             .bind(
               jobId,
@@ -1264,7 +1547,8 @@ export async function onRequest(context) {
               sub.r2Url || "",
               jobSeed,
               estCost,
-              user.username,
+              manualOverrideFlag,
+              actor,
               now,
               now
             )
@@ -1272,12 +1556,33 @@ export async function onRequest(context) {
           localJobIds.push(jobId);
         }
 
-        return { providerId: provider.id, jobIds: localJobIds, compiledPrompt: finalPrompt, cost: localCost };
+        return { providerId: provider.id, providerName: provider.name, mediaOutput: provider.mediaOutput, jobIds: localJobIds, compiledPrompt: finalPrompt, cost: localCost };
       })
     );
 
     const jobIds = perProviderResults.flatMap((r) => r.jobIds);
     const totalCost = perProviderResults.reduce((acc, r) => acc + r.cost, 0);
+    const isVideoGen = targetProviders.some((p) => p.mediaOutput === "video");
+
+    await logActivity(env, {
+      projectId: proj?.id || body.project_id || "B02-B2_v3",
+      actor,
+      actionType: isVideoGen ? "video_submit" : "batch_submit",
+      targetType: "job",
+      targetId: jobIds[0] || "",
+      summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 提交 ${shotRow?.code || baseVar?.shot_code || "创作"} ${targetProviders.map((p) => p.name).join(" + ")} 生成任务 (${jobIds.length} 条)`,
+      detail: {
+        prompt: perProviderResults[0]?.compiledPrompt || effectiveRawPrompt,
+        model: targetProviders.map((p) => p.id).join(", "),
+        seed: parsedSeed,
+        job_ids: jobIds,
+        node_id: jobIds[0] ? `node_job_${jobIds[0]}` : "",
+        source_variant_id: baseVar?.id || "",
+        estimated_cost_usd: Number(totalCost.toFixed(4)),
+        manual_override: manualOverrideFlag,
+      },
+      createdAt: now,
+    });
 
     return jsonResp({
       ok: true,
@@ -1292,6 +1597,7 @@ export async function onRequest(context) {
 
   // 兼容保留 v2.0 /api/tweak（接入 v3.1 护栏编译器、seed、safe_rewrite、Webhook 与成本估算）
   if (route === "/tweak" && request.method === "POST") {
+    const reqBody = await request.json();
     const {
       variant_id,
       instruction,
@@ -1301,9 +1607,14 @@ export async function onRequest(context) {
       extra_ref_urls = [],
       seed = null,
       safe_rewrite = false,
-    } = await request.json();
+    } = reqBody;
     const baseVar = await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(variant_id).first();
     if (!baseVar) return jsonResp({ ok: false, error: "基准母板不存在" }, 404);
+
+    const actor = resolveActor(request, user, reqBody);
+    const isAi = isAiActorRequest(request, user, reqBody);
+    const pauseBlock = await checkAiPausedGuard(env, baseVar.project_id, isAi);
+    if (pauseBlock) return pauseBlock;
 
     const ciIssues = evaluateBrandCi("母板微调指令", instruction || "", false);
     if (ciIssues.length > 0) {
@@ -1337,6 +1648,7 @@ export async function onRequest(context) {
     const createdJobs = [];
     let totalCost = 0;
     const now = new Date().toISOString();
+    const manualOverrideFlag = isAi ? 0 : 1;
 
     for (let i = 0; i < n; i++) {
       const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
@@ -1358,8 +1670,8 @@ export async function onRequest(context) {
         `INSERT INTO jobs (
            id, project_id, shot_id, shot_code, source_variant_id, job_type, engine,
            external_id, status_url, response_url, prompt, params_json, status,
-           seed, estimated_cost_usd, qc_status, take_role, created_by, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, 'image_tweak', ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, 'ok', 'candidate', ?, ?, ?)`
+           seed, estimated_cost_usd, qc_status, take_role, manual_override, created_by, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, 'image_tweak', ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, 'ok', 'candidate', ?, ?, ?, ?)`
       )
         .bind(
           jobId,
@@ -1383,13 +1695,36 @@ export async function onRequest(context) {
           }),
           jobSeed,
           estCost,
-          user.username,
+          manualOverrideFlag,
+          actor,
           now,
           now
         )
         .run();
       createdJobs.push(jobId);
     }
+
+    await logActivity(env, {
+      projectId: baseVar.project_id,
+      actor,
+      actionType: isAi ? "batch_submit" : "human_override",
+      targetType: "variant",
+      targetId: baseVar.id,
+      summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 基于 ${baseVar.shot_code} v${baseVar.version} 发起微调（${provider.name} · ${n} 张）`,
+      detail: {
+        prompt: mergedPrompt,
+        instruction: String(instruction || "").trim(),
+        model: provider.id,
+        seed: parsedSeed,
+        node_id: `node_var_${baseVar.id}`,
+        parent_variant_id: baseVar.id,
+        job_ids: createdJobs,
+        estimated_cost_usd: Number(totalCost.toFixed(4)),
+        manual_override: manualOverrideFlag,
+      },
+      createdAt: now,
+    });
+
     return jsonResp({
       ok: true,
       job_ids: createdJobs,
@@ -1400,6 +1735,7 @@ export async function onRequest(context) {
 
   // 兼容升级 v3.1 /api/video（支持 Runway / Kling 3.0 Pro / Veo 3.1 / FLF 首尾帧 / 视频延长 / 双引擎并排 PK 对决）
   if (route === "/video" && request.method === "POST") {
+    const reqBody = await request.json();
     const {
       variant_id = "",
       project_id = "",
@@ -1415,13 +1751,18 @@ export async function onRequest(context) {
       generate_audio = false,
       seed = null,
       safe_rewrite = false,
-    } = await request.json();
+    } = reqBody;
 
     const baseVar = variant_id ? await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(variant_id).first() : null;
     if (variant_id && !baseVar) return jsonResp({ ok: false, error: "母板不存在" }, 404);
     if (!baseVar && !source_video_url) return jsonResp({ ok: false, error: "母板不存在或未提供原视频 URL" }, 404);
 
     const resolvedProjectId = baseVar?.project_id || project_id || "B02-B2_v3";
+    const actor = resolveActor(request, user, reqBody);
+    const isAi = isAiActorRequest(request, user, reqBody);
+    const pauseBlock = await checkAiPausedGuard(env, resolvedProjectId, isAi);
+    if (pauseBlock) return pauseBlock;
+
     const resolvedShotId = baseVar?.shot_id || shot_id || "";
     const resolvedShotCode = baseVar?.shot_code || shot_code || "CLIP";
     const proj = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(resolvedProjectId).first();
@@ -1452,6 +1793,7 @@ export async function onRequest(context) {
     const parsedSeed = parseOptionalSeed(seed);
     const shootoutGroupId = targetProviders.length > 1 ? `so_${crypto.randomUUID().slice(0, 10)}` : "";
     const now = new Date().toISOString();
+    const manualOverrideFlag = isAi ? 0 : 1;
 
     const created = await Promise.all(
       targetProviders.map(async (provider) => {
@@ -1491,8 +1833,8 @@ export async function onRequest(context) {
           `INSERT INTO jobs (
              id, project_id, shot_id, shot_code, source_variant_id, job_type, engine,
              external_id, status_url, response_url, prompt, params_json, status,
-             seed, estimated_cost_usd, qc_status, take_role, created_by, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, 'ok', 'candidate', ?, ?, ?)`
+             seed, estimated_cost_usd, qc_status, take_role, manual_override, created_by, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, 'ok', 'candidate', ?, ?, ?, ?)`
         )
           .bind(
             jobId,
@@ -1509,17 +1851,47 @@ export async function onRequest(context) {
             JSON.stringify(paramsObj),
             parsedSeed,
             estCost,
-            user.username,
+            manualOverrideFlag,
+            actor,
             now,
             now
           )
           .run();
 
-        return { jobId, externalId: sub.externalId || "", providerId: provider.id, cost: estCost };
+        return { jobId, externalId: sub.externalId || "", providerId: provider.id, providerName: provider.name, cost: estCost };
       })
     );
 
     const totalCost = created.reduce((acc, c) => acc + c.cost, 0);
+    const modeLabel = source_video_url
+      ? "尾帧续写/换物"
+      : end_image_url
+      ? "首尾帧衔接 FLF"
+      : "单帧 I2V";
+
+    await logActivity(env, {
+      projectId: resolvedProjectId,
+      actor,
+      actionType: "video_submit",
+      targetType: "job",
+      targetId: created[0].jobId,
+      summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 提交 ${resolvedShotCode} ${modeLabel} 视频生成（${created.map((c) => c.providerName).join(" vs ")} · ${duration}s）`,
+      detail: {
+        prompt: effectivePrompt,
+        model: created.map((c) => c.providerId).join(", "),
+        seed: parsedSeed,
+        duration,
+        node_id: `node_job_${created[0].jobId}`,
+        source_node_id: baseVar?.id ? `node_var_${baseVar.id}` : "",
+        job_ids: created.map((c) => c.jobId),
+        end_image_url,
+        source_video_url,
+        estimated_cost_usd: Number(totalCost.toFixed(4)),
+        manual_override: manualOverrideFlag,
+      },
+      createdAt: now,
+    });
+
     return jsonResp({
       ok: true,
       job_id: created[0].jobId,
@@ -1557,6 +1929,7 @@ export async function onRequest(context) {
     if (!env.FAL_KEY) {
       return jsonResp({ ok: false, error: "服务端尚未配置 FAL_KEY Secret，请先添加到 Cloudflare Pages 密钥" }, 500);
     }
+    const reqBody = await request.json();
     const {
       project_id,
       sku_id = "",
@@ -1569,11 +1942,16 @@ export async function onRequest(context) {
       seed = null,
       safe_rewrite = false,
       shots: reqShots = [],
-    } = await request.json();
+    } = reqBody;
 
     if (!project_id || !Array.isArray(reqShots) || reqShots.length === 0) {
       return jsonResp({ ok: false, error: "请提供 project_id 及至少一个镜头/版位提示词" }, 400);
     }
+
+    const actor = resolveActor(request, user, reqBody);
+    const isAi = isAiActorRequest(request, user, reqBody);
+    const pauseBlock = await checkAiPausedGuard(env, project_id, isAi);
+    if (pauseBlock) return pauseBlock;
 
     const batchCiText = reqShots.map((s) => `${s.title || ""} ${s.prompt || ""}`).join("\n");
     const batchCiIssues = evaluateBrandCi(`批量母板(${model_code})`, `${model_code}\n${batchCiText}`, false);
@@ -1751,6 +2129,25 @@ export async function onRequest(context) {
         }
       }
     }
+
+    await logActivity(env, {
+      projectId: project_id,
+      actor,
+      actionType: "batch_submit",
+      targetType: "project",
+      targetId: project_id,
+      summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 批量提交 ${reqShots.length} 镜连续性母板生成（${anchor_mode === "chained" ? "树状锚定接力" : "并发直出"} · ${submittedJobIds.length} 立即执行 / ${waitingJobIds.length} 等待锚点）`,
+      detail: {
+        prompt: batchCiText.slice(0, 1200),
+        model: "fal:flux-kontext",
+        seed: parseOptionalSeed(seed),
+        anchor_mode,
+        submitted_job_ids: submittedJobIds,
+        waiting_job_ids: waitingJobIds,
+        estimated_cost_usd: Number(totalCost.toFixed(4)),
+        manual_override: isAi ? 0 : 1,
+      },
+    });
 
     return jsonResp({
       ok: true,
@@ -2166,6 +2563,11 @@ export async function onRequest(context) {
     const viOverlayKey = String(body.vi_overlay_key || "01_wangshu_wordmark_gold").trim();
     const inputShots = Array.isArray(body.shots) ? body.shots : [];
 
+    const actor = resolveActor(request, user, body);
+    const isAi = isAiActorRequest(request, user, body);
+    const pauseBlock = await checkAiPausedGuard(env, pid, isAi);
+    if (pauseBlock) return pauseBlock;
+
     if (!title) {
       return jsonResp({ ok: false, error: "请填写故事板企划标题 (title)" }, 400);
     }
@@ -2195,7 +2597,7 @@ export async function onRequest(context) {
       {
         version: "3.1",
         published_at: now,
-        published_by: user.username,
+        published_by: actor,
         project_id: pid,
         code,
         title,
@@ -2222,7 +2624,7 @@ export async function onRequest(context) {
       ...prevBrief,
       ...(typeof body.brief === "object" && body.brief ? body.brief : {}),
       storyboard_r2_url: storyboardR2Url,
-      last_published_by: user.username,
+      last_published_by: actor,
       last_published_at: now,
     };
 
@@ -2374,6 +2776,23 @@ export async function onRequest(context) {
       notionSync = await pushCampaignToNotion(env, projectRow, upsertedShots);
     }
 
+    await logActivity(env, {
+      projectId: pid,
+      actor,
+      actionType: "storyboard_publish",
+      targetType: "project",
+      targetId: pid,
+      summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 推送分镜包《${title}》（SKU:${skuId} · 模特:${modelCode} · 共 ${upsertedShots.length} 镜，已归档 R2）`,
+      detail: {
+        prompt: scriptBody || shotCiChunks.slice(0, 1000),
+        model: modelCode,
+        sku_id: skuId,
+        shot_codes: upsertedShots.map((s) => s.code),
+        storyboard_r2_url: storyboardR2Url,
+      },
+      createdAt: now,
+    });
+
     return jsonResp({
       ok: true,
       project: projectRow,
@@ -2383,7 +2802,7 @@ export async function onRequest(context) {
     });
   }
 
-  // 14B. 项目审片状态结构化回传（供 AI 导演 / 自动化脚本一键读取定稿、打回批注、视频多 Take 与成本汇总）
+  // 14B. 项目审片状态结构化回传（供 AI 导演 / 自动化脚本一键读取定稿、打回批注、视频多 Take、人工锁定节点与成本汇总）
   const reviewSummaryMatch = route.match(/^\/projects\/([^/]+)\/review-summary$/);
   if (reviewSummaryMatch && request.method === "GET") {
     const pid = decodeURIComponent(reviewSummaryMatch[1]);
@@ -2409,12 +2828,17 @@ export async function onRequest(context) {
       (j) => j.job_type === "audio_gen" || String(j.output_r2_url || "").endsWith(".mp3")
     );
 
+    const humanLockedVariants = variants.filter((v) => Number(v.manual_override || 0) === 1);
+    const humanOverriddenJobs = jobs.filter((j) => Number(j.manual_override || 0) === 1);
+    const protectedShotIds = new Set();
+
     const enrichedShots = shots.map((shot) => {
       const shotVars = variants.filter((v) => v.shot_id === shot.id);
       const shotVarIds = new Set(shotVars.map((v) => v.id));
       const shotComments = comments.filter((c) => shotVarIds.has(c.variant_id));
       const shotVideos = videoJobs.filter((j) => j.shot_id === shot.id);
 
+      const lockedVariant = shotVars.find((v) => v.status === "locked") || null;
       const primary =
         shotVideos.find(
           (j) => j.take_role === "primary" || (shot.locked_video_job_id && j.id === shot.locked_video_job_id)
@@ -2422,9 +2846,17 @@ export async function onRequest(context) {
       const auditions = shotVideos.filter((j) => j.id !== primary?.id && j.take_role === "audition");
       const candidates = shotVideos.filter((j) => j.id !== primary?.id && j.take_role !== "audition");
 
+      const humanLockedVariant = shotVars.find((v) => v.status === "locked" && Number(v.manual_override || 0) === 1) || null;
+      const humanLockedVideo = shotVideos.find((j) => j.take_role === "primary" && Number(j.manual_override || 0) === 1) || null;
+      const hasHumanOverride = Boolean(humanLockedVariant || humanLockedVideo || shotVars.some((v) => Number(v.manual_override || 0) === 1));
+      if (hasHumanOverride) protectedShotIds.add(shot.id);
+
       return {
         ...shot,
-        locked_variant: shotVars.find((v) => v.status === "locked") || null,
+        has_human_override: hasHumanOverride,
+        human_locked_variant_id: humanLockedVariant?.id || null,
+        human_locked_video_job_id: humanLockedVideo?.id || null,
+        locked_variant: lockedVariant,
         needs_tweak_variants: shotVars.filter((v) => v.status === "needs_tweak"),
         candidate_variants: shotVars.filter((v) => v.status === "candidate"),
         all_variants: shotVars,
@@ -2440,6 +2872,29 @@ export async function onRequest(context) {
     return jsonResp({
       ok: true,
       project,
+      ai_paused: Number(project.ai_paused || 0),
+      human_overrides: {
+        ai_paused: Number(project.ai_paused || 0),
+        protected_shot_ids: [...protectedShotIds],
+        locked_variants: humanLockedVariants.map((v) => ({
+          variant_id: v.id,
+          node_id: `node_var_${v.id}`,
+          shot_id: v.shot_id,
+          shot_code: v.shot_code,
+          version: v.version,
+          status: v.status,
+          locked_by: v.locked_by || "",
+        })),
+        overridden_jobs: humanOverriddenJobs.map((j) => ({
+          job_id: j.id,
+          node_id: `node_job_${j.id}`,
+          shot_id: j.shot_id,
+          shot_code: j.shot_code,
+          engine: j.engine,
+          take_role: j.take_role,
+          created_by: j.created_by || "",
+        })),
+      },
       sku: sku || null,
       cost_summary: {
         project_cost_usd: costSummary.project_cost_usd,
@@ -2561,6 +3016,9 @@ export async function onRequest(context) {
           status: v.status,
           seed: v.seed ?? null,
           qc_status: v.qc_status || "ok",
+          manual_override: Number(v.manual_override || 0),
+          created_by: v.created_by || "",
+          locked_by: v.locked_by || "",
           prompt: v.prompt,
         }),
         updated_at: v.created_at || now,
@@ -2616,6 +3074,8 @@ export async function onRequest(context) {
           output_r2_url: j.output_r2_url || "",
           take_role: j.take_role || "candidate",
           qc_status: j.qc_status || "ok",
+          manual_override: Number(j.manual_override || 0),
+          created_by: j.created_by || "",
           seed: j.seed ?? null,
           estimated_cost_usd: Number(j.estimated_cost_usd || 0),
           duration: Number(jParams.duration || 5),
@@ -2699,15 +3159,31 @@ export async function onRequest(context) {
   if (graphMatch && request.method === "POST") {
     const pid = decodeURIComponent(graphMatch[1]);
     const body = await request.json();
+    const actor = resolveActor(request, user, body);
+    const isAi = isAiActorRequest(request, user, body);
+    const pauseBlock = await checkAiPausedGuard(env, pid, isAi);
+    if (pauseBlock) return pauseBlock;
+
     const nodes = Array.isArray(body.nodes) ? body.nodes : [];
     const edges = Array.isArray(body.edges) ? body.edges : [];
     const now = new Date().toISOString();
 
+    const prevEdges =
+      (
+        await env.DB.prepare("SELECT * FROM canvas_edges WHERE project_id=?")
+          .bind(pid)
+          .all()
+          .catch(() => ({ results: [] }))
+      ).results || [];
+    const prevEdgeKeys = new Set(prevEdges.map((e) => `${e.source_node_id}|${e.target_node_id}|${e.edge_type}`));
+
     await env.DB.prepare("DELETE FROM canvas_edges WHERE project_id=?").bind(pid).run();
     await env.DB.prepare("DELETE FROM canvas_nodes WHERE project_id=?").bind(pid).run();
 
+    const nodeLabelMap = new Map();
     for (const n of nodes) {
       if (!n?.id || !n?.node_type) continue;
+      nodeLabelMap.set(String(n.id), String(n.label || n.id));
       const cfgStr = typeof n.config_json === "string" ? n.config_json : JSON.stringify(n.config_json || n.config || {});
       await env.DB.prepare(
         `INSERT INTO canvas_nodes (id, project_id, node_type, ref_id, label, pos_x, pos_y, config_json, updated_at)
@@ -2727,6 +3203,7 @@ export async function onRequest(context) {
         .run();
     }
 
+    const addedEdges = [];
     for (let i = 0; i < edges.length; i++) {
       const e = edges[i];
       if (!e?.source_node_id || !e?.target_node_id || !e?.edge_type) continue;
@@ -2745,14 +3222,74 @@ export async function onRequest(context) {
           e.created_at || now
         )
         .run();
+      const key = `${e.source_node_id}|${e.target_node_id}|${e.edge_type}`;
+      if (!prevEdgeKeys.has(key)) {
+        addedEdges.push({
+          id: edgeId,
+          source_node_id: String(e.source_node_id),
+          target_node_id: String(e.target_node_id),
+          edge_type: String(e.edge_type),
+        });
+      }
     }
 
-    return jsonResp({ ok: true, saved_nodes: nodes.length, saved_edges: edges.length });
+    const edgeTypeLabel = {
+      anchor_derive: "母板锚定",
+      first_frame: "首帧",
+      last_frame: "尾帧",
+      extend_from: "尾帧续写",
+      product_ref: "SKU参考",
+      audio_track: "音轨挂载",
+      sequence_next: "FCP主轨入列",
+    };
+
+    if (addedEdges.length > 0) {
+      const primary = addedEdges[0];
+      const descParts = addedEdges.slice(0, 3).map((ae) => {
+        const sLbl = nodeLabelMap.get(ae.source_node_id) || ae.source_node_id;
+        const tLbl = nodeLabelMap.get(ae.target_node_id) || ae.target_node_id;
+        return `${sLbl}(${edgeTypeLabel[ae.edge_type] || ae.edge_type}) → ${tLbl}`;
+      });
+      await logActivity(env, {
+        projectId: pid,
+        actor,
+        actionType: "edge_connect",
+        targetType: "node",
+        targetId: primary.target_node_id,
+        summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 连接画布语义线：${descParts.join("；")}${addedEdges.length > 3 ? ` 等 ${addedEdges.length} 条` : ""}`,
+        detail: {
+          edge_id: primary.id,
+          source_node_id: primary.source_node_id,
+          target_node_id: primary.target_node_id,
+          node_id: primary.target_node_id,
+          edge_type: primary.edge_type,
+          added_edges: addedEdges,
+          manual_override: isAi ? 0 : 1,
+        },
+        createdAt: now,
+      });
+    } else if (body.log_save !== false && (isAi || body.explicit_save)) {
+      await logActivity(env, {
+        projectId: pid,
+        actor,
+        actionType: isAi ? "edge_connect" : "human_override",
+        targetType: "project",
+        targetId: pid,
+        summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 更新节点画布拓扑（${nodes.length} 节点 / ${edges.length} 连线）`,
+        detail: { saved_nodes: nodes.length, saved_edges: edges.length, manual_override: isAi ? 0 : 1 },
+        createdAt: now,
+      });
+    }
+
+    await env.DB.prepare("UPDATE projects SET updated_at=? WHERE id=?").bind(now, pid).run().catch(() => {});
+
+    return jsonResp({ ok: true, saved_nodes: nodes.length, saved_edges: edges.length, added_edges: addedEdges.length });
   }
 
-  // 14D. 视频 Take 角色切换（primary 主选 | audition 试演备选 | candidate 普通候选）
+  // 14D. 视频 Take 角色切换（primary 主选 | audition 试演备选 | candidate 普通候选 + 人工介入保护）
   if (route === "/jobs/take-role" && request.method === "POST") {
-    const { job_id, take_role } = await request.json();
+    const reqBody = await request.json();
+    const { job_id, take_role } = reqBody;
     if (!job_id || !["primary", "audition", "candidate"].includes(take_role)) {
       return jsonResp({ ok: false, error: "参数错误：take_role 必须为 primary / audition / candidate" }, 400);
     }
@@ -2760,7 +3297,53 @@ export async function onRequest(context) {
     const job = await env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(job_id).first();
     if (!job) return jsonResp({ ok: false, error: "未找到对应任务" }, 404);
 
+    const actor = resolveActor(request, user, reqBody);
+    const isAi = isAiActorRequest(request, user, reqBody);
+    const pauseBlock = await checkAiPausedGuard(env, job.project_id, isAi);
+    if (pauseBlock) return pauseBlock;
+
     const now = new Date().toISOString();
+
+    // 人工介入保护：若该镜头已有主理人手动锁定的主 Take (manual_override=1)，禁止 AI 覆盖，仅作为 candidate 保留
+    if (isAi && take_role === "primary" && job.shot_id) {
+      const humanLockedPrimary = await env.DB.prepare(
+        "SELECT id, engine FROM jobs WHERE shot_id=? AND take_role='primary' AND manual_override=1 AND id!=? LIMIT 1"
+      )
+        .bind(job.shot_id, job_id)
+        .first()
+        .catch(() => null);
+      if (humanLockedPrimary) {
+        await env.DB.prepare("UPDATE jobs SET take_role='candidate', updated_at=? WHERE id=?").bind(now, job_id).run();
+        await logActivity(env, {
+          projectId: job.project_id,
+          actor,
+          actionType: "human_override",
+          targetType: "job",
+          targetId: job_id,
+          summary: `[保护拦截] ${job.shot_code || "镜头"} 主 Take 已由主理人锁定，AI Take (${job.engine}) 仅作为 candidate 候选追加`,
+          detail: {
+            job_id,
+            protected_job_id: humanLockedPrimary.id,
+            node_id: `node_job_${job_id}`,
+            model: job.engine,
+            prompt: job.prompt || "",
+            seed: job.seed ?? null,
+            protected_by_human: true,
+          },
+          createdAt: now,
+        });
+        return jsonResp({
+          ok: true,
+          job_id,
+          take_role: "candidate",
+          protected_by_human: true,
+          message: "该镜头主 Take 已由主理人锁定（manual_override=1），AI 仅作为 candidate 候选追加",
+        });
+      }
+    }
+
+    const nextManualOverride = !isAi ? 1 : Number(job.manual_override || 0);
+
     if (take_role === "primary") {
       if (job.shot_id) {
         const demoted =
@@ -2792,9 +3375,13 @@ export async function onRequest(context) {
           }
         }
       }
-      await env.DB.prepare("UPDATE jobs SET take_role='primary', updated_at=? WHERE id=?").bind(now, job_id).run();
+      await env.DB.prepare("UPDATE jobs SET take_role='primary', manual_override=?, updated_at=? WHERE id=?")
+        .bind(nextManualOverride, now, job_id)
+        .run();
     } else {
-      await env.DB.prepare("UPDATE jobs SET take_role=?, updated_at=? WHERE id=?").bind(take_role, now, job_id).run();
+      await env.DB.prepare("UPDATE jobs SET take_role=?, manual_override=?, updated_at=? WHERE id=?")
+        .bind(take_role, nextManualOverride, now, job_id)
+        .run();
       if (job.shot_id) {
         await env.DB.prepare("UPDATE shots SET locked_video_job_id='' WHERE id=? AND locked_video_job_id=?")
           .bind(job.shot_id, job_id)
@@ -2807,18 +3394,42 @@ export async function onRequest(context) {
       .first()
       .catch(() => null);
     if (matchingNode) {
-      const cfg = { ...safeJsonParse(matchingNode.config_json, {}), take_role };
+      const cfg = { ...safeJsonParse(matchingNode.config_json, {}), take_role, manual_override: nextManualOverride };
       await env.DB.prepare("UPDATE canvas_nodes SET config_json=?, updated_at=? WHERE id=?")
         .bind(JSON.stringify(cfg), now, matchingNode.id)
         .run()
         .catch(() => {});
     }
 
-    return jsonResp({ ok: true, job_id, take_role });
+    const roleZh = take_role === "primary" ? "★ 主 Take（FCP 主轨）" : take_role === "audition" ? "◎ 试演集（Audition）" : "候选 Take";
+    await logActivity(env, {
+      projectId: job.project_id,
+      actor,
+      actionType: !isAi ? "human_override" : "take_selected",
+      targetType: "job",
+      targetId: job_id,
+      summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 将 ${job.shot_code || "镜头"} 视频 Take (${job.engine}) 设为 ${roleZh}${!isAi && take_role === "primary" ? "（人工锁定保护）" : ""}`,
+      detail: {
+        job_id,
+        node_id: `node_job_${job_id}`,
+        shot_id: job.shot_id,
+        shot_code: job.shot_code,
+        model: job.engine,
+        prompt: job.prompt || "",
+        seed: job.seed ?? null,
+        take_role,
+        estimated_cost_usd: Number(job.estimated_cost_usd || 0),
+        manual_override: nextManualOverride,
+      },
+      createdAt: now,
+    });
+
+    return jsonResp({ ok: true, job_id, take_role, manual_override: nextManualOverride });
   }
 
   // 14E. 视频任意帧截取转新母板（支持尾帧无缝续拍 + 自动挂入画布节点与连线）
   if (route === "/variants/from-frame" && request.method === "POST") {
+    const reqBody = await request.json();
     const {
       project_id,
       shot_id,
@@ -2827,11 +3438,16 @@ export async function onRequest(context) {
       data_url,
       timestamp_sec = 0,
       note = "",
-    } = await request.json();
+    } = reqBody;
 
     if (!project_id || !shot_id || !data_url) {
       return jsonResp({ ok: false, error: "缺少 project_id / shot_id / data_url" }, 400);
     }
+
+    const actor = resolveActor(request, user, reqBody);
+    const isAi = isAiActorRequest(request, user, reqBody);
+    const pauseBlock = await checkAiPausedGuard(env, project_id, isAi);
+    if (pauseBlock) return pauseBlock;
 
     const { bytes, contentType, ext } = parseDataUrlBytes(data_url);
     const tsLabel = `${Number(timestamp_sec || 0).toFixed(2)}s`;
@@ -2851,6 +3467,7 @@ export async function onRequest(context) {
     const varId = `var_${crypto.randomUUID().slice(0, 10)}`;
     const now = new Date().toISOString();
     const shotCode = shotRow?.code || "FRAME";
+    const manualOverrideFlag = isAi ? 0 : 1;
 
     const notionId = await upsertAssetToNotion(env, {
       title: `[${sku_id}] ${project_id}_${shotCode}_v${nextVer} · 视频抽帧(${tsLabel})`,
@@ -2867,8 +3484,8 @@ export async function onRequest(context) {
       `INSERT INTO variants (
          id, project_id, shot_id, shot_code, version, parent_variant_id, r2_url, prompt, tweak_note,
          engine, status, created_by, notion_asset_id, sku_id, media_type, aspect_ratio, ref_urls_json,
-         seed, estimated_cost_usd, qc_status, take_role, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'frame-extract', 'candidate', ?, ?, ?, 'image', ?, '[]', NULL, 0, 'ok', 'candidate', ?)`
+         seed, estimated_cost_usd, qc_status, take_role, manual_override, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'frame-extract', 'candidate', ?, ?, ?, 'image', ?, '[]', NULL, 0, 'ok', 'candidate', ?, ?)`
     )
       .bind(
         varId,
@@ -2880,10 +3497,11 @@ export async function onRequest(context) {
         r2Url,
         tweakNote,
         tweakNote,
-        user.username,
+        actor,
         notionId || "",
         sku_id,
         shotRow?.aspect_ratio || "9:16",
+        manualOverrideFlag,
         now
       )
       .run();
@@ -2896,12 +3514,14 @@ export async function onRequest(context) {
           .all()
           .catch(() => ({ results: [] }))
       ).results || [];
+    const nodeId = `node_var_${varId}`;
+    let srcNodeId = source_job_id ? `node_job_${source_job_id}` : "";
     if (existingNodes.length > 0) {
       const imageNodes = existingNodes.filter((n) => n.node_type === "master_image");
       const srcVideoNode = source_job_id
         ? existingNodes.find((n) => n.ref_id === source_job_id || n.id === source_job_id)
         : null;
-      const nodeId = `node_var_${varId}`;
+      if (srcVideoNode) srcNodeId = srcVideoNode.id;
       const posX = srcVideoNode ? Number(srcVideoNode.pos_x || 720) + 280 : 360;
       const posY = srcVideoNode ? Number(srcVideoNode.pos_y || 60) + 60 : 60 + imageNodes.length * 210;
 
@@ -2924,6 +3544,7 @@ export async function onRequest(context) {
             engine: "frame-extract",
             status: "candidate",
             qc_status: "ok",
+            manual_override: manualOverrideFlag,
             timestamp_sec: Number(timestamp_sec || 0),
             prompt: tweakNote,
           }),
@@ -2943,7 +3564,130 @@ export async function onRequest(context) {
       }
     }
 
+    await logActivity(env, {
+      projectId: project_id,
+      actor,
+      actionType: isAi ? "image_ready" : "human_override",
+      targetType: "variant",
+      targetId: varId,
+      summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 从视频截取 @${tsLabel} 画面回流为新母板 ${shotCode} v${nextVer}`,
+      detail: {
+        variant_id: varId,
+        node_id: nodeId,
+        source_node_id: srcNodeId,
+        source_job_id,
+        r2_url: r2Url,
+        timestamp_sec: Number(timestamp_sec || 0),
+        prompt: tweakNote,
+        manual_override: manualOverrideFlag,
+      },
+      createdAt: now,
+    });
+
     return jsonResp({ ok: true, variant_id: varId, r2_url: r2Url, version: nextVer });
+  }
+
+  // 14E-2. Live 实时导演监视器增量拉取接口（每 5 秒静默轮询最新日志、任务状态、节点与人工接管状态）
+  const activityMatch = route.match(/^\/projects\/([^/]+)\/activity$/);
+  if (activityMatch && request.method === "GET") {
+    const pid = decodeURIComponent(activityMatch[1]);
+    const since = (url.searchParams.get("since") || "").trim();
+    const project = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(pid).first();
+    if (!project) return jsonResp({ ok: false, error: `未找到项目 ${pid}` }, 404);
+
+    const [logs, shots, variants, comments, jobs, nodes, edges, costSummary] = await Promise.all([
+      since
+        ? env.DB.prepare("SELECT * FROM activity_logs WHERE project_id=? AND created_at > ? ORDER BY created_at DESC LIMIT 80")
+            .bind(pid, since)
+            .all()
+            .then((r) => r.results || [])
+            .catch(() => [])
+        : env.DB.prepare("SELECT * FROM activity_logs WHERE project_id=? ORDER BY created_at DESC LIMIT 80")
+            .bind(pid)
+            .all()
+            .then((r) => r.results || [])
+            .catch(() => []),
+      env.DB.prepare("SELECT * FROM shots WHERE project_id=? ORDER BY sort_order ASC").bind(pid).all().then((r) => r.results || []),
+      env.DB.prepare("SELECT * FROM variants WHERE project_id=? ORDER BY version ASC").bind(pid).all().then((r) => r.results || []),
+      env.DB.prepare("SELECT * FROM comments WHERE project_id=? ORDER BY created_at ASC").bind(pid).all().then((r) => r.results || []),
+      env.DB.prepare("SELECT * FROM jobs WHERE project_id=? ORDER BY created_at DESC LIMIT 80").bind(pid).all().then((r) => r.results || []),
+      env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=? ORDER BY pos_x ASC, pos_y ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
+      env.DB.prepare("SELECT * FROM canvas_edges WHERE project_id=? ORDER BY sort_order ASC, created_at ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
+      computeCostSummary(env, pid),
+    ]);
+
+    const hasUpdates =
+      !since ||
+      logs.length > 0 ||
+      Boolean(project.updated_at && project.updated_at > since) ||
+      jobs.some((j) => j.updated_at && j.updated_at > since) ||
+      variants.some((v) => v.created_at && v.created_at > since) ||
+      nodes.some((n) => n.updated_at && n.updated_at > since);
+
+    return jsonResp({
+      ok: true,
+      project_id: pid,
+      ai_paused: Number(project.ai_paused || 0),
+      server_time: new Date().toISOString(),
+      has_updates: hasUpdates,
+      logs,
+      shots,
+      variants,
+      comments,
+      jobs,
+      nodes,
+      edges,
+      cost_summary: costSummary,
+    });
+  }
+
+  // 14E-3. 一键切换「人工接管 / 暂停 AI」状态（0 = 恢复 AI 协同，1 = 主理人接管暂停 AI）
+  const aiPauseMatch = route.match(/^\/projects\/([^/]+)\/ai-pause$/);
+  if (aiPauseMatch && request.method === "POST") {
+    const pid = decodeURIComponent(aiPauseMatch[1]);
+    const project = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(pid).first();
+    if (!project) return jsonResp({ ok: false, error: `未找到项目 ${pid}` }, 404);
+
+    const body = await request.json().catch(() => ({}));
+    const currentPaused = Number(project.ai_paused || 0);
+    let nextPaused;
+    if (typeof body.paused === "boolean") {
+      nextPaused = body.paused ? 1 : 0;
+    } else if (body.ai_paused !== undefined && body.ai_paused !== null) {
+      nextPaused = Number(body.ai_paused) ? 1 : 0;
+    } else {
+      nextPaused = currentPaused ? 0 : 1;
+    }
+
+    const now = new Date().toISOString();
+    const actor = resolveActor(request, user, body);
+    await env.DB.prepare("UPDATE projects SET ai_paused=?, updated_at=? WHERE id=?")
+      .bind(nextPaused, now, pid)
+      .run();
+
+    const logItem = await logActivity(env, {
+      projectId: pid,
+      actor,
+      actionType: "ai_paused",
+      targetType: "project",
+      targetId: pid,
+      summary: nextPaused
+        ? `[${actor}] 开启「人工接管 / 暂停 AI」保护，AI 自动推进已暂停（可放心调整节点、改词、换主 Take）`
+        : `[${actor}] 解除人工接管，恢复 AI 导演实时协同推进`,
+      detail: {
+        ai_paused: nextPaused,
+        reason: String(body.reason || "").trim(),
+        manual_override: nextPaused,
+      },
+      createdAt: now,
+    });
+
+    return jsonResp({
+      ok: true,
+      project_id: pid,
+      ai_paused: nextPaused,
+      activity: logItem,
+    });
   }
 
   // 14F. 望舒高频 Prompt 预设词库 CRUD (/api/presets)

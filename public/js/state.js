@@ -47,6 +47,17 @@ export const state = {
   showComparePanel: false,
   selectedAudioJobId: "",
 
+  // Live 实时导演监视器 & 人工介入优先权状态
+  liveMonitorEnabled: true,
+  liveLastSyncedAt: "",
+  liveSyncing: false,
+  activityLogs: [],
+  showActivityDrawer: true,
+  activityFilter: "all", // all | ai | human
+  spotlightTargetId: "",
+  livePulseNodeIds: [],
+  liveTimer: null,
+
   // 全域资产总览 (Notion × R2) 缓存与过滤条件
   assetsOverview: null,
   assetSubView: "r2", // r2 | notion
@@ -192,6 +203,7 @@ export function loadLocalDemoStore() {
   state.models = base.models || INITIAL_SEED.models;
   state.presets = base.presets || INITIAL_SEED.presets;
   state.costSummary = base.costSummary || INITIAL_SEED.costSummary;
+  state.activityLogs = Array.isArray(base.activityLogs) && base.activityLogs.length > 0 ? base.activityLogs : INITIAL_SEED.activityLogs || [];
   state.providers = INITIAL_SEED.providers;
 }
 
@@ -208,7 +220,25 @@ export function saveLocalDemoStore() {
     models: state.models,
     presets: state.presets,
     costSummary: state.costSummary,
+    activityLogs: state.activityLogs,
   }));
+}
+
+export function appendLocalActivity({ projectId, actor, actionType, targetType = "", targetId = "", summary, detail = {} }) {
+  if (state.cloudMode) return;
+  const item = {
+    id: `act_local_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    project_id: projectId || state.activeProjectId,
+    actor: actor || state.user?.username || "chris",
+    action_type: actionType || "human_override",
+    target_type: targetType,
+    target_id: targetId,
+    summary: summary || "",
+    detail_json: typeof detail === "string" ? detail : JSON.stringify(detail || {}),
+    created_at: new Date().toISOString(),
+  };
+  state.activityLogs = [item, ...(state.activityLogs || [])].slice(0, 80);
+  saveLocalDemoStore();
 }
 
 export function getActiveSku() {
@@ -246,6 +276,8 @@ export async function refreshWorkspace(targetProjectId = "") {
     state.providers = data.providers || [];
     state.presets = data.presets || INITIAL_SEED.presets;
     state.costSummary = data.costSummary || { project_cost_usd: 0, today_team_cost_usd: 0, total_cost_usd: 0 };
+    state.activityLogs = data.activityLogs || [];
+    state.liveLastSyncedAt = new Date().toISOString();
     state.cloudStatus = data.cloudStatus || null;
     state.counts = data.counts || { notionAssets: 0, r2Objects: 0 };
 

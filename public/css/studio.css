@@ -1192,3 +1192,236 @@ a:hover {
   border: 1px solid var(--ws-border);
 }
 
+/* ==================== v3.1.1 Live 实时导演监视器 & 人工介入优先权样式 ==================== */
+
+/* 顶栏暖金「人工接管中」状态 */
+.ws-panel.is-human-override-bar {
+  border-color: rgba(222, 186, 118, 0.9);
+  background: linear-gradient(135deg, rgba(64, 48, 22, 0.72) 0%, rgba(30, 24, 18, 0.96) 55%, rgba(48, 36, 18, 0.85) 100%);
+  box-shadow: 0 0 0 1px rgba(222, 186, 118, 0.35), 0 12px 32px rgba(222, 186, 118, 0.14);
+}
+
+.human-override-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(222, 186, 118, 0.14);
+  border: 1px solid rgba(222, 186, 118, 0.55);
+  color: var(--ws-gold);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Live 实时同步按钮与脉冲灯 */
+.live-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--ws-border-strong);
+  background: var(--ws-surface-2);
+  color: var(--ws-ivory-muted);
+  transition: all 0.18s ease;
+}
+
+.live-pill-btn.is-live {
+  color: #B4F5CE;
+  border-color: rgba(74, 222, 128, 0.55);
+  background: rgba(22, 74, 45, 0.45);
+  box-shadow: 0 0 12px rgba(74, 222, 128, 0.16);
+}
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #6E655E;
+  flex-shrink: 0;
+}
+
+.live-pill-btn.is-live .live-dot {
+  background: #4ADE80;
+  box-shadow: 0 0 8px #4ADE80;
+  animation: wsLivePulse 1.8s ease-in-out infinite;
+}
+
+@keyframes wsLivePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+/* 角色区分徽章：AI 导演 vs 主理人已接管（锁定保护） */
+.badge-ai-actor {
+  background: rgba(158, 27, 36, 0.24);
+  border: 1px solid rgba(214, 72, 82, 0.52);
+  color: #FFC6CA;
+}
+
+.badge-human-override {
+  background: linear-gradient(135deg, rgba(222, 186, 118, 0.26), rgba(168, 132, 62, 0.22));
+  border: 1px solid rgba(222, 186, 118, 0.78);
+  color: #F8DFAA;
+  font-weight: 600;
+}
+
+/* 节点运行中流光呼吸边框 & Live 亮起 & 过程流点击定位聚焦 */
+@keyframes wsRunningGlow {
+  0%, 100% {
+    border-color: rgba(222, 186, 118, 0.92);
+    box-shadow: 0 0 0 2px rgba(222, 186, 118, 0.34), 0 0 22px rgba(158, 27, 36, 0.48);
+  }
+  50% {
+    border-color: rgba(158, 27, 36, 0.96);
+    box-shadow: 0 0 0 4px rgba(158, 27, 36, 0.36), 0 0 32px rgba(222, 186, 118, 0.52);
+  }
+}
+
+.graph-node.is-running {
+  animation: wsRunningGlow 1.9s ease-in-out infinite;
+  z-index: 7;
+}
+
+@keyframes wsLiveFlash {
+  0% { box-shadow: 0 0 0 6px rgba(74, 222, 128, 0.48), 0 0 28px rgba(222, 186, 118, 0.65); }
+  100% { box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5); }
+}
+
+.graph-node.is-live-flash {
+  animation: wsLiveFlash 2.2s ease-out;
+}
+
+.graph-node.is-spotlight {
+  border-color: #FFE4A8 !important;
+  box-shadow: 0 0 0 3px rgba(222, 186, 118, 0.72), 0 0 36px rgba(222, 186, 118, 0.52) !important;
+  z-index: 10 !important;
+}
+
+.graph-edge-group.is-spotlight path:nth-child(2) {
+  stroke: #FFE4A8 !important;
+  stroke-width: 4 !important;
+  filter: drop-shadow(0 0 8px rgba(222, 186, 118, 0.9));
+}
+
+/* 视频工坊主区 + 右侧可折叠「实时制作过程流（Director Activity Feed）」布局 */
+.video-studio-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.video-studio-shell.with-feed-drawer {
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+
+@media (max-width: 1220px) {
+  .video-studio-shell.with-feed-drawer {
+    grid-template-columns: 1fr;
+  }
+}
+
+.director-feed-drawer {
+  background: #171310;
+  border: 1px solid var(--ws-border-strong);
+  border-radius: var(--ws-radius-lg);
+  display: flex;
+  flex-direction: column;
+  max-height: 820px;
+  position: sticky;
+  top: 76px;
+  overflow: hidden;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+
+.director-feed-header {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--ws-border);
+  background: linear-gradient(180deg, rgba(36, 30, 26, 0.96), rgba(24, 20, 17, 0.96));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.director-feed-list {
+  padding: 10px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  flex: 1;
+}
+
+.feed-item-card {
+  background: rgba(28, 24, 21, 0.95);
+  border: 1px solid var(--ws-border);
+  border-left: 3px solid var(--ws-border-strong);
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.feed-item-card:hover {
+  border-color: rgba(222, 186, 118, 0.55);
+  background: rgba(36, 30, 25, 0.98);
+}
+
+.feed-item-card.is-ai {
+  border-left-color: var(--ws-crimson);
+}
+
+.feed-item-card.is-human-override {
+  border-left-color: var(--ws-gold);
+  background: linear-gradient(135deg, rgba(44, 35, 22, 0.85), rgba(26, 22, 19, 0.96));
+}
+
+.feed-item-summary {
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--ws-ivory);
+  cursor: pointer;
+}
+
+.feed-item-summary:hover {
+  color: var(--ws-gold);
+}
+
+.feed-item-details {
+  font-size: 11px;
+  color: var(--ws-ivory-muted);
+  border-top: 1px dashed var(--ws-border);
+  padding-top: 6px;
+}
+
+.feed-item-details summary {
+  cursor: pointer;
+  color: var(--ws-gold);
+  font-size: 11px;
+  font-weight: 500;
+  user-select: none;
+}
+
+.feed-detail-prompt {
+  margin-top: 6px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: #100D0B;
+  border: 1px solid var(--ws-border);
+  color: var(--ws-ivory-muted);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+

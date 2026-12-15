@@ -17,8 +17,14 @@ import {
   toPlayableVideoUrl,
   openStudioConfirm,
   attachMediaHealthProbes,
+  saveLocalDemoStore,
 } from "../state.js";
 import { INITIAL_SEED } from "../demo_seed.js";
+import {
+  renderVideoQaAndTrimHtml,
+  mountVideoQaAndTrim,
+  getJobTrimBounds,
+} from "../video_qa_strip.js";
 
 const NODE_WIDTH = 236;
 const FORBIDDEN_MODELS = new Set(["EU-02", "AS-01", "AS-02"]);
@@ -86,7 +92,7 @@ const FALLBACK_PRESETS = [
 // 语义连线视觉样式
 const EDGE_STYLE_META = {
   model_anchor: {
-    label: "人物锚定",
+    label: "人物参考",
     color: "#DEBA76",
     dash: "",
   },
@@ -101,14 +107,14 @@ const EDGE_STYLE_META = {
     dash: "6 4",
   },
   shot_continuity: {
-    label: "分镜连贯",
+    label: "妆造继承",
     color: "#DEBA76",
-    dash: "",
+    dash: "4 3",
   },
   anchor_derive: {
-    label: "母板锚定",
+    label: "妆造继承",
     color: "#DEBA76",
-    dash: "",
+    dash: "4 3",
   },
   first_frame: {
     label: "首帧",
@@ -121,17 +127,17 @@ const EDGE_STYLE_META = {
     dash: "",
   },
   extend_from: {
-    label: "续写链路",
+    label: "源视频/换景",
     color: "#9E1B24",
     dash: "",
   },
   sequence_next: {
-    label: "时间轴顺序",
+    label: "FCP主轨",
     color: "#9E1B24",
     dash: "",
   },
   audio_track: {
-    label: "音频轨挂载",
+    label: "音频轨",
     color: "#B89C66",
     dash: "3 4",
   },
@@ -141,8 +147,9 @@ const NODE_TYPE_META = {
   model_ref: { tag: "模特图集", badgeCls: "ws-badge-gold", icon: "◈" },
   sku_ref: { tag: "SKU 图集", badgeCls: "ws-badge", icon: "❖" },
   scene_ref: { tag: "场景母版", badgeCls: "ws-badge-celadon", icon: "🏛" },
-  master_image: { tag: "分镜母板", badgeCls: "ws-badge-gold", icon: "▣" },
-  video_clip: { tag: "视频片段", badgeCls: "ws-badge-crimson", icon: "▶" },
+  master_image: { tag: "分镜槽位", badgeCls: "ws-badge-gold", icon: "▣" },
+  video_clip: { tag: "AI 视频", badgeCls: "ws-badge-crimson", icon: "▶" },
+  live_footage: { tag: "实拍原片", badgeCls: "ws-badge-celadon", icon: "🎥" },
   audio_clip: { tag: "音轨素材", badgeCls: "ws-badge-warn", icon: "♪" },
   fcp_output: { tag: "FCP 导出", badgeCls: "ws-badge-ok", icon: "⌘" },
 };
@@ -150,7 +157,7 @@ const NODE_TYPE_META = {
 const NODE_PORTS = {
   model_ref: {
     inputs: [],
-    outputs: [{ name: "out", label: "锁脸输出" }],
+    outputs: [{ name: "out", label: "人物输出" }],
   },
   sku_ref: {
     inputs: [],
@@ -162,10 +169,10 @@ const NODE_PORTS = {
   },
   master_image: {
     inputs: [
-      { name: "model", label: "人物锚定" },
-      { name: "sku", label: "SKU参考" },
-      { name: "scene", label: "场景参考" },
-      { name: "prev", label: "上一镜锚定" },
+      { name: "model", label: "人物" },
+      { name: "sku", label: "产品" },
+      { name: "scene", label: "场景" },
+      { name: "anchor", label: "妆造继承" },
     ],
     outputs: [{ name: "out", label: "画面输出" }],
   },
@@ -173,9 +180,13 @@ const NODE_PORTS = {
     inputs: [
       { name: "first", label: "首帧" },
       { name: "last", label: "尾帧" },
-      { name: "extend", label: "续写源视频" },
+      { name: "extend", label: "续写/实拍源" },
       { name: "ref", label: "SKU/场景参考" },
     ],
+    outputs: [{ name: "out", label: "视频输出" }],
+  },
+  live_footage: {
+    inputs: [],
     outputs: [{ name: "out", label: "视频输出" }],
   },
   audio_clip: {
@@ -296,7 +307,7 @@ function resolveSemanticEdgeType(sourceNode, sourcePort, targetNode, targetPort)
   const st = sourceNode.node_type;
   const tt = targetNode.node_type;
 
-  // 分镜母板 4 语义输入口
+  // 分镜槽位 4 语义输入口：model(人物) / sku(产品) / scene(场景) / anchor(跨镜妆造继承)
   if (st === "model_ref" && tt === "master_image" && targetPort === "model") {
     return "model_anchor";
   }
@@ -306,18 +317,18 @@ function resolveSemanticEdgeType(sourceNode, sourcePort, targetNode, targetPort)
   if (st === "scene_ref" && tt === "master_image" && targetPort === "scene") {
     return "scene_ref";
   }
-  if (st === "master_image" && tt === "master_image" && targetPort === "prev") {
-    return "shot_continuity";
+  if (st === "master_image" && tt === "master_image" && (targetPort === "anchor" || targetPort === "prev")) {
+    return "anchor_derive";
   }
 
-  // 视频片段输入口（保持全部既有规则，同时支持场景参考连入 ref）
+  // 视频片段输入口（支持 AI 视频续写 & 实拍原片接入 Aleph 2.0 换景）
   if (st === "master_image" && tt === "video_clip" && targetPort === "first") {
     return "first_frame";
   }
   if (st === "master_image" && tt === "video_clip" && targetPort === "last") {
     return "last_frame";
   }
-  if (st === "video_clip" && tt === "video_clip" && targetPort === "extend") {
+  if ((st === "video_clip" || st === "live_footage") && tt === "video_clip" && targetPort === "extend") {
     return "extend_from";
   }
   if (st === "sku_ref" && tt === "video_clip" && targetPort === "ref") {
@@ -327,8 +338,8 @@ function resolveSemanticEdgeType(sourceNode, sourcePort, targetNode, targetPort)
     return "scene_ref";
   }
 
-  // FCP 导出汇流口
-  if (st === "video_clip" && tt === "fcp_output" && targetPort === "seq") {
+  // FCP 导出汇流口（支持 AI 视频 & 实拍原片直连主轨）
+  if ((st === "video_clip" || st === "live_footage") && tt === "fcp_output" && targetPort === "seq") {
     return "sequence_next";
   }
   if (st === "audio_clip" && tt === "fcp_output" && targetPort === "audio") {
@@ -355,11 +366,11 @@ function edgeToPortNames(edge, byId = null) {
         targetPort: tgtNode?.node_type === "master_image" ? "scene" : "ref",
       };
     case "shot_continuity":
-      return { sourcePort: "out", targetPort: "prev" };
+      return { sourcePort: "out", targetPort: "anchor" };
     case "anchor_derive":
       return {
         sourcePort: "out",
-        targetPort: srcNode?.node_type === "model_ref" ? "model" : "prev",
+        targetPort: srcNode?.node_type === "model_ref" ? "model" : "anchor",
       };
     case "first_frame":
       return { sourcePort: "out", targetPort: "first" };
@@ -372,7 +383,7 @@ function edgeToPortNames(edge, byId = null) {
     case "audio_track":
       return { sourcePort: "out", targetPort: "audio" };
     default:
-      return { sourcePort: "out", targetPort: "prev" };
+      return { sourcePort: "out", targetPort: "anchor" };
   }
 }
 
@@ -491,10 +502,10 @@ function aggregateIncomingRefsForMaster(node, gs, activeProj, projShots, projVar
   const incoming = gs.edges.filter((e) => e.target_node_id === node.id);
 
   const slotOrder = [
-    { port: "model", label: "人物锚定", types: ["model_anchor", "anchor_derive"] },
-    { port: "sku", label: "SKU参考", types: ["product_ref"] },
-    { port: "scene", label: "场景参考", types: ["scene_ref"] },
-    { port: "prev", label: "上一镜锚定", types: ["shot_continuity", "anchor_derive"] },
+    { port: "model", label: "人物", types: ["model_anchor"] },
+    { port: "sku", label: "产品", types: ["product_ref"] },
+    { port: "scene", label: "场景", types: ["scene_ref"] },
+    { port: "anchor", label: "妆造继承", types: ["anchor_derive", "shot_continuity"] },
   ];
 
   const bySlot = [];
@@ -532,11 +543,24 @@ function aggregateIncomingRefsForMaster(node, gs, activeProj, projShots, projVar
   };
 }
 
+function shotNeedsModelRef(shot) {
+  const txt = `${shot?.code || ""} ${shot?.title || ""}`;
+  if (/(水盘|尾帧|桌拍|静物|空镜|纯产品|抽拉露品|白瓷方管抽出)/i.test(txt)) return false;
+  if (Number(shot?.include_product || 0) === 0) return true;
+  return /(素唇|压唇|红唇|唇|脸|眼神|人像|模特|入场|推门|Mila|Alina|Yue)/i.test(txt);
+}
+
+function shotNeedsSceneRef(shot) {
+  const txt = `${shot?.code || ""} ${shot?.title || ""}`;
+  if (/(100mm|鼻下微距|水盘|静物)/i.test(txt)) return false;
+  return true;
+}
+
 /**
- * 离线/空画布时自动从项目实况合成 v3.4 横向三轨分镜时间轴流：
+ * 离线/空画布时自动从项目实况合成极简 3 层横向语义画布（一镜一槽位 + 按需挂载参考，不强行串线）：
  *   Track 1 (y = 40):  model_ref / sku_ref / scene_ref 多视角图集节点
- *   Track 2 (y = 320): 按 shots.sort_order 从左到右横向排列所有分镜母板 (x = 60 + idx * 340)，相邻分镜自动连 shot_continuity
- *   Track 3 (y = 660): 各分镜下方横向排列 video_clip，最右侧放置 fcp_output 汇流节点
+ *   Track 2 (y = 320): 按 shots.sort_order 横向排列 1 镜 1 槽位分镜卡片 (x = 60 + idx * 340)
+ *   Track 3 (y = 660): 各分镜下方横向排列 video_clip / live_footage，最右侧放置 fcp_output 汇流节点
  */
 function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
   const pid = activeProj.id;
@@ -635,7 +659,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
     });
   }
 
-  // Track 2 (y = 320): 中间主分镜轨道 — 按 shots.sort_order 从左到右横向排列 (x = 60 + idx * 340)
+  // Track 2 (y = 320): 中间主分镜轨道 — 严格「一镜一槽位」，历史候选收纳在卡片 N Takes 中
   const orderedShots = [...projShots].sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0));
   const masterNodesByVarId = new Map();
   const masterNodesByShotId = new Map();
@@ -649,7 +673,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
       shotVars.find((v) => v.status === "locked") ||
       [...shotVars].sort((a, b) => Number(b.version || 0) - Number(a.version || 0))[0] ||
       null;
-    const nid = chosen ? `node_${pid}_master_${chosen.id}` : `node_${pid}_shot_${shot.id}`;
+    const nid = `node_${pid}_shot_${shot.id}`;
     const node = {
       id: nid,
       project_id: pid,
@@ -666,6 +690,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
         shot_title: shot.title || "",
         sort_order: shot.sort_order ?? idx + 1,
         include_product: Number(shot.include_product || 0),
+        takes_count: shotVars.length,
         version: chosen?.version ?? 0,
         status: chosen?.status || "draft",
         seed: chosen?.seed ?? null,
@@ -679,38 +704,17 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
     masterNodesByShotId.set(shot.id, node);
   });
 
-  // 自动串联相邻分镜 shot_continuity（M-A -> M-S2 -> M-B -> M-C -> M-D -> M-S5），并接入参考轨道
+  // 按需挂载参考图集（禁止强行把所有静态分镜串成一排到底，也不把模特/SKU 错连到无关镜头）
   masterNodes.forEach(({ node, shot }, idx) => {
-    if (idx === 0) {
+    if (shotNeedsModelRef(shot)) {
       edges.push({
         id: genId(`edge_${pid}`),
         project_id: pid,
         source_node_id: modelNodeId,
         target_node_id: node.id,
         edge_type: "model_anchor",
-        sort_order: 1,
+        sort_order: idx + 1,
         config: { selected_urls: modelPack[0]?.url ? [modelPack[0].url] : [] },
-      });
-      if (scenePack.length > 0) {
-        edges.push({
-          id: genId(`edge_${pid}`),
-          project_id: pid,
-          source_node_id: sceneNodeId,
-          target_node_id: node.id,
-          edge_type: "scene_ref",
-          sort_order: 1,
-          config: { selected_urls: scenePack[0]?.url ? [scenePack[0].url] : [] },
-        });
-      }
-    } else {
-      edges.push({
-        id: genId(`edge_${pid}`),
-        project_id: pid,
-        source_node_id: masterNodes[idx - 1].node.id,
-        target_node_id: node.id,
-        edge_type: "shot_continuity",
-        sort_order: idx,
-        config: {},
       });
     }
     if ((skuPack.length > 0 || skuObj) && Number(shot.include_product || 0) === 1) {
@@ -724,11 +728,24 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
         config: { selected_urls: skuPack[0]?.url ? [skuPack[0].url] : [] },
       });
     }
+    if (scenePack.length > 0 && shotNeedsSceneRef(shot)) {
+      edges.push({
+        id: genId(`edge_${pid}`),
+        project_id: pid,
+        source_node_id: sceneNodeId,
+        target_node_id: node.id,
+        edge_type: "scene_ref",
+        sort_order: idx + 1,
+        config: { selected_urls: scenePack[0]?.url ? [scenePack[0].url] : [] },
+      });
+    }
   });
 
-  // Track 3 (y = 660): 下方视频与导出轨道 — 按分镜列对齐横向排列 video_clip，最右侧放置 fcp_output
+  // Track 3 (y = 660): 下方视频与实拍混合轨道 — 按分镜列对齐横向排列 video_clip / live_footage，最右侧放置 fcp_output
+  const isLiveJob = (j) => j.engine === "live:camera" || j.job_type === "live_footage";
   const videoJobs = projJobs.filter(
     (j) =>
+      isLiveJob(j) ||
       j.job_type?.startsWith("runway") ||
       j.job_type === "video_i2v" ||
       j.job_type === "video_flf" ||
@@ -748,19 +765,25 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
       const shotIdx = shotIndexById.has(job.shot_id) ? shotIndexById.get(job.shot_id) : idx;
       const stackIdx = colStack.get(shotIdx) || 0;
       colStack.set(shotIdx, stackIdx + 1);
-      const nid = `node_${pid}_video_${job.id}`;
+      const liveFlag = isLiveJob(job);
+      const nid = liveFlag ? `node_${pid}_live_${job.id}` : `node_${pid}_video_${job.id}`;
       const node = {
         id: nid,
         project_id: pid,
-        node_type: "video_clip",
+        node_type: liveFlag ? "live_footage" : "video_clip",
         ref_id: job.id,
-        label: `${job.shot_code || `镜${idx + 1}`} · ${job.engine}`,
+        label: liveFlag
+          ? `实拍 · ${job.shot_code || job.prompt?.slice(0, 14) || "原片"}`
+          : `${job.shot_code || `镜${idx + 1}`} · ${job.engine}`,
         pos_x: 60 + shotIdx * 340,
         pos_y: 660 + stackIdx * 280,
         config: {
           shot_id: job.shot_id || "",
+          shot_code: job.shot_code || "",
           engine: job.engine || "runway:gen4.5",
-          duration: Number(pJson.duration) || 5,
+          duration: Number(job.actual_duration_sec || pJson.duration) || 5,
+          trim_in_sec: job.trim_in_sec != null ? Number(job.trim_in_sec) : Number(pJson.trim_in_sec ?? 0),
+          trim_out_sec: job.trim_out_sec != null ? Number(job.trim_out_sec) : pJson.trim_out_sec != null ? Number(pJson.trim_out_sec) : null,
           prompt: job.prompt || "",
           seed: job.seed ?? null,
           status: job.status,
@@ -771,6 +794,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
       nodes.push(node);
       videoNodeList.push({ node, job, params: pJson });
 
+      if (liveFlag) return; // 实拍原片无上游母板输入
       const srcMaster =
         masterNodesByVarId.get(job.source_variant_id) ||
         masterNodesByShotId.get(job.shot_id);
@@ -1038,24 +1062,65 @@ function resolveNodeLiveInfo(node, projShots, projVars, projJobs, gs = null, act
     const shot =
       (v ? projShots.find((s) => s.id === v.shot_id) : null) ||
       (cfg.shot_id ? projShots.find((s) => s.id === cfg.shot_id) : null);
-    const manualOverride = Boolean(Number(v?.manual_override ?? cfg.manual_override ?? 0));
-    const createdBy = v?.created_by || cfg.created_by || "";
-    const lockedBy = v?.locked_by || cfg.locked_by || "";
+    const shotId = shot?.id || cfg.shot_id || "";
+    const shotVars = shotId
+      ? projVars
+          .filter((x) => x.shot_id === shotId && x.status !== "rejected")
+          .sort((a, b) => Number(b.version || 0) - Number(a.version || 0))
+      : v
+      ? [v]
+      : [];
+    const activeVar = v || shotVars.find((x) => x.status === "locked") || shotVars[0] || null;
+    const takesCount = Math.max(shotVars.length, Number(cfg.takes_count || 0), activeVar ? 1 : 0);
+    const manualOverride = Boolean(Number(activeVar?.manual_override ?? cfg.manual_override ?? 0));
+    const createdBy = activeVar?.created_by || cfg.created_by || "";
+    const lockedBy = activeVar?.locked_by || cfg.locked_by || "";
     return {
-      thumbUrl: v?.r2_url || cfg.thumb_url || cfg.r2_url || "",
-      mediaKind: v?.r2_url || cfg.thumb_url || cfg.r2_url ? "image" : "none",
-      r2Url: v?.r2_url || cfg.thumb_url || cfg.r2_url || "",
-      subtitle: shot ? `${shot.code} · ${shot.lip_state || ""}` : cfg.shot_code || "分镜母板",
-      status: v?.status || cfg.status || "candidate",
-      qcStatus: v?.qc_status || cfg.qc_status || "ok",
-      seed: v?.seed ?? cfg.seed ?? null,
-      costUsd: v?.estimated_cost_usd ?? cfg.estimated_cost_usd ?? 0,
+      thumbUrl: activeVar?.r2_url || cfg.thumb_url || cfg.r2_url || "",
+      mediaKind: activeVar?.r2_url || cfg.thumb_url || cfg.r2_url ? "image" : "none",
+      r2Url: activeVar?.r2_url || cfg.thumb_url || cfg.r2_url || "",
+      subtitle: shot ? `${shot.code} · ${shot.lip_state || ""}` : cfg.shot_code || "分镜槽位",
+      status: activeVar?.status || cfg.status || "candidate",
+      qcStatus: activeVar?.qc_status || cfg.qc_status || "ok",
+      seed: activeVar?.seed ?? cfg.seed ?? null,
+      costUsd: activeVar?.estimated_cost_usd ?? cfg.estimated_cost_usd ?? 0,
+      takesCount,
+      shotVars,
       manualOverride,
       createdBy,
       lockedBy,
       isRunning: false,
-      entity: v || null,
+      entity: activeVar || null,
       shot,
+    };
+  }
+  if (node.node_type === "live_footage") {
+    const j = projJobs.find((x) => x.id === node.ref_id) || state.jobs.find((x) => x.id === node.ref_id);
+    const outUrl = j?.output_r2_url || cfg.output_r2_url || "";
+    const trimBounds = getJobTrimBounds(j || cfg);
+    return {
+      thumbUrl: outUrl,
+      mediaKind: outUrl ? "video" : "none",
+      r2Url: outUrl,
+      subtitle: j?.prompt || cfg.prompt || "桌面实拍原片 (.mp4/.mov)",
+      status: j?.status || "SUCCEEDED",
+      qcStatus: "ok",
+      seed: null,
+      costUsd: 0,
+      trimBounds,
+      manualOverride: true,
+      createdBy: j?.created_by || cfg.created_by || "chris",
+      lockedBy: "",
+      isRunning: false,
+      entity: j || {
+        id: node.ref_id || node.id,
+        engine: "live:camera",
+        output_r2_url: outUrl,
+        prompt: node.label,
+        actual_duration_sec: cfg.duration || 5,
+        trim_in_sec: cfg.trim_in_sec ?? 0,
+        trim_out_sec: cfg.trim_out_sec ?? null,
+      },
     };
   }
   if (node.node_type === "video_clip") {
@@ -1064,15 +1129,17 @@ function resolveNodeLiveInfo(node, projShots, projVars, projJobs, gs = null, act
     const status = j?.status || cfg.status || "DRAFT";
     const manualOverride = Boolean(Number(j?.manual_override ?? cfg.manual_override ?? 0));
     const createdBy = j?.created_by || cfg.created_by || "";
+    const trimBounds = j ? getJobTrimBounds(j) : getJobTrimBounds(cfg);
     return {
       thumbUrl: outUrl,
-      mediaKind: outUrl && outUrl.endsWith(".mp4") ? "video" : "none",
+      mediaKind: outUrl && /\.(mp4|mov|webm)(\?.*)?$/i.test(outUrl) ? "video" : outUrl.startsWith("blob:") ? "video" : "none",
       r2Url: outUrl,
       subtitle: j ? `${j.engine} · ${j.status}` : `${cfg.engine || "待连线推断"} · 草稿`,
       status,
       qcStatus: j?.qc_status || cfg.qc_status || "ok",
       seed: j?.seed ?? cfg.seed ?? null,
       costUsd: j?.estimated_cost_usd ?? cfg.estimated_cost_usd ?? 0,
+      trimBounds,
       manualOverride,
       createdBy,
       lockedBy: "",
@@ -1148,9 +1215,16 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, active
   let allowedModels = ["runway:gen4.5", "runway:gen4_turbo", "fal:kling-v3-pro", "fal:veo3.1-fast"];
   let lockedModel = false;
 
-  if (extendNodes.length > 0 && refNodes.length > 0) {
+  const isFromLiveFootage = extendNode?.node_type === "live_footage";
+  const hasSceneRef = refNodes.some((n) => n.node_type === "scene_ref");
+
+  if (extendNodes.length > 0 && (refNodes.length > 0 || isFromLiveFootage)) {
     mode = "aleph";
-    modeTitle = "Aleph 2.0 真品换产品/换场景模式";
+    modeTitle = isFromLiveFootage
+      ? hasSceneRef
+        ? "Aleph 2.0 实拍换景/重打光（锁真品与手部）"
+        : "Aleph 2.0 实拍重打光（建议挂载场景母版）"
+      : "Aleph 2.0 真品换产品/换场景模式";
     badgeCls = "ws-badge-crimson";
     defaultModel = "runway:aleph2";
     allowedModels = ["runway:aleph2", "fal:kling-v3-pro", "runway:gen4.5"];
@@ -1182,6 +1256,7 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, active
     defaultModel,
     allowedModels,
     lockedModel,
+    isFromLiveFootage,
     firstEdge,
     lastEdge,
     extendEdge,
@@ -1200,10 +1275,10 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, active
 }
 
 /**
- * 一键重排（横向三轨分镜时间轴流）：
+ * 一键重排（极简 3 层横向紧凑语义排版，不强行串联静帧）：
  *   Track 1 (y = 40):  model_ref / sku_ref / scene_ref 横向排列
- *   Track 2 (y = 320): 分镜母板按 shots.sort_order 从左到右横向排列 (x = 60 + idx * 340)，并补齐相邻 shot_continuity 连线
- *   Track 3 (y = 660): video_clip 按对应分镜列横向排布，最右侧放置 fcp_output 汇流节点
+ *   Track 2 (y = 320): 分镜槽位按 shots.sort_order 从左到右横向排列 (x = 60 + idx * 340)
+ *   Track 3 (y = 660): video_clip / live_footage 按对应分镜列横向排布，最右侧放置 fcp_output 汇流节点
  */
 function computeAutoLayout(gs, projShots, projectId = "") {
   const orderedShots = [...projShots].sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0));
@@ -1233,8 +1308,6 @@ function computeAutoLayout(gs, projShots, projectId = "") {
   const shotStackCount = new Map();
   let nextUniqueCol = 0;
 
-  // 若同一分镜存在多个母板节点，主节点排在 y = 320，同镜其他版本微错在下方（不横向拉长）
-  const canonicalMasters = [];
   track2.forEach((n) => {
     const sid = n.config?.shot_id || n.config?.shot_code || n.id;
     let colIdx;
@@ -1243,7 +1316,6 @@ function computeAutoLayout(gs, projShots, projectId = "") {
     } else {
       colIdx = nextUniqueCol++;
       masterColByShotId.set(sid, colIdx);
-      canonicalMasters.push(n);
     }
     const stack = shotStackCount.get(sid) || 0;
     shotStackCount.set(sid, stack + 1);
@@ -1252,34 +1324,10 @@ function computeAutoLayout(gs, projShots, projectId = "") {
     masterColByNodeId.set(n.id, colIdx);
   });
 
-  // 自动补齐相邻主分镜的 shot_continuity 连线
-  const pid = projectId || gs.projectId || "";
-  for (let i = 1; i < canonicalMasters.length; i++) {
-    const prevN = canonicalMasters[i - 1];
-    const currN = canonicalMasters[i];
-    const alreadyLinked = gs.edges.some(
-      (e) =>
-        e.source_node_id === prevN.id &&
-        e.target_node_id === currN.id &&
-        (e.edge_type === "shot_continuity" || e.edge_type === "anchor_derive")
-    );
-    if (!alreadyLinked) {
-      gs.edges.push({
-        id: genId(`edge_${pid}`),
-        project_id: pid,
-        source_node_id: prevN.id,
-        target_node_id: currN.id,
-        edge_type: "shot_continuity",
-        sort_order: i,
-        config: {},
-      });
-    }
-  }
-
-  // Track 3 (y = 660): 下方视频与导出轨道
+  // Track 3 (y = 660): 下方 AI 视频与实拍素材混合轨道
   const maxMasterStack = Math.max(1, ...Array.from(shotStackCount.values()));
   const videoBaseY = maxMasterStack > 1 ? 320 + maxMasterStack * 255 + 85 : 660;
-  const videos = gs.nodes.filter((n) => n.node_type === "video_clip");
+  const videos = gs.nodes.filter((n) => n.node_type === "video_clip" || n.node_type === "live_footage");
   const vidStackByCol = new Map();
   let maxUsedCol = Math.max(nextUniqueCol - 1, 0);
 
@@ -1525,11 +1573,12 @@ export function renderVideoNodeGraph(hostEl, activeProj, projShots, projVars, pr
       <!-- 顶部画布工具栏 + 语义连线图例 -->
       <div class="node-graph-toolbar">
         <div class="flex-row flex-wrap" style="gap:8px;">
-          <span class="ws-badge ws-badge-gold">✦ 横向分镜节点画布 · v${Number(gs.revision || 1)}</span>
+          <span class="ws-badge ws-badge-gold">✦ 极简语义节点画布 · v${Number(gs.revision || 1)}</span>
           <button type="button" class="ws-btn ws-btn-crimson ws-btn-sm" id="ngAddVideoBtn">+ 新建视频节点</button>
-          <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="ngAddSceneBtn">+ 场景母版节点</button>
-          <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="ngAddAudioBtn">+ 新建音频节点</button>
-          <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="ngAutoLayoutBtn">⊞ 一键重排（横向分镜流）</button>
+          <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="ngAddLiveFootageBtn">+ 添加实拍素材</button>
+          <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="ngAddSceneBtn">+ 场景母版</button>
+          <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="ngAddAudioBtn">+ 音频节点</button>
+          <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="ngAutoLayoutBtn">⊞ 一键重排（三层横向流）</button>
         </div>
 
         <div class="flex-row flex-wrap" style="gap:6px;">
@@ -1552,7 +1601,7 @@ export function renderVideoNodeGraph(hostEl, activeProj, projShots, projVars, pr
         <div class="ng-legend-strip">
           <span class="ng-legend-item">
             <i class="ng-legend-line" style="border-top:2px solid #DEBA76;"></i>
-            <span>香槟金实线 = 人物锚定 / 分镜连贯</span>
+            <span>香槟金 = 人物 / 妆造继承</span>
           </span>
           <span class="ng-legend-item">
             <i class="ng-legend-line" style="border-top:2px dashed #F4EBDE;"></i>
@@ -1564,13 +1613,13 @@ export function renderVideoNodeGraph(hostEl, activeProj, projShots, projVars, pr
           </span>
           <span class="ng-legend-item">
             <i class="ng-legend-line" style="border-top:2px solid #9E1B24;"></i>
-            <span>朱红实线 = 首尾帧 / 续写 / 主轨入列</span>
+            <span>朱红实线 = 首尾帧 / 实拍换景 / FCP主轨</span>
           </span>
           <span class="ng-legend-item">
             <i class="ng-legend-line" style="border-top:2px dotted #B89C66;"></i>
             <span>淡金点线 = 音频轨</span>
           </span>
-          <span class="text-xxs text-muted" style="margin-left:auto;">点节点/连线展开右侧选图与生成 · 点连线 × 断开 · 空白拖拽平移</span>
+          <span class="text-xxs text-muted" style="margin-left:auto;">一镜一槽位 · 点分镜卡切换历史变体 · 点视频卡 5 帧 QA & Smart Trim</span>
         </div>
       </div>
 
@@ -1595,7 +1644,7 @@ export function renderVideoNodeGraph(hostEl, activeProj, projShots, projVars, pr
     </div>
   `;
 
-  // 首次渲染时自动适配视图（最小缩放不低于 0.75，保证卡片清晰可读）
+  // 首次渲染时自动适配视图（最小缩放不低于 0.72，保证卡片清晰可读）
   if (!gs.hasFittedInitial && gs.nodes.length > 0 && !gs.loading) {
     gs.hasFittedInitial = true;
     fitGraphToView(hostEl, gs);
@@ -1636,13 +1685,22 @@ function renderNodeCardHtml(node, gs, projShots, projVars, projJobs, activeProj 
     const unit = node.node_type === "model_ref" ? "视角" : node.node_type === "scene_ref" ? "场景" : "张";
     semanticBadgeHtml = `<span class="ws-badge ws-badge-gold" style="font-size:10px;padding:1px 7px;">${packLen} ${unit}</span>`;
     semanticBadgeHtml += `<span class="ws-badge" style="font-size:10px;padding:1px 7px;">默认选 ${pickedLen} 张</span>`;
+  } else if (node.node_type === "live_footage") {
+    semanticBadgeHtml = `<span class="ws-badge ws-badge-celadon" style="font-size:10px;padding:1px 7px;">实拍原片 · 零成本</span>`;
+    if (live.trimBounds) {
+      semanticBadgeHtml += `<span class="ws-badge mono" style="font-size:10px;padding:1px 6px;">✂ ${live.trimBounds.trimIn.toFixed(1)}-${live.trimBounds.trimOut.toFixed(1)}s</span>`;
+    }
   } else if (node.node_type === "video_clip") {
     const sem = inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, activeProj);
     semanticBadgeHtml = `<span class="ws-badge ${sem.badgeCls}" style="font-size:10px;padding:1px 7px;">${escHtml(sem.modeTitle.split("（")[0])}</span>`;
+    if (live.trimBounds?.hasCustomTrim) {
+      semanticBadgeHtml += `<span class="ws-badge mono" style="font-size:10px;padding:1px 6px;">✂ ${live.trimBounds.trimIn.toFixed(1)}-${live.trimBounds.trimOut.toFixed(1)}s</span>`;
+    }
     if (isRunning) {
       semanticBadgeHtml += `<span class="ws-badge ws-badge-warn" style="font-size:10px;padding:1px 7px;">● 生成中…</span>`;
     }
   } else if (node.node_type === "master_image") {
+    const takesNum = Number(live.takesCount || 0);
     if (isBlackFrame) {
       semanticBadgeHtml = `<span class="ws-badge ws-badge-err" style="font-size:10px;padding:1px 7px;">⚠ 黑帧拦截</span>`;
     } else if (live.status === "locked") {
@@ -1650,6 +1708,7 @@ function renderNodeCardHtml(node, gs, projShots, projVars, projJobs, activeProj 
     } else if (!live.thumbUrl) {
       semanticBadgeHtml = `<span class="ws-badge ws-badge-warn" style="font-size:10px;padding:1px 7px;">待生成母板</span>`;
     }
+    semanticBadgeHtml += `<span class="ws-badge ws-badge-gold mono" style="font-size:10px;padding:1px 7px;" title="点击节点在右侧切换历史变体">${takesNum} Takes</span>`;
   } else if (node.node_type === "fcp_output") {
     const seqCount = gs.edges.filter((e) => e.target_node_id === node.id && e.edge_type === "sequence_next").length;
     const audCount = gs.edges.filter((e) => e.target_node_id === node.id && e.edge_type === "audio_track").length;
@@ -1673,10 +1732,17 @@ function renderNodeCardHtml(node, gs, projShots, projVars, projJobs, activeProj 
         ${isBlackFrame ? `<div class="ng-thumb-qc-mask">QC 黑帧告警</div>` : ""}
       </div>`;
   } else if (live.mediaKind === "video" && live.thumbUrl) {
+    const playable = String(live.thumbUrl).startsWith("blob:") ? live.thumbUrl : toPlayableVideoUrl(live.thumbUrl);
     thumbHtml = `
       <div class="graph-node-thumb ng-thumb-placeholder">
-        <video data-src="${escHtml(toPlayableVideoUrl(live.thumbUrl))}" muted playsinline preload="none" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;"></video>
-        <div class="ng-thumb-play-pill">▶ 点击节点检视并播放</div>
+        <video data-src="${escHtml(playable)}" muted playsinline preload="none" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;"></video>
+        <div class="ng-thumb-play-pill">${node.node_type === "live_footage" ? "🎥 实拍原片 · 点此 5帧QA/裁切" : "▶ 点击检视 5帧QA/裁切"}</div>
+      </div>`;
+  } else if (node.node_type === "live_footage") {
+    thumbHtml = `
+      <div class="graph-node-thumb ng-thumb-placeholder">
+        <span class="text-xs" style="color:#9EE6CE;">🎥 实拍原片</span>
+        <span class="text-xxs text-muted">可直连 FCP 或 Aleph 2.0 换景</span>
       </div>`;
   } else if (node.node_type === "master_image") {
     thumbHtml = `
@@ -1870,6 +1936,8 @@ function renderInspectorHtml(node, edge, gs, activeProj, projShots, projVars, pr
   let inner = "";
   if (node.node_type === "video_clip") {
     inner = renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVars, projJobs);
+  } else if (node.node_type === "live_footage") {
+    inner = renderLiveFootageInspectorHtml(node, live, gs, activeProj, projShots, projVars, projJobs);
   } else if (node.node_type === "audio_clip") {
     inner = renderAudioInspectorHtml(node, live, gs);
   } else if (node.node_type === "master_image") {
@@ -1995,6 +2063,24 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
     </div>
   `;
 
+  const videoJobForQa =
+    live.entity ||
+    (live.r2Url
+      ? {
+          id: node.ref_id || node.id,
+          engine: activeModel,
+          output_r2_url: live.r2Url,
+          actual_duration_sec: activeDuration,
+          trim_in_sec: cfg.trim_in_sec ?? 0,
+          trim_out_sec: cfg.trim_out_sec ?? null,
+        }
+      : null);
+  const playableVidUrl = live.r2Url
+    ? String(live.r2Url).startsWith("blob:")
+      ? live.r2Url
+      : toPlayableVideoUrl(live.r2Url)
+    : "";
+
   return `
     <div class="stack-md">
       <div class="flex-row justify-between" style="gap:8px;">
@@ -2014,11 +2100,20 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
 
         ${
           sem.mode === "unwired"
-            ? `<div class="text-xs text-muted">请从上方分镜母板、视频或产品/场景参考节点的输出端口拖线至本节点的输入端口，系统将自动解析云端资产。</div>`
+            ? `<div class="text-xs text-muted">请从上方分镜槽位、实拍素材、视频或产品/场景参考节点的输出端口拖线至本节点的输入端口，系统将自动解析云端资产。</div>`
             : `<div class="stack-sm">
                 ${sem.firstNode ? renderSlotChip("首帧母板", sem.firstNode, sem.firstInfo, sem.firstEdge.id) : ""}
                 ${sem.lastNode ? renderSlotChip("尾帧母板", sem.lastNode, sem.lastInfo, sem.lastEdge.id) : ""}
-                ${sem.extendNode ? renderSlotChip("续写链路源视频", sem.extendNode, sem.extendInfo, sem.extendEdge.id) : ""}
+                ${
+                  sem.extendNode
+                    ? renderSlotChip(
+                        sem.extendNode.node_type === "live_footage" ? "实拍原片源视频（锁真品与手部）" : "续写链路源视频",
+                        sem.extendNode,
+                        sem.extendInfo,
+                        sem.extendEdge.id
+                      )
+                    : ""
+                }
                 ${sem.refInfos
                   .map((r) =>
                     renderSlotChip(
@@ -2035,13 +2130,21 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
       </div>
 
       ${
-        live.mediaKind === "video" && live.r2Url
+        live.mediaKind === "video" && playableVidUrl
           ? `<div class="ws-panel-subtle stack-sm">
               <div class="flex-row justify-between">
                 <span class="text-xxs text-gold">已成片预览 (${escHtml(live.entity?.engine || activeModel)})</span>
                 ${live.seed != null ? `<span class="ws-badge mono">Seed: ${escHtml(live.seed)}</span>` : ""}
               </div>
-              <video src="${escHtml(toPlayableVideoUrl(live.r2Url))}" controls playsinline preload="metadata" style="width:100%;max-height:220px;border-radius:8px;background:#0A0807;"></video>
+              <video id="ngInspectorVideoEl" src="${escHtml(playableVidUrl)}" crossorigin="anonymous" controls playsinline preload="metadata" style="width:100%;max-height:220px;border-radius:8px;background:#0A0807;"></video>
+              ${
+                videoJobForQa
+                  ? renderVideoQaAndTrimHtml(videoJobForQa, {
+                      targetVideoId: "ngInspectorVideoEl",
+                      posterUrl: sem.firstInfo?.thumbUrl ? toThumbUrl(sem.firstInfo.thumbUrl, 240) : "",
+                    })
+                  : ""
+              }
             </div>`
           : ""
       }
@@ -2225,11 +2328,81 @@ function renderAudioInspectorHtml(node, live) {
   `;
 }
 
+function renderLiveFootageInspectorHtml(node, live, gs, activeProj, projShots) {
+  const cfg = node.config || {};
+  const playableUrl = live.r2Url
+    ? String(live.r2Url).startsWith("blob:")
+      ? live.r2Url
+      : toPlayableVideoUrl(live.r2Url)
+    : "";
+  const activeShotId = cfg.shot_id || live.entity?.shot_id || "";
+  const fcpNode = gs.nodes.find((n) => n.node_type === "fcp_output");
+  const isLinkedFcp = fcpNode
+    ? gs.edges.some((e) => e.source_node_id === node.id && e.target_node_id === fcpNode.id && e.edge_type === "sequence_next")
+    : false;
+
+  return `
+    <div class="stack-md">
+      <div class="flex-row justify-between" style="gap:8px;">
+        <div style="min-width:0;">
+          <div class="text-xxs text-muted">桌面实拍原片 · 实拍混合管线</div>
+          <h4 style="font-size:15px;" class="text-ivory">${escHtml(node.label)}</h4>
+        </div>
+        <span class="ws-badge ws-badge-celadon">live:camera</span>
+      </div>
+
+      ${
+        playableUrl
+          ? `<div class="ws-panel-subtle stack-sm">
+              <div class="flex-row justify-between">
+                <span class="text-xxs text-gold">实拍原片预览（HTTP Range 秒开拖动）</span>
+                <span class="ws-badge mono">$0.00</span>
+              </div>
+              <video id="ngLiveFootageVideoEl" src="${escHtml(playableUrl)}" crossorigin="anonymous" controls playsinline preload="metadata" style="width:100%;max-height:220px;border-radius:8px;background:#0A0807;"></video>
+              ${renderVideoQaAndTrimHtml(live.entity, { targetVideoId: "ngLiveFootageVideoEl" })}
+            </div>`
+          : `<div class="ws-panel-subtle text-xs text-muted">暂无可播放实拍视频流。</div>`
+      }
+
+      <div class="ws-panel-subtle stack-sm">
+        <div class="text-xs text-gold" style="font-weight:600;">实拍混合管线一键接入</div>
+        <div class="text-xxs text-muted">
+          实拍原片 100% 锁死真实产品比例与手部物理动作：可直接进入 FCP 主轨，或接入 <b>Runway Aleph 2.0</b> 仅替换背景为定稿 SCN-01 3200K 光感。
+        </div>
+        <div>
+          <label class="ws-label">归属分镜（可选，用于 FCP 对齐）</label>
+          <select id="ngLiveShotSelect" class="ws-select" style="font-size:12px;">
+            <option value="">独立实拍插片（不绑定固定分镜）</option>
+            ${projShots
+              .map(
+                (s) =>
+                  `<option value="${escHtml(s.id)}" ${s.id === activeShotId ? "selected" : ""}>${escHtml(s.code)} · ${escHtml(s.title.slice(0, 26))}</option>`
+              )
+              .join("")}
+          </select>
+        </div>
+        <div class="stack-sm">
+          <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="ngLiveToFcpBtn" ${isLinkedFcp ? "disabled" : ""}>
+            ${isLinkedFcp ? "✓ 已接入 FCP 主轨时间轴" : "→ 直连 FCP 主轨（按 Smart Trim 导出）"}
+          </button>
+          <button type="button" class="ws-btn ws-btn-crimson ws-btn-sm" id="ngLiveToAlephBtn">
+            ✦ 一键接入 Aleph 2.0 换景节点（自动挂载 SCN-01 场景）
+          </button>
+          <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" id="ngDeleteNodeBtn" style="color:var(--ws-rose);">
+            移除此实拍节点
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderMasterInspectorHtml(node, live, gs, activeProj, projShots, projVars, projJobs) {
   const v = live.entity;
   const cfg = node.config || {};
   const isBlack = live.qcStatus === "black_frame";
   const isWarn = live.qcStatus === "warning";
+  const shotVars = Array.isArray(live.shotVars) ? live.shotVars : [];
 
   const previewAgg = aggregateIncomingRefsForMaster(node, gs, activeProj, projShots, projVars, projJobs, 4);
   const defaultEngine = previewAgg.allRefs.length >= 2 ? "fal:flux-kontext-multi" : "fal:flux-kontext";
@@ -2251,7 +2424,7 @@ function renderMasterInspectorHtml(node, live, gs, activeProj, projShots, projVa
     <div class="stack-md">
       <div class="flex-row justify-between" style="gap:8px;">
         <div style="min-width:0;">
-          <div class="text-xxs text-muted">分镜母板节点 · 4 语义参考输入</div>
+          <div class="text-xxs text-muted">一镜一槽位 · 4 语义参考输入</div>
           <h4 style="font-size:15px;" class="text-ivory">${escHtml(node.label)}</h4>
         </div>
         <span class="cost-pill" id="ngMasterCostPill">预估 $${totalCost.toFixed(2)}</span>
@@ -2274,7 +2447,38 @@ function renderMasterInspectorHtml(node, live, gs, activeProj, projShots, projVa
       ${
         live.thumbUrl
           ? `<div style="border-radius:10px;overflow:hidden;border:1px solid var(--ws-border);background:#0D0B0A;">
-              <img src="${escHtml(toThumbUrl(live.thumbUrl, 600))}" alt="${escHtml(node.label)}" style="width:100%;max-height:210px;object-fit:contain;display:block;" />
+              <img src="${escHtml(toThumbUrl(live.thumbUrl, 600))}" alt="${escHtml(node.label)}" style="width:100%;max-height:200px;object-fit:contain;display:block;" />
+            </div>`
+          : ""
+      }
+
+      <!-- 历史候选变体收纳与切换（一镜一槽位去噪） -->
+      ${
+        shotVars.length > 0
+          ? `<div class="ws-panel-subtle stack-sm">
+              <div class="flex-row justify-between">
+                <span class="text-xs text-gold" style="font-weight:600;">历史候选变体切换（${shotVars.length} Takes）</span>
+                ${
+                  v?.id && v.status !== "locked"
+                    ? `<button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="ngQuickLockVarBtn" data-var-id="${escHtml(v.id)}" style="padding:2px 8px;font-size:11px;">★ 锁定当前版</button>`
+                    : `<span class="ws-badge ws-badge-ok" style="font-size:10px;">★ 已定稿</span>`
+                }
+              </div>
+              <div class="ng-takes-strip">
+                ${shotVars
+                  .map((sv) => {
+                    const isCur = sv.id === (v?.id || node.ref_id);
+                    return `
+                      <button type="button"
+                              class="ng-take-thumb ${isCur ? "is-active" : ""} ${sv.status === "locked" ? "is-locked" : ""}"
+                              data-ng-switch-take="${escHtml(sv.id)}"
+                              title="切换至 v${sv.version}${sv.status === "locked" ? " (已定稿)" : ""} · ${escHtml(sv.tweak_note || "")}">
+                        <img src="${escHtml(toThumbUrl(sv.r2_url, 180))}" alt="v${sv.version}" loading="lazy" />
+                        <span class="ng-take-badge">v${sv.version}${sv.status === "locked" ? " ★" : ""}</span>
+                      </button>`;
+                  })
+                  .join("")}
+              </div>
             </div>`
           : ""
       }
@@ -2730,6 +2934,288 @@ function bindGraphInteractions(hostEl, activeProj, projShots, projVars, projJobs
   };
 
   // ==================== 工具栏动作 ====================
+  const createLiveFootageNode = async (jobObj, labelOverride = "") => {
+    const existingLives = gs.nodes.filter((n) => n.node_type === "live_footage");
+    const shotIdx = jobObj.shot_id
+      ? projShots.findIndex((s) => s.id === jobObj.shot_id)
+      : -1;
+    const colX = shotIdx >= 0 ? 60 + shotIdx * 340 : 60 + existingLives.length * 340;
+    const newId = `node_${activeProj.id}_live_${jobObj.id}`;
+    const existing = gs.nodes.find((n) => n.id === newId || (jobObj.id && n.ref_id === jobObj.id));
+    if (existing) {
+      gs.selectedEdgeId = null;
+      gs.selectedNodeId = existing.id;
+      state.uiPrefs.graphInspectorOpen = true;
+      rerender();
+      return;
+    }
+    const newNode = {
+      id: newId,
+      project_id: activeProj.id,
+      node_type: "live_footage",
+      ref_id: jobObj.id,
+      label: labelOverride || `实拍 · ${jobObj.shot_code || jobObj.prompt?.slice(0, 14) || "原片"}`,
+      pos_x: colX,
+      pos_y: 660,
+      config: {
+        shot_id: jobObj.shot_id || "",
+        shot_code: jobObj.shot_code || "LIVE",
+        engine: "live:camera",
+        duration: Number(jobObj.actual_duration_sec || 5),
+        trim_in_sec: Number(jobObj.trim_in_sec ?? 0),
+        trim_out_sec: jobObj.trim_out_sec != null ? Number(jobObj.trim_out_sec) : Number(jobObj.actual_duration_sec || 5),
+        output_r2_url: jobObj.output_r2_url || "",
+        prompt: jobObj.prompt || labelOverride || "桌面实拍原片",
+        status: "SUCCEEDED",
+      },
+    };
+    gs.nodes.push(newNode);
+    gs.selectedEdgeId = null;
+    gs.selectedNodeId = newId;
+    state.uiPrefs.graphInspectorOpen = true;
+    gs.unsaved = true;
+    rerender();
+    await persistGraph(activeProj, gs, true, hostEl);
+    rerender();
+  };
+
+  hostEl.querySelector("#ngAddLiveFootageBtn")?.addEventListener("click", () => {
+    const existingLiveJobs = (state.jobs || []).filter(
+      (j) => j.project_id === activeProj.id && (j.engine === "live:camera" || j.job_type === "live_footage")
+    );
+    document.getElementById("wsLiveFootageModal")?.remove();
+    const modal = document.createElement("div");
+    modal.id = "wsLiveFootageModal";
+    modal.className = "drawer-backdrop";
+    modal.style.zIndex = "85";
+    modal.innerHTML = `
+      <div class="modal-center stack-md" style="max-width:540px;">
+        <div class="flex-row justify-between">
+          <div>
+            <div class="text-xxs text-gold">实拍混合管线 · live:camera → FCP / Aleph 2.0</div>
+            <h3 style="font-size:16px;margin-top:2px;">添加桌面实拍原片（.mp4 / .mov）</h3>
+          </div>
+          <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" id="lfCloseBtn">✕</button>
+        </div>
+
+        <div class="ws-panel-subtle stack-sm">
+          <div class="text-xs text-ivory" style="font-weight:600;">方式一：上传本地实拍视频直存 R2</div>
+          <input type="file" id="lfFileInput" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" class="ws-input" style="padding:8px;" />
+          <div class="ws-grid-2" style="gap:8px;">
+            <div>
+              <label class="ws-label">实拍片段标题</label>
+              <input type="text" id="lfTitleInput" class="ws-input" placeholder="如：M-S2 真品抽拉桌面实拍" />
+            </div>
+            <div>
+              <label class="ws-label">归属分镜（可选）</label>
+              <select id="lfShotSelect" class="ws-select">
+                <option value="">独立实拍插片</option>
+                ${projShots
+                  .map((s) => `<option value="${escHtml(s.id)}">${escHtml(s.code)} · ${escHtml(s.title.slice(0, 22))}</option>`)
+                  .join("")}
+              </select>
+            </div>
+          </div>
+          <div class="flex-row justify-between" style="gap:8px;margin-top:4px;">
+            <span class="text-xxs text-muted" id="lfUploadHint">支持手机/相机 .mp4 / .mov（最大 95MB），上传后自动支持 5 帧 QA、Smart Trim 与 Aleph 2.0 换景</span>
+            <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="lfUploadSubmitBtn">⬆ 上传并加入画布</button>
+          </div>
+        </div>
+
+        ${
+          existingLiveJobs.length > 0
+            ? `<div class="ws-panel-subtle stack-sm">
+                <div class="text-xs text-gold" style="font-weight:600;">方式二：从本项目已传实拍库快速加入（${existingLiveJobs.length}）</div>
+                <div class="stack-sm" style="max-height:150px;overflow:auto;">
+                  ${existingLiveJobs
+                    .map(
+                      (lj) => `
+                      <div class="flex-row justify-between text-xs" style="padding:4px 0;border-bottom:1px dashed var(--ws-border);">
+                        <span class="text-ivory">🎥 ${escHtml(lj.prompt || lj.id)} (${escHtml(lj.shot_code || "LIVE")})</span>
+                        <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" data-lf-pick-job="${escHtml(lj.id)}">+ 加入画布</button>
+                      </div>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+
+        ${
+          !state.cloudMode
+            ? `<div class="flex-row justify-between text-xxs text-muted" style="border-top:1px solid var(--ws-border);padding-top:8px;">
+                <span>当前为本地演示模式，也可一键创建演示实拍节点测试 Aleph 2.0 换景与 Smart Trim。</span>
+                <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="lfCreateDemoBtn">+ 创建演示实拍节点</button>
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    const closeModal = () => modal.remove();
+    modal.querySelector("#lfCloseBtn")?.addEventListener("click", closeModal);
+    modal.addEventListener("click", (ev) => {
+      if (ev.target === modal) closeModal();
+    });
+
+    modal.querySelectorAll("[data-lf-pick-job]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const jid = btn.dataset.lfPickJob;
+        const jobObj = existingLiveJobs.find((x) => x.id === jid);
+        if (!jobObj) return;
+        closeModal();
+        await createLiveFootageNode(jobObj);
+        showToast("已将实拍素材加入画布，可直连 FCP 或接入 Aleph 2.0 换景", "success");
+      });
+    });
+
+    modal.querySelector("#lfCreateDemoBtn")?.addEventListener("click", async () => {
+      const shotId = modal.querySelector("#lfShotSelect")?.value || projShots[1]?.id || "";
+      const shotObj = projShots.find((s) => s.id === shotId);
+      const title = (modal.querySelector("#lfTitleInput")?.value || "").trim() || "M-S2 桌面真品抽拉实拍.mov";
+      const demoJob = {
+        id: genId("job_live"),
+        project_id: activeProj.id,
+        shot_id: shotId,
+        shot_code: shotObj?.code || "M-S2",
+        job_type: "live_footage",
+        engine: "live:camera",
+        prompt: title,
+        status: "SUCCEEDED",
+        qc_status: "ok",
+        take_role: "candidate",
+        output_r2_url: "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/footage/WS-LIP-001/B02-B2_v3/demo_pullout.mp4",
+        actual_duration_sec: 5.0,
+        trim_in_sec: 0,
+        trim_out_sec: 2.5,
+        estimated_cost_usd: 0,
+        manual_override: 1,
+        created_by: state.user?.username || "chris",
+        created_at: new Date().toISOString(),
+      };
+      state.jobs.push(demoJob);
+      saveLocalDemoStore();
+      closeModal();
+      await createLiveFootageNode(demoJob, `实拍 · ${title}`);
+      showToast("已创建演示实拍原片节点，可直接体验 5 帧 QA、Smart Trim 与 Aleph 2.0 换景", "success");
+    });
+
+    modal.querySelector("#lfUploadSubmitBtn")?.addEventListener("click", async () => {
+      const fileInput = modal.querySelector("#lfFileInput");
+      const file = fileInput?.files?.[0];
+      if (!file) return showToast("请先选择一条 .mp4 / .mov 实拍视频文件", "error");
+
+      const shotId = modal.querySelector("#lfShotSelect")?.value || "";
+      const shotObj = projShots.find((s) => s.id === shotId);
+      const title = (modal.querySelector("#lfTitleInput")?.value || "").trim() || file.name.replace(/\.[^.]+$/, "");
+      const submitBtn = modal.querySelector("#lfUploadSubmitBtn");
+      const hintEl = modal.querySelector("#lfUploadHint");
+
+      // 本地探测视频真实时长
+      let detectedDur = 5.0;
+      const localObjUrl = URL.createObjectURL(file);
+      try {
+        detectedDur = await new Promise((resolve) => {
+          const v = document.createElement("video");
+          v.preload = "metadata";
+          const t = setTimeout(() => resolve(5.0), 3000);
+          v.onloadedmetadata = () => {
+            clearTimeout(t);
+            resolve(Number.isFinite(v.duration) && v.duration > 0.2 ? +v.duration.toFixed(2) : 5.0);
+          };
+          v.onerror = () => {
+            clearTimeout(t);
+            resolve(5.0);
+          };
+          v.src = localObjUrl;
+        });
+      } catch {}
+
+      if (!state.cloudMode) {
+        const localJob = {
+          id: genId("job_live"),
+          project_id: activeProj.id,
+          shot_id: shotId,
+          shot_code: shotObj?.code || "LIVE",
+          job_type: "live_footage",
+          engine: "live:camera",
+          prompt: title,
+          status: "SUCCEEDED",
+          qc_status: "ok",
+          take_role: "candidate",
+          output_r2_url: localObjUrl,
+          actual_duration_sec: detectedDur,
+          trim_in_sec: 0,
+          trim_out_sec: detectedDur,
+          estimated_cost_usd: 0,
+          manual_override: 1,
+          created_by: state.user?.username || "chris",
+          created_at: new Date().toISOString(),
+        };
+        state.jobs.push(localJob);
+        closeModal();
+        await createLiveFootageNode(localJob, `实拍 · ${title}`);
+        showToast(`已在本地演示模式载入实拍原片「${title}」（${detectedDur}s）`, "success");
+        return;
+      }
+
+      URL.revokeObjectURL(localObjUrl);
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "正在上传至 R2…";
+      }
+      if (hintEl) hintEl.textContent = `正在上传 ${(file.size / 1024 / 1024).toFixed(2)} MB 实拍原片至望舒 R2 存储桶…`;
+
+      try {
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("project_id", activeProj.id);
+        formData.append("sku_id", activeProj.sku_id || "WS-LIP-001");
+        if (shotId) formData.append("shot_id", shotId);
+        formData.append("title", title);
+        formData.append("duration_sec", String(detectedDur));
+
+        const headers = {};
+        if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
+        const resp = await fetch("/api/footage/upload", {
+          method: "POST",
+          headers,
+          body: formData,
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.ok === false) {
+          throw new Error(data.error || `上传失败 (${resp.status})`);
+        }
+        const createdJob = data.job || {
+          id: data.job_id,
+          project_id: activeProj.id,
+          shot_id: shotId,
+          shot_code: shotObj?.code || "LIVE",
+          job_type: "live_footage",
+          engine: "live:camera",
+          prompt: title,
+          status: "SUCCEEDED",
+          qc_status: "ok",
+          output_r2_url: data.r2_url,
+          actual_duration_sec: detectedDur,
+          trim_in_sec: 0,
+          trim_out_sec: detectedDur,
+        };
+        state.jobs.push(createdJob);
+        closeModal();
+        await createLiveFootageNode(createdJob, `实拍 · ${title}`);
+        showToast(`实拍原片「${title}」已归档 R2 并加入画布`, "success");
+      } catch (err) {
+        showToast(err.message || "实拍视频上传失败", "error");
+        if (submitBtn && submitBtn.isConnected) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "⬆ 上传并加入画布";
+        }
+      }
+    });
+  });
+
   hostEl.querySelector("#ngAddSceneBtn")?.addEventListener("click", async () => {
     const existingScene = gs.nodes.find((n) => n.node_type === "scene_ref");
     if (existingScene) {
@@ -3328,8 +3814,149 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
     });
   }
 
+  // -------------------- 0B. 实拍原片节点事件 (live_footage) --------------------
+  if (node.node_type === "live_footage") {
+    const liveInfo = resolveNodeLiveInfo(node, projShots, projVars, projJobs, gs, activeProj);
+    const qaRoot = hostEl.querySelector("#ngInspector [data-qa-trim-root]");
+    if (qaRoot && liveInfo.entity) {
+      mountVideoQaAndTrim(qaRoot, {
+        job: liveInfo.entity,
+        videoEl: hostEl.querySelector("#ngLiveFootageVideoEl"),
+        autoExtract: true,
+        onSaved: async ({ trimIn, trimOut }) => {
+          node.config.trim_in_sec = trimIn;
+          node.config.trim_out_sec = trimOut;
+          gs.unsaved = true;
+          await persistGraph(activeProj, gs, true, hostEl);
+          rerender();
+        },
+      });
+    }
+
+    hostEl.querySelector("#ngLiveShotSelect")?.addEventListener("change", async (e) => {
+      const sid = e.target.value;
+      const sh = projShots.find((s) => s.id === sid);
+      node.config.shot_id = sid;
+      node.config.shot_code = sh?.code || "LIVE";
+      if (liveInfo.entity) {
+        liveInfo.entity.shot_id = sid;
+        liveInfo.entity.shot_code = sh?.code || "LIVE";
+      }
+      gs.unsaved = true;
+      await persistGraph(activeProj, gs, true, hostEl);
+      rerender();
+    });
+
+    hostEl.querySelector("#ngLiveToFcpBtn")?.addEventListener("click", async () => {
+      const fcpNode = gs.nodes.find((n) => n.node_type === "fcp_output");
+      if (!fcpNode) return showToast("当前画布缺少 FCP 导出节点", "error");
+      const exists = gs.edges.some(
+        (e) => e.source_node_id === node.id && e.target_node_id === fcpNode.id && e.edge_type === "sequence_next"
+      );
+      if (exists) return showToast("该实拍原片已连入 FCP 主轨", "info");
+      const seqCount = gs.edges.filter((e) => e.target_node_id === fcpNode.id && e.edge_type === "sequence_next").length;
+      gs.edges.push({
+        id: genId(`edge_${activeProj.id}`),
+        project_id: activeProj.id,
+        source_node_id: node.id,
+        target_node_id: fcpNode.id,
+        edge_type: "sequence_next",
+        sort_order: seqCount + 1,
+        config: {},
+      });
+      gs.unsaved = true;
+      rerender();
+      await persistGraph(activeProj, gs, true, hostEl);
+      rerender();
+      showToast("已将实拍原片直连入 FCP 主轨，导出时将严格按 Smart Trim 区间裁切", "success");
+    });
+
+    hostEl.querySelector("#ngLiveToAlephBtn")?.addEventListener("click", async () => {
+      const alephId = genId(`node_${activeProj.id}_aleph`);
+      const sceneNode = gs.nodes.find((n) => n.node_type === "scene_ref");
+      const alephNode = {
+        id: alephId,
+        project_id: activeProj.id,
+        node_type: "video_clip",
+        ref_id: "",
+        label: `Aleph 2.0 实拍换景 · ${node.config?.shot_code || "LIVE"}`,
+        pos_x: Math.round(node.pos_x + 320),
+        pos_y: Math.round(node.pos_y),
+        config: {
+          shot_id: node.config?.shot_id || projShots[0]?.id || "",
+          engine: "runway:aleph2",
+          duration: 5,
+          prompt:
+            "Keep the exact real WangShu WS-LIP-001 lipstick geometry, porcelain square tube proportions, gold finial reflections, and natural hand motion 100% locked. Replace only the background environment with the honed warm travertine theater vestibule and 3200K golden wall-sconce cinematic lighting.",
+          seed: null,
+          status: "DRAFT",
+          job_ids: [],
+        },
+      };
+      gs.nodes.push(alephNode);
+      gs.edges.push({
+        id: genId(`edge_${activeProj.id}`),
+        project_id: activeProj.id,
+        source_node_id: node.id,
+        target_node_id: alephId,
+        edge_type: "extend_from",
+        sort_order: 1,
+        config: {},
+      });
+      if (sceneNode) {
+        gs.edges.push({
+          id: genId(`edge_${activeProj.id}`),
+          project_id: activeProj.id,
+          source_node_id: sceneNode.id,
+          target_node_id: alephId,
+          edge_type: "scene_ref",
+          sort_order: 1,
+          config: {},
+        });
+      }
+      gs.selectedEdgeId = null;
+      gs.selectedNodeId = alephId;
+      state.uiPrefs.graphInspectorOpen = true;
+      gs.unsaved = true;
+      rerender();
+      await persistGraph(activeProj, gs, true, hostEl);
+      rerender();
+      showToast(
+        sceneNode
+          ? "已创建 Aleph 2.0 换景节点并自动接通实拍原片 + SCN-01 场景母版"
+          : "已创建 Aleph 2.0 节点，请从场景母版拖线接入「SKU/场景参考」端口",
+        "success"
+      );
+    });
+  }
+
   // -------------------- A. 视频衔接节点事件 --------------------
   if (node.node_type === "video_clip") {
+    const liveVidInfo = resolveNodeLiveInfo(node, projShots, projVars, projJobs, gs, activeProj);
+    const vidQaRoot = hostEl.querySelector("#ngInspector [data-qa-trim-root]");
+    if (vidQaRoot && (liveVidInfo.entity || liveVidInfo.r2Url)) {
+      const qaJob = liveVidInfo.entity || {
+        id: node.ref_id || node.id,
+        engine: node.config.engine || "runway:gen4.5",
+        output_r2_url: liveVidInfo.r2Url,
+        actual_duration_sec: node.config.duration || 5,
+        trim_in_sec: node.config.trim_in_sec ?? 0,
+        trim_out_sec: node.config.trim_out_sec ?? null,
+      };
+      mountVideoQaAndTrim(vidQaRoot, {
+        job: qaJob,
+        videoEl: hostEl.querySelector("#ngInspectorVideoEl"),
+        autoExtract: true,
+        onSaved: async ({ trimIn, trimOut }) => {
+          node.config.trim_in_sec = trimIn;
+          node.config.trim_out_sec = trimOut;
+          gs.unsaved = true;
+          await persistGraph(activeProj, gs, true, hostEl);
+          rerender();
+        },
+      });
+    }
+
     const updateLiveCostUi = () => {
       const pill = hostEl.querySelector("#ngLiveCostPill");
       if (!pill) return;
@@ -3666,8 +4293,66 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
     });
   }
 
-  // -------------------- C. 视觉母板节点：多参考聚合生成 / 重绘 / 黑帧安全改写 --------------------
+  // -------------------- C. 视觉母板节点：历史变体切换 / 多参考聚合生成 / 重绘 / 黑帧安全改写 --------------------
   if (node.node_type === "master_image") {
+    hostEl.querySelectorAll("[data-ng-switch-take]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const vid = btn.dataset.ngSwitchTake;
+        const pickedVar = projVars.find((x) => x.id === vid) || state.variants.find((x) => x.id === vid);
+        if (!pickedVar) return;
+        const shotObj = projShots.find((s) => s.id === pickedVar.shot_id);
+        node.ref_id = pickedVar.id;
+        node.label = `${shotObj?.code || node.config?.shot_code || "分镜"} v${pickedVar.version}${pickedVar.status === "locked" ? " ★" : ""}`;
+        node.config = {
+          ...(node.config || {}),
+          version: pickedVar.version,
+          thumb_url: pickedVar.r2_url || "",
+          r2_url: pickedVar.r2_url || "",
+          status: pickedVar.status || "candidate",
+          seed: pickedVar.seed ?? null,
+          qc_status: pickedVar.qc_status || "ok",
+          prompt: pickedVar.prompt || node.config?.prompt || "",
+        };
+        gs.dirtyNodeIds.add(node.id);
+        gs.unsaved = true;
+        rerender();
+        await persistGraph(activeProj, gs, true, hostEl);
+        rerender();
+        showToast(`已切换本槽位至 v${pickedVar.version}`, "info");
+      });
+    });
+
+    hostEl.querySelector("#ngQuickLockVarBtn")?.addEventListener("click", async (e) => {
+      const vid = e.currentTarget.dataset.varId;
+      if (!vid) return;
+      const targetVar = projVars.find((x) => x.id === vid) || state.variants.find((x) => x.id === vid);
+      if (!targetVar) return;
+      try {
+        if (state.cloudMode) {
+          await apiCall("/variants/status", "POST", { variant_id: vid, status: "locked" });
+        }
+        state.variants.forEach((sv) => {
+          if (sv.shot_id === targetVar.shot_id) {
+            if (sv.id === vid) {
+              sv.status = "locked";
+              sv.manual_override = 1;
+              sv.locked_by = state.user?.username || "chris";
+            } else if (sv.status === "locked") {
+              sv.status = "candidate";
+            }
+          }
+        });
+        node.label = `${node.config?.shot_code || targetVar.shot_code || "分镜"} v${targetVar.version} ★`;
+        node.config = { ...(node.config || {}), status: "locked", manual_override: 1 };
+        if (!state.cloudMode) saveLocalDemoStore();
+        await persistGraph(activeProj, gs, true, hostEl);
+        showToast(`已将 ${node.label} 锁定为本镜定稿母板`, "success");
+        rerender();
+      } catch (err) {
+        showToast(err.message || "定稿失败", "error");
+      }
+    });
+
     hostEl.querySelector("#ngMasterEngineSelect")?.addEventListener("change", (e) => {
       node.config.gen_engine = e.target.value;
       rerender();
@@ -3767,7 +4452,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         btn.textContent = "正在提交云端多参考生图…";
       }
       try {
-        const hasSkuEdge = agg.bySlot.some((s) => s.key === "sku" && s.items.length > 0);
+        const hasSkuEdge = agg.bySlot.some((s) => s.port === "sku" && s.items.length > 0);
         await apiCall("/generate", "POST", {
           provider_id: imgEngine,
           shootout_providers: shootoutProviders,

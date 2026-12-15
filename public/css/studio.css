@@ -2969,4 +2969,154 @@ a:hover {
   padding: 1px 2px;
 }
 
+/* ==========================================================================
+   WangShu Creative OS v3.5 — 5 帧视觉 QA 条、Smart Trim 裁切器 & 一镜一槽位历史变体条
+   ========================================================================== */
+
+.ng-takes-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.ng-take-thumb {
+  position: relative;
+  flex: 0 0 68px;
+  height: 92px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1.5px solid var(--ws-border);
+  background: #0D0B0A;
+  padding: 0;
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.14s ease;
+}
+.ng-take-thumb:hover {
+  border-color: rgba(222, 186, 118, 0.65);
+  transform: translateY(-1px);
+}
+.ng-take-thumb.is-active {
+  border-color: var(--ws-gold);
+  box-shadow: 0 0 0 2px rgba(222, 186, 118, 0.35);
+}
+.ng-take-thumb.is-locked {
+  border-color: #4AD196;
+}
+.ng-take-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ng-take-badge {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 2px 4px;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+  background: rgba(16, 13, 11, 0.84);
+  color: var(--ws-ivory);
+}
+
+.ws-qa-trim-panel {
+  border: 1px solid var(--ws-border);
+  border-radius: 10px;
+  background: rgba(14, 11, 9, 0.72);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ws-qa-trim-panel.is-compact {
+  padding: 7px 8px;
+}
+
+.ws-qa-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+.ws-qa-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid var(--ws-border-strong);
+  background: #0B0908;
+  padding: 0;
+  cursor: pointer;
+  color: inherit;
+  transition: border-color 0.15s ease, opacity 0.15s ease, transform 0.12s ease;
+}
+.ws-qa-frame:hover {
+  border-color: var(--ws-gold);
+  transform: translateY(-1px);
+}
+.ws-qa-frame.is-active {
+  border-color: var(--ws-gold);
+  box-shadow: 0 0 0 1.5px rgba(222, 186, 118, 0.45);
+}
+.ws-qa-frame.is-trimmed-out {
+  opacity: 0.36;
+  filter: grayscale(0.75);
+}
+.ws-qa-frame-thumb {
+  width: 100%;
+  height: 62px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #120F0D;
+  overflow: hidden;
+}
+.ws-qa-frame-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ws-qa-loading {
+  font-size: 10px;
+  color: var(--ws-muted);
+}
+.ws-qa-time {
+  font-size: 9.5px;
+  line-height: 1.3;
+  padding: 2px 2px;
+  text-align: center;
+  color: var(--ws-ivory-muted);
+  background: rgba(16, 13, 11, 0.9);
+}
+
+.ws-trim-box {
+  border-top: 1px dashed var(--ws-border);
+  padding-top: 7px;
+}
+.ws-trim-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ws-trim-field {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 54px;
+  align-items: center;
+  gap: 6px;
+}
+.ws-trim-range {
+  width: 100%;
+  accent-color: #DEBA76;
+  cursor: pointer;
+}
+.ws-trim-num {
+  padding: 3px 6px !important;
+  font-size: 11px !important;
+  text-align: center;
+}
+
+
 

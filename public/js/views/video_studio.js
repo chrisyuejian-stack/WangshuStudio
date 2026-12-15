@@ -31,6 +31,11 @@ import {
   attachMediaHealthProbes,
 } from "../state.js";
 import { renderVideoNodeGraph, focusGraphTarget, applyLiveGraphSnapshot } from "./video_node_graph.js";
+import {
+  renderVideoQaAndTrimHtml,
+  mountVideoQaAndTrim,
+  getJobTrimBounds,
+} from "../video_qa_strip.js";
 
 const ACTION_TYPE_LABELS = {
   storyboard_publish: "发布分镜",
@@ -84,6 +89,8 @@ function isVideoJob(job) {
   const jt = String(job?.job_type || "");
   const eng = String(job?.engine || "");
   return (
+    jt === "live_footage" ||
+    eng === "live:camera" ||
     jt.startsWith("runway") ||
     jt === "video_i2v" ||
     jt === "video_flf" ||
@@ -103,10 +110,11 @@ function isAudioJob(job) {
 }
 
 function isSucceededVideoTake(job) {
+  const u = String(job?.output_r2_url || "");
   return (
     job?.status === "SUCCEEDED" &&
-    Boolean(job?.output_r2_url) &&
-    /\.(mp4|mov|webm)(\?|$)/i.test(String(job.output_r2_url))
+    Boolean(u) &&
+    (/\.(mp4|mov|webm)(\?|$)/i.test(u) || u.startsWith("blob:"))
   );
 }
 
@@ -1177,18 +1185,36 @@ function renderCardsBodyHtml(activeProj, sku, projShots, projVars, projJobs, sku
                                         <div class="text-xxs text-muted line-clamp-2">${escHtml(vj.prompt)}</div>
                                         ${
                                           isMediaVideo
-                                            ? `<div class="stack-sm">
+                                            ? (() => {
+                                                const tb = getJobTrimBounds(vj);
+                                                return `<div class="stack-sm">
                                                 <div class="ws-grid-3" style="gap:4px;">
                                                   <button type="button" class="ws-btn ws-btn-sm ${role === "primary" ? "ws-btn-gold" : "ws-btn-surface"}" data-set-take-role="primary" data-job-id="${escHtml(vj.id)}">★ 主选</button>
                                                   <button type="button" class="ws-btn ws-btn-sm ${role === "audition" ? "ws-btn-gold" : "ws-btn-ghost"}" data-set-take-role="audition" data-job-id="${escHtml(vj.id)}">◎ 试演</button>
                                                   <button type="button" class="ws-btn ws-btn-sm ${role === "candidate" ? "ws-btn-surface" : "ws-btn-ghost"}" data-set-take-role="candidate" data-job-id="${escHtml(vj.id)}">候选</button>
                                                 </div>
-                                                <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" style="width:100%;"
-                                                  data-extract-frame-job="${escHtml(vj.id)}"
-                                                  data-shot-id="${escHtml(shot.id)}">
-                                                  📸 截取当前帧为新母板（直存 R2 & 入画布）
-                                                </button>
-                                              </div>`
+                                                <div class="flex-row" style="gap:4px;">
+                                                  <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" style="flex:1;"
+                                                    data-toggle-take-qa="${escHtml(vj.id)}"
+                                                    data-qa-video-id="takeVid_${escHtml(vj.id)}">
+                                                    🎞 5帧QA与裁切${tb.hasCustomTrim ? ` (${tb.trimIn.toFixed(1)}-${tb.trimOut.toFixed(1)}s)` : ""}
+                                                  </button>
+                                                  <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost"
+                                                    data-extract-frame-job="${escHtml(vj.id)}"
+                                                    data-shot-id="${escHtml(shot.id)}"
+                                                    title="截取当前帧为新母板并直存 R2">
+                                                    📸 截帧
+                                                  </button>
+                                                </div>
+                                                <div class="hidden" data-take-qa-panel="${escHtml(vj.id)}">
+                                                  ${renderVideoQaAndTrimHtml(vj, {
+                                                    compact: true,
+                                                    targetVideoId: `takeVid_${vj.id}`,
+                                                    posterUrl,
+                                                  })}
+                                                </div>
+                                              </div>`;
+                                              })()
                                             : ""
                                         }
                                       </div>
@@ -1966,7 +1992,34 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, projJobs, s
   // 合成审片总图直传 R2
   document.getElementById("composeVideoSheetBtn")?.addEventListener("click", () => composeAndUploadSheet(activeProj, projShots, projVars));
 
-  // 全片串联粗剪连播逻辑
+  // 5 帧视觉 QA 抽帧条 & Smart Trim 展开控制
+  document.querySelectorAll("[data-toggle-take-qa]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const jid = btn.dataset.toggleTakeQa;
+      const panel = document.querySelector(`[data-take-qa-panel="${CSS.escape(jid)}"]`);
+      if (!panel) return;
+      const opening = panel.classList.contains("hidden");
+      panel.classList.toggle("hidden", !opening);
+      if (opening && !panel.dataset.qaMounted) {
+        panel.dataset.qaMounted = "1";
+        const jobObj = projJobs.find((j) => j.id === jid) || state.jobs.find((j) => j.id === jid);
+        const qaRoot = panel.querySelector("[data-qa-trim-root]");
+        const vidEl = document.getElementById(btn.dataset.qaVideoId || `takeVid_${jid}`);
+        if (jobObj && qaRoot) {
+          mountVideoQaAndTrim(qaRoot, {
+            job: jobObj,
+            videoEl: vidEl,
+            autoExtract: true,
+            onSaved: ({ trimIn, trimOut }) => {
+              btn.textContent = `🎞 5帧QA与裁切 (${trimIn.toFixed(1)}-${trimOut.toFixed(1)}s)`;
+            },
+          });
+        }
+      }
+    });
+  });
+
+  // 全片串联粗剪连播逻辑（严格按各 Take 的 Smart Trim [trim_in_sec, trim_out_sec] 起止）
   bindRoughCutPlayer(roughCutSequence);
 }
 
@@ -1979,6 +2032,15 @@ function bindRoughCutPlayer(sequence) {
 
   let currentIdx = 0;
   let playingAll = false;
+
+  const getClipBounds = (item) => {
+    const b = getJobTrimBounds(item?.job || {});
+    if (b.hasCustomTrim) {
+      return { startSec: b.trimIn, endSec: b.trimOut, custom: true };
+    }
+    const editDur = Number(item?.shot?.edit_duration || 3.2);
+    return { startSec: 0.45, endSec: Math.min(b.duration, 0.45 + editDur), custom: false };
+  };
 
   const highlightSeg = (idx) => {
     document.querySelectorAll(".rough-cut-seg").forEach((el) => {
@@ -1995,15 +2057,20 @@ function bindRoughCutPlayer(sequence) {
     }
     currentIdx = idx;
     const item = sequence[idx];
+    const bounds = getClipBounds(item);
     highlightSeg(idx);
     if (statusEl) {
       const srcTag = item.isPrimary ? "★ 主选片段" : "◎ 暂用候选";
-      statusEl.textContent = `正在连播 [${idx + 1}/${sequence.length}] ${item.shot.code} · ${srcTag} (${item.job.engine}) · 已跳过前 0.45s 解冻帧`;
+      const rangeNote = bounds.custom
+        ? `Smart Trim [${bounds.startSec.toFixed(1)}s → ${bounds.endSec.toFixed(1)}s]`
+        : `自动跳过前 0.45s 解冻帧`;
+      statusEl.textContent = `正在连播 [${idx + 1}/${sequence.length}] ${item.shot.code} · ${srcTag} (${item.job.engine}) · ${rangeNote}`;
     }
-    vidEl.src = toCanvasSafeUrl(item.job.output_r2_url);
+    const rawUrl = item.job.output_r2_url || "";
+    vidEl.src = rawUrl.startsWith("blob:") ? rawUrl : toPlayableVideoUrl(rawUrl);
     vidEl.onloadedmetadata = () => {
       try {
-        if (vidEl.duration > 0.6) vidEl.currentTime = 0.45;
+        if (vidEl.duration > bounds.startSec + 0.1) vidEl.currentTime = bounds.startSec;
       } catch {}
       vidEl.play().catch(() => {});
     };
@@ -2012,8 +2079,8 @@ function bindRoughCutPlayer(sequence) {
   vidEl.ontimeupdate = () => {
     if (!playingAll) return;
     const item = sequence[currentIdx];
-    const editDur = Number(item?.shot?.edit_duration || 3.2);
-    if (vidEl.currentTime >= 0.45 + editDur) {
+    const bounds = getClipBounds(item);
+    if (vidEl.currentTime >= bounds.endSec) {
       playSegment(currentIdx + 1);
     }
   };

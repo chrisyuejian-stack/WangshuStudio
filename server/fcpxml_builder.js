@@ -105,6 +105,21 @@ function compileFcpxmlInternal(cfg = {}) {
     return { safeIn, safeDur };
   };
 
+  const resolveTakeTiming = (tk, fallbackTrimIn, fallbackEditDur, fullDurSec) => {
+    const hasCustomIn = tk?.trim_in_sec != null && tk.trim_in_sec !== "" && Number.isFinite(Number(tk.trim_in_sec));
+    const hasCustomOut = tk?.trim_out_sec != null && tk.trim_out_sec !== "" && Number.isFinite(Number(tk.trim_out_sec));
+    const rawIn = hasCustomIn
+      ? Math.max(0, Number(tk.trim_in_sec))
+      : Math.max(0, Number(tk?.trim_in ?? fallbackTrimIn));
+    let rawDur = fallbackEditDur;
+    if (hasCustomOut && Number(tk.trim_out_sec) > rawIn) {
+      rawDur = Number(tk.trim_out_sec) - rawIn;
+    } else if (hasCustomIn && Number(fullDurSec) > rawIn) {
+      rawDur = Math.min(fallbackEditDur, Number(fullDurSec) - rawIn);
+    }
+    return clampTakeTiming(rawIn, rawDur, fullDurSec);
+  };
+
   shots.forEach((shot) => {
     const editDur = Math.max(1 / fps, Number(shot.edit_duration || 3.2));
     const trimIn = Math.max(0, Number(shot.trim_in ?? 0.45));
@@ -123,7 +138,7 @@ function compileFcpxmlInternal(cfg = {}) {
     } else if (takes.length === 1) {
       const tk = takes[0];
       const fullDurSec = Number(tk.source_duration || 5.0);
-      const { safeIn: tkIn, safeDur: clipDur } = clampTakeTiming(tk.trim_in ?? trimIn, editDur, fullDurSec);
+      const { safeIn: tkIn, safeDur: clipDur } = resolveTakeTiming(tk, trimIn, editDur, fullDurSec);
       const rid = registerAsset(tk.path, tk.r2_url, fullDurSec, 1, tk.has_audio ? 1 : 0, "video");
       spineDur = clipDur;
       spineItems.push({
@@ -135,8 +150,9 @@ function compileFcpxmlInternal(cfg = {}) {
     } else {
       const firstTk = takes[0];
       const firstFullDur = Number(firstTk.source_duration || 5.0);
-      const { safeIn: firstTkIn, safeDur: firstClipDur } = clampTakeTiming(
-        firstTk.trim_in ?? trimIn,
+      const { safeIn: firstTkIn, safeDur: firstClipDur } = resolveTakeTiming(
+        firstTk,
+        trimIn,
         editDur,
         firstFullDur
       );
@@ -151,8 +167,9 @@ function compileFcpxmlInternal(cfg = {}) {
       spineDur = firstClipDur;
       const otherLines = takes.slice(1).map((tk) => {
         const tkFullDur = Number(tk.source_duration || 5.0);
-        const { safeIn: tkIn, safeDur: tkClipDur } = clampTakeTiming(
-          tk.trim_in ?? trimIn,
+        const { safeIn: tkIn, safeDur: tkClipDur } = resolveTakeTiming(
+          tk,
+          trimIn,
           editDur,
           tkFullDur
         );

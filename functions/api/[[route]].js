@@ -4044,19 +4044,57 @@ export async function onRequest(context) {
       scene: scenePortfolio,
     };
 
-    // 检测是否为旧版 v3.1 纵向堆叠画布（无 scene_ref 且无 shot_continuity 且 master_image 纵向一字排开 y > 1200）
+    // 查询本项目全部分镜、变体数量（用于每张母板卡显示 N Takes 与 1镜1槽位去噪）及任务
+    const [shots, variants, jobs] = await Promise.all([
+      env.DB.prepare("SELECT * FROM shots WHERE project_id=? ORDER BY sort_order ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
+      env.DB.prepare("SELECT * FROM variants WHERE project_id=? ORDER BY shot_id ASC, version ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
+      env.DB.prepare("SELECT * FROM jobs WHERE project_id=? ORDER BY created_at ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
+    ]);
+
+    const takesCountByShotId = new Map();
+    const bestVariantByShotId = new Map();
+    for (const sh of shots) {
+      const sVars = variants.filter((v) => v.shot_id === sh.id && v.status !== "rejected");
+      takesCountByShotId.set(sh.id, sVars.length);
+      const best =
+        sVars.find((v) => v.status === "locked") ||
+        [...sVars].sort((a, b) => Number(b.version || 0) - Number(a.version || 0))[0] ||
+        null;
+      if (best) bestVariantByShotId.set(sh.id, best);
+    }
+
+    // 检测是否需要自动瘦身升级：
+    // 1) 旧版 v3.1 纵向堆叠画布（无 scene_ref、y > 1200）
+    // 2) 同一分镜被平铺成多个 master_image 节点（违背「一镜一槽位」）
+    // 3) 旧版自动生成的强行串行 shot_continuity 链（>= shots.length - 1 条且尚未人工深度编排）
     const hasSceneNode = existingNodes.some((n) => n.node_type === "scene_ref");
-    const hasShotContinuity = existingEdges.some((e) => e.edge_type === "shot_continuity");
     const existingMasters = existingNodes.filter((n) => n.node_type === "master_image");
     const masterXs = existingMasters.map((n) => Number(n.pos_x || 0));
     const masterYs = existingMasters.map((n) => Number(n.pos_y || 0));
     const masterXSpan = masterXs.length > 0 ? Math.max(...masterXs) - Math.min(...masterXs) : 0;
     const maxMasterY = masterYs.length > 0 ? Math.max(...masterYs) : 0;
     const isLegacyVerticalGraph =
-      existingNodes.length > 0 && !hasSceneNode && !hasShotContinuity && existingMasters.length >= 4 && maxMasterY > 1200 && masterXSpan < 200;
+      existingNodes.length > 0 && !hasSceneNode && existingMasters.length >= 4 && maxMasterY > 1200 && masterXSpan < 200;
 
-    if (existingNodes.length > 0 && !forceReset && !isLegacyVerticalGraph) {
-      // 为已有参考图集节点实时挂载最新 portfolio（保留用户已勾选的 selected_urls）
+    const seenMasterShotIds = new Set();
+    let hasDuplicateMastersPerShot = false;
+    for (const mn of existingMasters) {
+      const cfg = safeJsonParse(mn.config_json, {});
+      const sid = cfg.shot_id || "";
+      if (sid) {
+        if (seenMasterShotIds.has(sid)) {
+          hasDuplicateMastersPerShot = true;
+          break;
+        }
+        seenMasterShotIds.add(sid);
+      }
+    }
+    const continuityCount = existingEdges.filter((e) => e.edge_type === "shot_continuity").length;
+    const hasForcedSerialChain = shots.length >= 3 && continuityCount >= shots.length - 1 && graphRevision <= 3;
+    const needsAutoUpgrade = isLegacyVerticalGraph || hasDuplicateMastersPerShot || hasForcedSerialChain;
+
+    if (existingNodes.length > 0 && !forceReset && !needsAutoUpgrade) {
+      // 为已有节点实时挂载最新多视角图集与各分镜 takes_count（保留用户勾选与拓扑）
       const enrichedNodes = existingNodes.map((n) => {
         const cfg = safeJsonParse(n.config_json, {});
         if (n.node_type === "model_ref") {
@@ -4083,6 +4121,10 @@ export async function onRequest(context) {
           }
           return { ...n, config_json: JSON.stringify(cfg) };
         }
+        if (n.node_type === "master_image" && cfg.shot_id && takesCountByShotId.has(cfg.shot_id)) {
+          cfg.takes_count = takesCountByShotId.get(cfg.shot_id);
+          return { ...n, config_json: JSON.stringify(cfg) };
+        }
         return n;
       });
       return jResp({
@@ -4095,17 +4137,11 @@ export async function onRequest(context) {
       });
     }
 
-    // 合成 v3.4 横向三轨分镜时间轴流：
+    // 合成极简语义 3 层横向紧凑画布（一镜一槽位 + 按需连参考，不强行串行静帧链）：
     //   Track 1 (y = 40):  model_ref / sku_ref / scene_ref 多视角图集节点
-    //   Track 2 (y = 320): 按 shots.sort_order 从左到右横向排列分镜母板 (x = 60 + idx * 340)，相邻分镜自动连 shot_continuity
-    //   Track 3 (y = 660): 各分镜下方横向排列 video_clip，最右侧放置 fcp_output 汇流节点
+    //   Track 2 (y = 320): 按 shots.sort_order 从左到右横向排列 1 镜 1 槽位分镜母板 (x = 60 + idx * 340)
+    //   Track 3 (y = 660): 各分镜下方横向排列 video_clip / live_footage，最右侧放置 fcp_output 汇流节点
     const now = new Date().toISOString();
-    const [shots, variants, jobs] = await Promise.all([
-      env.DB.prepare("SELECT * FROM shots WHERE project_id=? ORDER BY sort_order ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
-      env.DB.prepare("SELECT * FROM variants WHERE project_id=? ORDER BY shot_id ASC, version ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
-      env.DB.prepare("SELECT * FROM jobs WHERE project_id=? ORDER BY created_at ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
-    ]);
-
     const synthNodes = [];
     const synthEdges = [];
     let edgeSeq = 1;
@@ -4121,6 +4157,19 @@ export async function onRequest(context) {
         config_json: JSON.stringify(edgeConfig || {}),
         created_at: now,
       });
+    };
+
+    // 语义判定：该镜头是否包含人物模特 / 场景空间（避免把模特连到纯桌拍或纯产品手部特写）
+    const shotNeedsModel = (sh) => {
+      const txt = `${sh.code || ""} ${sh.title || ""}`;
+      if (/(水盘|尾帧|桌拍|静物|空镜|纯产品|抽拉露品|白瓷方管抽出)/i.test(txt)) return false;
+      if (Number(sh.include_product || 0) === 0) return true;
+      return /(素唇|压唇|红唇|唇|脸|眼神|人像|模特|入场|推门|Mila|Alina|Yue)/i.test(txt);
+    };
+    const shotNeedsScene = (sh) => {
+      const txt = `${sh.code || ""} ${sh.title || ""}`;
+      if (/(100mm|鼻下微距|水盘|静物)/i.test(txt)) return false;
+      return true;
     };
 
     // Track 1 (y = 40): 上方参考轨道 — model_ref, sku_ref, scene_ref
@@ -4186,7 +4235,7 @@ export async function onRequest(context) {
       });
     }
 
-    // Track 2 (y = 320): 中间主分镜轨道 — 按 shots.sort_order 从左到右横向排列 (x = 60 + idx * 340)
+    // Track 2 (y = 320): 中间主分镜轨道 — 严格「一镜一槽位」，每镜仅 1 张卡片，历史候选收纳在卡片 N Takes 中
     const masterNodeByShotId = new Map();
     const masterNodeByVarId = new Map();
     const masterNodeByR2Url = new Map();
@@ -4195,13 +4244,9 @@ export async function onRequest(context) {
 
     shots.forEach((sh, idx) => {
       shotIndexById.set(sh.id, idx);
-      const shotVars = variants.filter((v) => v.shot_id === sh.id && v.status !== "rejected");
-      const chosen =
-        shotVars.find((v) => v.status === "locked") ||
-        [...shotVars].sort((a, b) => Number(b.version || 0) - Number(a.version || 0))[0] ||
-        null;
-
-      const nodeId = chosen ? `node_${pid}_master_${chosen.id}` : `node_${pid}_shot_${sh.id}`;
+      const chosen = bestVariantByShotId.get(sh.id) || null;
+      const takesCount = takesCountByShotId.get(sh.id) || 0;
+      const nodeId = `node_${pid}_shot_${sh.id}`;
       const node = {
         id: nodeId,
         project_id: pid,
@@ -4216,6 +4261,7 @@ export async function onRequest(context) {
           shot_title: sh.title || "",
           sort_order: sh.sort_order ?? idx + 1,
           include_product: Number(sh.include_product || 0),
+          takes_count: takesCount,
           version: chosen?.version ?? 0,
           thumb_url: chosen?.r2_url || "",
           r2_url: chosen?.r2_url || "",
@@ -4239,33 +4285,33 @@ export async function onRequest(context) {
       }
     });
 
-    // 自动串联相邻分镜 shot_continuity（M-A -> M-S2 -> M-B -> M-C -> M-D -> M-S5），并接入参考轨道
+    // 按需语义挂载参考图集（不强行串行所有静帧，也不把模特/SKU 错连到无关镜头）
     orderedMasterNodes.forEach(({ node, shot }, idx) => {
-      if (idx === 0) {
-        pushEdge(modelNodeId, node.id, "model_anchor", 1, {
+      if (shotNeedsModel(shot)) {
+        pushEdge(modelNodeId, node.id, "model_anchor", idx + 1, {
           selected_urls: modelPortfolio[0]?.url ? [modelPortfolio[0].url] : [],
         });
-        if (scenePortfolio.length > 0) {
-          pushEdge(sceneNodeId, node.id, "scene_ref", 1, {
-            selected_urls: scenePortfolio[0]?.url ? [scenePortfolio[0].url] : [],
-          });
-        }
-      } else {
-        pushEdge(orderedMasterNodes[idx - 1].node.id, node.id, "shot_continuity", idx);
       }
       if ((sku || skuPortfolio.length > 0) && Number(shot.include_product || 0) === 1) {
         pushEdge(skuNodeId, node.id, "product_ref", idx + 1, {
           selected_urls: skuPortfolio[0]?.url ? [skuPortfolio[0].url] : [],
         });
       }
+      if (scenePortfolio.length > 0 && shotNeedsScene(shot)) {
+        pushEdge(sceneNodeId, node.id, "scene_ref", idx + 1, {
+          selected_urls: scenePortfolio[0]?.url ? [scenePortfolio[0].url] : [],
+        });
+      }
     });
 
-    // Track 3 (y = 660): 下方视频与导出轨道 — 按分镜列对齐横向排列 video_clip，最右侧放置 fcp_output
+    // Track 3 (y = 660): 下方视频与实拍混合轨道 — 按分镜列对齐横向排列 video_clip / live_footage，最右侧放置 fcp_output
+    const isLiveFootageJob = (j) => j.engine === "live:camera" || j.job_type === "live_footage";
     const videoJobs = jobs.filter(
       (j) =>
+        isLiveFootageJob(j) ||
         j.job_type.startsWith("runway") ||
         j.job_type.startsWith("video_") ||
-        String(j.output_r2_url || "").endsWith(".mp4")
+        /\.(mp4|mov|webm)(\?.*)?$/i.test(String(j.output_r2_url || ""))
     );
     const audioJobs = jobs.filter(
       (j) => j.job_type === "audio_gen" || String(j.output_r2_url || "").endsWith(".mp3")
@@ -4280,14 +4326,15 @@ export async function onRequest(context) {
       const shotIdx = shotIndexById.has(j.shot_id) ? shotIndexById.get(j.shot_id) : idx;
       const stackIdx = colStackCount.get(shotIdx) || 0;
       colStackCount.set(shotIdx, stackIdx + 1);
+      const isLive = isLiveFootageJob(j);
 
-      const nodeId = `node_${pid}_job_${j.id}`;
+      const nodeId = isLive ? `node_${pid}_live_${j.id}` : `node_${pid}_job_${j.id}`;
       synthNodes.push({
         id: nodeId,
         project_id: pid,
-        node_type: "video_clip",
+        node_type: isLive ? "live_footage" : "video_clip",
         ref_id: j.id,
-        label: `${j.shot_code || "CLIP"} · ${j.engine}`,
+        label: isLive ? `实拍 · ${j.shot_code || j.prompt?.slice(0, 14) || "原片"}` : `${j.shot_code || "CLIP"} · ${j.engine}`,
         pos_x: 60 + shotIdx * 340,
         pos_y: 660 + stackIdx * 280,
         config_json: JSON.stringify({
@@ -4304,6 +4351,8 @@ export async function onRequest(context) {
           seed: j.seed ?? null,
           estimated_cost_usd: Number(j.estimated_cost_usd || 0),
           duration: Number(j.actual_duration_sec || jParams.duration || 5),
+          trim_in_sec: j.trim_in_sec != null ? Number(j.trim_in_sec) : Number(jParams.trim_in_sec ?? 0),
+          trim_out_sec: j.trim_out_sec != null ? Number(j.trim_out_sec) : jParams.trim_out_sec != null ? Number(jParams.trim_out_sec) : null,
           shootout_group_id: jParams.shootout_group_id || "",
           prompt: j.prompt,
         }),
@@ -4314,6 +4363,7 @@ export async function onRequest(context) {
     });
 
     videoJobs.forEach((j) => {
+      if (isLiveFootageJob(j)) return; // 实拍原片无上游母板输入
       const targetId = videoNodeByJobId.get(j.id);
       const jParams = safeJsonParse(j.params_json, {});
       const srcMasterId =
@@ -4379,11 +4429,11 @@ export async function onRequest(context) {
       pushEdge(aNodeId, fcpNodeId, "audio_track", idx + 1);
     });
 
-    // 首次合成或旧版纵向画布升级时原子落库，确保多端刷新与乐观锁一致
+    // 首次合成或旧版画布去噪升级时原子落库，确保多端刷新与乐观锁一致
     let effectiveRevision = graphRevision;
     if (proj && synthNodes.length > 0) {
       const initStmts = [
-        ...(isLegacyVerticalGraph || forceReset
+        ...(needsAutoUpgrade || forceReset
           ? [
               env.DB.prepare("DELETE FROM canvas_edges WHERE project_id=?").bind(pid),
               env.DB.prepare("DELETE FROM canvas_nodes WHERE project_id=?").bind(pid),
@@ -4402,7 +4452,7 @@ export async function onRequest(context) {
           ).bind(e.id, pid, e.source_node_id, e.target_node_id, e.edge_type, e.sort_order, e.config_json || "{}", e.created_at)
         ),
       ];
-      if (isLegacyVerticalGraph || forceReset) {
+      if (needsAutoUpgrade || forceReset) {
         effectiveRevision = graphRevision + 1;
         initStmts.push(
           env.DB.prepare("UPDATE projects SET graph_revision = COALESCE(graph_revision, 1) + 1, updated_at=? WHERE id=?").bind(now, pid)
@@ -4418,7 +4468,7 @@ export async function onRequest(context) {
       portfolios,
       graph_revision: effectiveRevision,
       auto_generated: true,
-      upgraded_from_legacy: isLegacyVerticalGraph,
+      upgraded_from_legacy: needsAutoUpgrade,
     });
   }
 
@@ -4785,6 +4835,258 @@ export async function onRequest(context) {
     });
 
     return jResp({ ok: true, job_id, take_role, manual_override: nextManualOverride });
+  }
+
+  // 14D-2. 无损入点/出点裁切保存（Smart Trim -> 直通粗剪连播与 FCPXML）
+  if (route === "/jobs/trim" && request.method === "POST") {
+    const reqBody = await request.json();
+    const { job_id } = reqBody;
+    if (!job_id) return jResp({ ok: false, error: "缺少 job_id" }, 400);
+
+    const job = await env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(job_id).first();
+    if (!job) return jResp({ ok: false, error: "未找到对应视频任务" }, 404);
+
+    const actor = resolveActor(request, user, reqBody);
+    const isAi = isAiActorRequest(request, user, reqBody);
+    const pauseBlock = await checkAiPausedGuard(env, job.project_id, isAi, corsHeaders);
+    if (pauseBlock) return pauseBlock;
+    if (isAi && Number(job.manual_override || 0) === 1) {
+      return jResp({ ok: false, code: "HUMAN_OVERRIDE_LOCKED", error: "该视频已由主理人人工锁定，禁止 AI 覆盖裁切区间" }, 403);
+    }
+
+    const trimInRaw = reqBody.trim_in_sec ?? 0;
+    const trimInSec = Math.max(0, Number(trimInRaw));
+    if (!Number.isFinite(trimInSec)) {
+      return jResp({ ok: false, error: "trim_in_sec 必须为合法数字" }, 400);
+    }
+
+    let trimOutSec = null;
+    if (reqBody.trim_out_sec !== undefined && reqBody.trim_out_sec !== null && reqBody.trim_out_sec !== "") {
+      const parsedOut = Number(reqBody.trim_out_sec);
+      if (!Number.isFinite(parsedOut) || parsedOut <= trimInSec) {
+        return jResp({ ok: false, error: "出点 trim_out_sec 必须大于入点 trim_in_sec" }, 400);
+      }
+      trimOutSec = +parsedOut.toFixed(2);
+    }
+    const roundedIn = +trimInSec.toFixed(2);
+    const now = new Date().toISOString();
+    const nextManualOverride = isAi ? Number(job.manual_override || 0) : 1;
+    const paramsObj = {
+      ...safeJsonParse(job.params_json, {}),
+      trim_in_sec: roundedIn,
+      trim_out_sec: trimOutSec,
+    };
+
+    await env.DB.prepare(
+      "UPDATE jobs SET trim_in_sec=?, trim_out_sec=?, params_json=?, manual_override=?, updated_at=? WHERE id=?"
+    )
+      .bind(roundedIn, trimOutSec, JSON.stringify(paramsObj), nextManualOverride, now, job_id)
+      .run();
+
+    // 同步更新画布中对应节点的 config_json
+    const matchingNode = await env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=? AND ref_id=? LIMIT 1")
+      .bind(job.project_id, job_id)
+      .first()
+      .catch(() => null);
+    if (matchingNode) {
+      const cfg = {
+        ...safeJsonParse(matchingNode.config_json, {}),
+        trim_in_sec: roundedIn,
+        trim_out_sec: trimOutSec,
+        manual_override: nextManualOverride,
+      };
+      await env.DB.prepare("UPDATE canvas_nodes SET config_json=?, updated_at=? WHERE project_id=? AND id=?")
+        .bind(JSON.stringify(cfg), now, job.project_id, matchingNode.id)
+        .run()
+        .catch(() => {});
+    }
+
+    await logActivity(env, {
+      projectId: job.project_id,
+      actor,
+      actionType: !isAi ? "human_override" : "take_selected",
+      targetType: "job",
+      targetId: job_id,
+      summary: `[${actor}] 设置 ${job.shot_code || "视频"} 智能裁切区间：[${roundedIn}s → ${trimOutSec != null ? `${trimOutSec}s` : "片尾"}]`,
+      detail: {
+        job_id,
+        node_id: matchingNode?.id || `node_${job.project_id}_job_${job_id}`,
+        trim_in_sec: roundedIn,
+        trim_out_sec: trimOutSec,
+      },
+      createdAt: now,
+    });
+
+    const updated = await env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(job_id).first().catch(() => null);
+    return jResp({ ok: true, job_id, trim_in_sec: roundedIn, trim_out_sec: trimOutSec, job: updated });
+  }
+
+  // 14D-3. 桌面实拍原片上传入库（POST /api/footage/upload -> R2 footage/{sku}/{project}/ + D1 jobs engine='live:camera'）
+  if (route === "/footage/upload" && request.method === "POST") {
+    if (!env.ASSETS_BUCKET) {
+      return jResp({ ok: false, error: "当前环境未绑定 R2 存储桶 (ASSETS_BUCKET)" }, 500);
+    }
+
+    const actor = resolveActor(request, user, null);
+    const ctHeader = String(request.headers.get("Content-Type") || "").toLowerCase();
+    let projectId = "";
+    let skuId = "WS-LIP-001";
+    let shotId = "";
+    let title = "";
+    let durationSec = 5.0;
+    let takeRole = "candidate";
+    let filename = "live_footage.mp4";
+    let contentType = "video/mp4";
+    let fileBytes = null;
+
+    if (ctHeader.includes("multipart/form-data")) {
+      const form = await request.formData();
+      const file = form.get("file");
+      if (!file || typeof file.arrayBuffer !== "function") {
+        return jResp({ ok: false, error: "请上传 .mp4 / .mov 实拍视频文件（字段名 file）" }, 400);
+      }
+      projectId = String(form.get("project_id") || "").trim();
+      skuId = String(form.get("sku_id") || "WS-LIP-001").trim() || "WS-LIP-001";
+      shotId = String(form.get("shot_id") || "").trim();
+      title = String(form.get("title") || "").trim();
+      durationSec = Math.max(0.5, Number(form.get("duration_sec") || 5.0));
+      takeRole = ["primary", "audition", "candidate"].includes(String(form.get("take_role") || ""))
+        ? String(form.get("take_role"))
+        : "candidate";
+      filename = String(file.name || "live_footage.mp4");
+      const rawMime = String(file.type || "").toLowerCase();
+      if (rawMime) contentType = rawMime;
+      else if (/\.mov$/i.test(filename)) contentType = "video/quicktime";
+      else if (/\.webm$/i.test(filename)) contentType = "video/webm";
+      else contentType = "video/mp4";
+      fileBytes = new Uint8Array(await file.arrayBuffer());
+    } else {
+      const body = await request.json();
+      projectId = String(body.project_id || "").trim();
+      skuId = String(body.sku_id || "WS-LIP-001").trim() || "WS-LIP-001";
+      shotId = String(body.shot_id || "").trim();
+      title = String(body.title || "").trim();
+      durationSec = Math.max(0.5, Number(body.duration_sec || 5.0));
+      takeRole = ["primary", "audition", "candidate"].includes(String(body.take_role || ""))
+        ? String(body.take_role)
+        : "candidate";
+      filename = String(body.filename || "live_footage.mp4");
+      if (!body.data_url && !body.base64) {
+        return jResp({ ok: false, error: "请使用 multipart/form-data 上传 file 或传入 data_url" }, 400);
+      }
+      const parsed = decodeBase64DataUrl(body.data_url || `data:video/mp4;base64,${body.base64}`);
+      fileBytes = parsed.bytes;
+      contentType = parsed.contentType || (/\.mov$/i.test(filename) ? "video/quicktime" : "video/mp4");
+    }
+
+    if (!projectId) {
+      return jResp({ ok: false, error: "缺少 project_id" }, 400);
+    }
+    if (!fileBytes || fileBytes.byteLength === 0) {
+      return jResp({ ok: false, error: "上传的视频文件为空" }, 400);
+    }
+    if (fileBytes.byteLength > 95 * 1024 * 1024) {
+      return jResp({ ok: false, error: "单条实拍原片超过 95MB 限制，请适当压缩或分段后上传" }, 413);
+    }
+
+    const extMatch = filename.match(/\.(mp4|mov|m4v|webm)$/i);
+    const ext = extMatch ? extMatch[1].toLowerCase() : contentType.includes("quicktime") ? "mov" : "mp4";
+    if (ext === "mov") contentType = "video/quicktime";
+    else if (ext === "webm") contentType = "video/webm";
+    else contentType = "video/mp4";
+
+    if (!isSafeUploadMime(contentType)) {
+      return jResp({ ok: false, error: `不支持的视频格式: ${contentType}` }, 400);
+    }
+
+    const safeSku = skuId.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const safeProj = projectId.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const safeStem = filename
+      .replace(/\.[^.]+$/, "")
+      .replace(/[^a-zA-Z0-9._\u4e00-\u9fa5-]/g, "_")
+      .slice(0, 48) || "live_clip";
+    const ts = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+    const r2Key = `footage/${safeSku}/${safeProj}/${ts}_${safeStem}.${ext}`;
+
+    await env.ASSETS_BUCKET.put(r2Key, fileBytes, {
+      httpMetadata: { contentType, cacheControl: "public, max-age=31536000, immutable" },
+    });
+    const r2Url = `${getR2PublicBase(env)}/${r2Key}`;
+
+    const shotRow = shotId
+      ? await env.DB.prepare("SELECT id, code, title FROM shots WHERE id=?").bind(shotId).first().catch(() => null)
+      : null;
+    const shotCode = shotRow?.code || "LIVE";
+    const displayLabel = title || safeStem;
+    const now = new Date().toISOString();
+    const jobId = `job_live_${crypto.randomUUID().slice(0, 10)}`;
+    const paramsObj = {
+      source_type: "live_camera",
+      filename,
+      r2_key: r2Key,
+      duration: durationSec,
+      trim_in_sec: 0,
+      trim_out_sec: durationSec,
+      size_bytes: fileBytes.byteLength,
+    };
+
+    await env.DB.prepare(
+      `INSERT INTO jobs (id, project_id, shot_id, shot_code, source_variant_id, job_type, engine, external_id, status_url, response_url, prompt, params_json, status, output_r2_url, error_msg, seed, estimated_cost_usd, qc_status, take_role, manual_override, actual_duration_sec, has_audio, trim_in_sec, trim_out_sec, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, '', 'live_footage', 'live:camera', '', '', '', ?, ?, 'SUCCEEDED', ?, '', NULL, 0, 'ok', ?, 1, ?, 1, 0, ?, ?, ?, ?)`
+    )
+      .bind(
+        jobId,
+        projectId,
+        shotRow?.id || shotId || "",
+        shotCode,
+        displayLabel,
+        JSON.stringify(paramsObj),
+        r2Url,
+        takeRole,
+        durationSec,
+        durationSec,
+        actor,
+        now,
+        now
+      )
+      .run();
+
+    await upsertR2IndexRow(env, {
+      r2Key,
+      r2Url,
+      skuId,
+      projectId,
+      linkStatus: "linked",
+      notes: `实拍原片：${displayLabel}`,
+    }).catch(() => {});
+
+    await logActivity(env, {
+      projectId,
+      actor,
+      actionType: "video_ready",
+      targetType: "job",
+      targetId: jobId,
+      summary: `[${actor}] 上传桌面实拍原片「${displayLabel}」(${(fileBytes.byteLength / 1024 / 1024).toFixed(2)} MB)，已入库 R2 准备接入 FCP 或 Aleph 2.0 换景`,
+      detail: {
+        job_id: jobId,
+        node_id: `node_${projectId}_live_${jobId}`,
+        shot_id: shotRow?.id || shotId || "",
+        shot_code: shotCode,
+        r2_key: r2Key,
+        r2_url: r2Url,
+        duration_sec: durationSec,
+      },
+      createdAt: now,
+    });
+
+    const createdJob = await env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(jobId).first().catch(() => null);
+    return jResp({
+      ok: true,
+      job_id: jobId,
+      job: createdJob,
+      r2_key: r2Key,
+      r2_url: r2Url,
+    });
   }
 
   // 14E. 视频任意帧截取转新母板（支持尾帧无缝续拍 + 真实像素 QC + source_job_id 独立血缘字段 + 自动挂入画布节点与连线）
@@ -5221,16 +5523,19 @@ export async function onRequest(context) {
     const videoJobs = allJobs.filter(
       (j) =>
         (includeBlackFrames || j.qc_status !== "black_frame") &&
-        (j.job_type.startsWith("runway") ||
+        (j.job_type === "live_footage" ||
+          j.engine === "live:camera" ||
+          j.job_type.startsWith("runway") ||
           j.job_type.startsWith("video_") ||
-          String(j.output_r2_url || "").endsWith(".mp4"))
+          /\.(mp4|mov|webm)(\?.*)?$/i.test(String(j.output_r2_url || "")))
     );
     const audioJobs = allJobs.filter(
       (j) => j.job_type === "audio_gen" || String(j.output_r2_url || "").endsWith(".mp3")
     );
 
-    // 若画布存在自定义 sequence_next -> fcp_output 连线，优先按画布排片顺序组织分镜
+    // 若画布存在自定义 sequence_next -> fcp_output 连线，优先按画布排片顺序组织分镜（并支持未绑定分镜的独立实拍插片）
     let shots = rawShots;
+    const standaloneLiveShots = [];
     const seqEdges = canvasEdges.filter((e) => e.edge_type === "sequence_next");
     if (seqEdges.length > 0 && canvasNodes.length > 0) {
       const nodeById = new Map(canvasNodes.map((n) => [n.id, n]));
@@ -5286,10 +5591,27 @@ export async function onRequest(context) {
       const customOrderedShots = [];
       const seenShotIds = new Set();
       for (const nid of orderedNodeIds) {
-        const sid = resolveShotIdFromNode(nodeById.get(nid));
+        const nodeObj = nodeById.get(nid);
+        const sid = resolveShotIdFromNode(nodeObj);
         if (sid && !seenShotIds.has(sid)) {
           seenShotIds.add(sid);
           customOrderedShots.push(shotById.get(sid));
+        } else if (!sid && nodeObj?.node_type === "live_footage" && nodeObj.ref_id && jobById.has(nodeObj.ref_id)) {
+          const liveJob = jobById.get(nodeObj.ref_id);
+          const synId = `live_seq_${liveJob.id}`;
+          if (!seenShotIds.has(synId)) {
+            seenShotIds.add(synId);
+            const synShot = {
+              id: synId,
+              code: liveJob.shot_code || "LIVE",
+              title: nodeObj.label || liveJob.prompt || "实拍插片",
+              ru_subtitle: "",
+              edit_duration: Number(liveJob.actual_duration_sec || 3.2),
+              _directJob: liveJob,
+            };
+            customOrderedShots.push(synShot);
+            standaloneLiveShots.push(synShot);
+          }
         }
       }
       if (customOrderedShots.length > 0) {
@@ -5325,12 +5647,77 @@ export async function onRequest(context) {
       }
     }
 
-    // 计算各分镜累计时间偏移，用于对齐音轨位置
+    const extractJobTrim = (j, jParams) => {
+      const rawIn = j.trim_in_sec != null ? Number(j.trim_in_sec) : jParams.trim_in_sec != null ? Number(jParams.trim_in_sec) : null;
+      const rawOut = j.trim_out_sec != null ? Number(j.trim_out_sec) : jParams.trim_out_sec != null ? Number(jParams.trim_out_sec) : null;
+      return {
+        trim_in_sec: Number.isFinite(rawIn) ? rawIn : null,
+        trim_out_sec: Number.isFinite(rawOut) && rawOut > (Number.isFinite(rawIn) ? rawIn : 0) ? rawOut : null,
+      };
+    };
+
+    const compiledShots = shots.map((s) => {
+      const shotAllVideos = s._directJob ? [s._directJob] : videoJobs.filter((j) => j.shot_id === s.id);
+      const primaries = shotAllVideos.filter(
+        (j) => j.take_role === "primary" || (s.locked_video_job_id && j.id === s.locked_video_job_id)
+      );
+      primaries.sort((a, b) => {
+        if (s.locked_video_job_id && a.id === s.locked_video_job_id) return -1;
+        if (s.locked_video_job_id && b.id === s.locked_video_job_id) return 1;
+        return 0;
+      });
+      const primaryIds = new Set(primaries.map((j) => j.id));
+      const auditions = shotAllVideos.filter((j) => !primaryIds.has(j.id) && j.take_role === "audition");
+
+      // 优先导出 primary + audition 试演集；若该镜尚未标记 primary/audition，兜底回退到最新成功非黑帧 candidate
+      let selectedVideos = [...primaries, ...auditions];
+      if (selectedVideos.length === 0 && shotAllVideos.length > 0) {
+        selectedVideos = [shotAllVideos[0]];
+      }
+
+      const takes = selectedVideos.map((j, idx) => {
+        const jParams = safeJsonParse(j.params_json, {});
+        const trim = extractJobTrim(j, jParams);
+        const urlExtMatch = String(j.output_r2_url || "").split("?")[0].match(/\.(mp4|mov|webm)$/i);
+        const fileExt = urlExtMatch ? urlExtMatch[1].toLowerCase() : "mp4";
+        const srcDur = Number(j.actual_duration_sec || jParams.duration || 5.0);
+        return {
+          job_id: j.id,
+          is_primary: idx === 0,
+          take_role: j.take_role || (idx === 0 ? "primary" : "audition"),
+          name: `${s.code}_take${idx + 1}_${j.engine.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
+          r2_url: j.output_r2_url,
+          path: `media/${pid}_${s.code}_take${idx + 1}.${fileExt}`,
+          source_duration: srcDur,
+          has_audio: Number(j.has_audio || 0),
+          trim_in_sec: trim.trim_in_sec,
+          trim_out_sec: trim.trim_out_sec,
+        };
+      });
+
+      const firstTake = takes[0];
+      const effectiveEditDur =
+        firstTake?.trim_out_sec != null
+          ? Math.max(0.2, firstTake.trim_out_sec - Number(firstTake.trim_in_sec ?? 0))
+          : Number(s.edit_duration || 3.2);
+
+      return {
+        shot_id: s.id,
+        shot_code: s.code,
+        title: s.title,
+        ru_subtitle: s.ru_subtitle || "",
+        edit_duration: effectiveEditDur,
+        trim_in: trimIn,
+        takes,
+      };
+    });
+
+    // 计算各分镜累计时间偏移（遵循 Smart Trim 裁切后的真实时长），用于对齐音轨位置
     const shotOffsetById = new Map();
     let accTime = 0;
-    for (const s of shots) {
-      shotOffsetById.set(s.id, accTime);
-      accTime += Number(s.edit_duration || 3.2);
+    for (const cs of compiledShots) {
+      shotOffsetById.set(cs.shot_id, accTime);
+      accTime += Number(cs.edit_duration || 3.2);
     }
 
     const fcpConfig = {
@@ -5339,6 +5726,7 @@ export async function onRequest(context) {
       fps,
       exported_at: new Date().toISOString(),
       excluded_black_frames_count: excludedBlackFrames.length,
+      standalone_live_clips_count: standaloneLiveShots.length,
       subtitles: customSubtitles.length > 0 ? customSubtitles : savedSubs,
       vi_layers: viLayers,
       audio_clips: audioJobs.map((aj, idx) => {
@@ -5353,47 +5741,7 @@ export async function onRequest(context) {
           role: aj.engine.includes("sfx") ? "effects" : "dialogue",
         };
       }),
-      shots: shots.map((s) => {
-        const shotAllVideos = videoJobs.filter((j) => j.shot_id === s.id);
-        const primaries = shotAllVideos.filter(
-          (j) => j.take_role === "primary" || (s.locked_video_job_id && j.id === s.locked_video_job_id)
-        );
-        primaries.sort((a, b) => {
-          if (s.locked_video_job_id && a.id === s.locked_video_job_id) return -1;
-          if (s.locked_video_job_id && b.id === s.locked_video_job_id) return 1;
-          return 0;
-        });
-        const primaryIds = new Set(primaries.map((j) => j.id));
-        const auditions = shotAllVideos.filter((j) => !primaryIds.has(j.id) && j.take_role === "audition");
-
-        // 优先导出 primary + audition 试演集；若该镜尚未标记 primary/audition，兜底回退到最新成功非黑帧 candidate
-        let selectedVideos = [...primaries, ...auditions];
-        if (selectedVideos.length === 0 && shotAllVideos.length > 0) {
-          selectedVideos = [shotAllVideos[0]];
-        }
-
-        const takes = selectedVideos.map((j, idx) => {
-          const jParams = safeJsonParse(j.params_json, {});
-          return {
-            job_id: j.id,
-            is_primary: idx === 0,
-            take_role: j.take_role || (idx === 0 ? "primary" : "audition"),
-            name: `${s.code}_take${idx + 1}_${j.engine.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
-            r2_url: j.output_r2_url,
-            path: `media/${pid}_${s.code}_take${idx + 1}.mp4`,
-            source_duration: Number(j.actual_duration_sec || jParams.duration || 5.0),
-            has_audio: Number(j.has_audio || 0),
-          };
-        });
-        return {
-          shot_code: s.code,
-          title: s.title,
-          ru_subtitle: s.ru_subtitle || "",
-          edit_duration: s.edit_duration || 3.2,
-          trim_in: trimIn,
-          takes,
-        };
-      }),
+      shots: compiledShots,
     };
 
     if (format === "xml") {

@@ -21,12 +21,12 @@
 - **Hero SKU `WS-LIP-001` 物理尺寸**：`20.5×20.5×68.5 mm` 暖象牙瓷白 `#F4EBDE` 方管 + `12 mm` 镜面亮金圆顶旋钮（总高 `80.5 mm`，3.93:1 细长比例），正面 `#DEBA76` 香槟金梅花与单框「望舒」印章、`WANGSHU` 衬线字标。
 
 ## 3. 关键文件地图
-- `public/index.html`：单文件 PWA 前端（含 4 大标签页：母板选片 & 微调、AB 同屏对比、Runway 视频化队列、云端自动化引擎）。
-- `functions/api/[[route]].js`：Cloudflare Pages Functions 统一后端（ES Module，纯 Web Fetch + WebCrypto + D1 + R2，零 Node 专属依赖）。
-- `migrations/0001_init.sql` & `migrations/0002_cloud_pipeline.sql`：D1 数据库结构与种子数据。
+- `public/index.html` + `public/css/studio.css` + `public/js/*`：零构建模块化 PWA 前端（五大工作区：SKU 产品指挥舱、平面广告工坊、视频广告工坊、Notion×R2 全域资产总览、AI 引擎矩阵 & CI）。
+- `functions/api/[[route]].js` + `server/*`：Cloudflare Pages Functions 统一后端与可插拔多 AI 引擎网关（ES Modules，纯 Web Fetch + WebCrypto + D1 + R2，零 Node 专属依赖）。
+- `migrations/0001_init.sql`、`0002_cloud_pipeline.sql`、`0003_sku_creative_os.sql`：D1 数据库结构与种子数据。
 - `wrangler.toml`：Cloudflare 绑定配置（D1 `DB`、R2 `ASSETS_BUCKET` 及公开 `[vars]`）。
 - `docs/WANGSHU_PROJECT_BIBLE.md`：望舒项目完整业务圣经（品牌、SKU、模特、Notion OS、SOP v3.1、B02-B2_v3 案例）。
-- `docs/ARCHITECTURE_AND_API.md`：接口文档、数据库表定义、fal.ai / Runway / Notion REST 契约与建议迭代路线。
+- `docs/ARCHITECTURE_AND_API.md`：接口文档、14 张数据库表定义、多引擎扩展契约。
 - `config/`：品牌规范、透明金标 VI 与手持比例参考 R2 注册表、Notion IDs。
 
 ## 4. 部署与验证命令

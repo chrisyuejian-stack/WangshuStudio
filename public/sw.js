@@ -1,13 +1,35 @@
-const CACHE_NAME = "wangshu-studio-pwa-v1";
-const SHELL_ASSETS = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg"];
+const CACHE_NAME = "wangshu-studio-pwa-v3";
+const SHELL_ASSETS = [
+  "/",
+  "/index.html",
+  "/manifest.webmanifest",
+  "/icon.svg",
+  "/css/studio.css",
+  "/js/main.js",
+  "/js/state.js",
+  "/js/demo_seed.js",
+  "/js/views/sku_hub.js",
+  "/js/views/image_studio.js",
+  "/js/views/video_studio.js",
+  "/js/views/asset_explorer.js",
+  "/js/views/engines_ci.js",
+];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(SHELL_ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(
+    caches
+      .open(CACHE_NAME)
+      .then((c) => c.addAll(SHELL_ASSETS))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener("activate", (e) => {
   e.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))).then(() => self.clients.claim())
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
 });
 

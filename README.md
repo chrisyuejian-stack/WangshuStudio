@@ -1,30 +1,31 @@
-# WangShu Continuity Studio（望舒连续性审片微调与云端视频化协同台）
+# WangShu Creative OS v3.0（望舒 SKU 全域媒资与商业广告图文/视频协同总控台）
 
-面向 **WangShu（望舒）** 商业视觉与短视频生产的 **全云端 PWA 协同工作台**，基于 **Cloudflare Pages + Pages Functions + D1 + R2** 构建，支持手机 / iPad / 桌面多设备随时切换与多人协同，无需依赖任何本地电脑开机。
+面向 **WangShu（望舒）** 商业平面视觉与短视频微电影生产的 **全云端 PWA 创意总控台（v3.0）**，基于 **Cloudflare Pages + Pages Functions + D1 + R2** 构建，以 **SKU 数字孪生** 为核心组织单位，打通 **Notion 6 大数据库双向同步**、**Cloudflare R2 全桶可视化管理** 与 **可插拔多 AI 引擎网关**。
 
 - **线上生产地址**：`https://wangshu-continuity-studio.pages.dev`
-- **认证机制**：基础用户名 + 密码（HMAC-SHA256 Token，不使用 Cloudflare Access）
-- **核心引擎**：`Flux Pro Kontext`（fal.ai Queue）+ `Runway Gen-4.5 / Gen-4 Turbo / Aleph 2.0` + `Notion API 2025-09-03` + `Final Cut Pro (.fcpxml v1.10)`
+- **认证机制**：基础用户名 + 密码（`STUDIO_USERS_JSON` + WebCrypto HMAC-SHA256 Token，严禁引入 Cloudflare Access）
+- **已接入算力矩阵**：
+  - **图像创作与处理（`FAL_KEY`）**：`Flux Pro Kontext`（单图连续性微调）、`Flux Kontext Max Multi`（**模特 + SKU 产品多参考图同框融合**）、`BiRefNet v2`（商品高精抠透明底）、`Clarity Upscaler`（4K 高清纹理放大）
+  - **视频创作与替换（`RUNWAYML_API_SECRET` + `FAL_KEY`）**：`Runway Gen-4.5`、`Runway Gen-4 Turbo`、`Runway Aleph 2.0`（真品实拍换场景/换产品）、`可灵 Kling 3.0 Pro`（手部持管稳定度 & 首尾帧过渡）、`Google Veo 3.1 Fast`
+  - **配音、拟音与导演编排（可选扩展）**：`ElevenLabs Multilingual v2`（俄语高定旁白）、`ElevenLabs Foley`（开盖阻尼/环境音效）、`望舒 AI 创意分镜导演`（内置常驻 + 可选 OpenAI 增强）
 
 ---
 
-## 核心功能一览（v2.0 全云端版）
+## 五大核心工作区（v3.0）
 
-1. **母板选片与版本树管理**
-   - 按项目与镜头（如 `M-A` / `M-B` / `M-C` / `M-D`）展示所有衍生版本树。
-   - 支持状态流转（`候选` / `待微调` / `已锁定` / `已淘汰`）、同镜互斥锁定、锁定后自动回写 Notion 素材库 DB 4。
-   - 支持多人协同批注与 4 槽位 **AB 同屏连续性对比**。
-2. **Flux Kontext 在线微调与云端批量生成**
-   - 单图在线微调（一次可出 1~4 张候选）并自动归档 R2、写入 D1 版本树。
-   - **云端批量连续性母板生成器**：支持**树状锚定自动接力**（先出 `M-A`，完成后自动接力衍生 `M-B/M-C/M-D`）或**并发直出（4~16 张）**。
-   - 浏览器端 Canvas 一键合成 **2×2 审片总图** 并直传 R2 与 Notion。
-3. **Runway 视频化任务队列**
-   - 支持将单镜或全部已锁定母板一键送入 `Runway Gen-4.5`、`Gen-4 Turbo`（图生视频）或 `Aleph 2.0`（视频换产品/场景），后台轮询完成后自动转存 R2 `.mp4` 并回写 Notion。
-4. **Notion 云端同步 & 望舒品牌合规 CI 巡检**
-   - 一键同步 Notion 脚本库 PR 与在役签约数字模特（自动过滤已淘汰模特 `EU-02` / `AS-01` / `AS-02`）。
-   - 支持一键巡检 Notion「PR待审」脚本并回写状态，也支持在线粘贴草稿即时预检（含否定语境豁免）。
-5. **Final Cut Pro 原生 `.fcpxml` 直接下载**
-   - 一键生成并下载 FCP v1.10 原生时间轴工程文件（24fps、前 0.45s 解冻帧预裁、多 Take `<audition>` 试演集、俄语 Basic Title 字幕轨及 R2 下载直链注释）。
+1. **SKU 产品指挥舱（SKU Digital Twin）**
+   - 统一维护每个 SKU（如 `WS-LIP-001`）的物理尺寸与比例锁（`3.93:1` 暖象牙瓷白 `#F4EBDE` + `12mm` 镜面亮金圆顶）、色号矩阵、官方母版白底图、手持 80.5mm 真实尺度参考图及品牌透明 VI 鎏金字标/朱红印章，支持新建 SKU 并反向同步至 Notion。
+2. **平面广告工坊（Ad Image Studio）**
+   - 可视化勾选「签约模特各角度锁脸图 + SKU 白底/手持尺度图」（最多 4 图融合）生成高定海报与电商静物大片。
+   - 内置 **品牌透明 VI & 俄语海报落版合成台**，实时叠加透明 `WANGSHU` 鎏金字标或印章与俄语衬线文案，一键归档 R2 并锁定入库 Notion DB 4。
+3. **视频广告工坊（Ad Video Studio）**
+   - 突破固定 4 镜限制，支持**自由 N 镜动态增删与排序**、单镜俄语字幕设置、产品出镜物理锚点注入、树状锚定自动接力批量母板生成及 4 槽位 AB 同屏比对。
+   - 支持同镜多视频引擎试拍，**网页内直接内嵌 `<video>` 多 Take 播放与主选 Take 锁定**，一键导出含俄语字幕轨、透明金标层与配音轨的 **Final Cut Pro v1.10 `.fcpxml`** 原生工程。
+4. **全域资产总览（Notion × R2 Unified Explorer）**
+   - **R2 存储桶全景浏览器**：实时遍历 `beauty-content-hub` 物理目录树，自动执行 R2 × D1 × Notion **三态对账**（已关联 SKU/企划、注册表资产、未归档孤儿资产），支持流式播放视频/音频、本地文件直传 R2 及孤儿资产一键认领。
+   - **Notion 6 大库全景透视**：一站式查看并双向同步 SKU 产品库、脚本企划库（含展开完整正文）、AI 素材库 DB 4、签约模特库 DB 7（5 视角完整画廊）、参考灵感库及工作日志/SOP 总控文档。
+5. **AI 引擎矩阵 & 望舒品牌合规 CI**
+   - 实时展示全部可插拔 AI 引擎状态、全局异步生成队列及望舒品牌红线 CI 巡检台（自动拦截 10 大禁词与淘汰模特，保留否定语境前 12 字豁免）。
 
 ---
 
@@ -32,44 +33,53 @@
 
 ```text
 WangshuStudio/
-├── AGENTS.md                        # Antigravity / AI Coding Agent 开发约束与上下文入口
+├── AGENTS.md                        # Antigravity / AI Coding Agent 开发红线与上下文入口
 ├── README.md                        # 项目总览与部署说明
-├── wrangler.toml                    # Cloudflare Pages / D1 / R2 配置
-├── .env.example                     # 环境变量清单（不含真实密钥）
-├── public/                          # PWA 前端静态文件（index.html, sw.js, manifest.webmanifest, icon.svg）
-├── functions/api/[[route]].js       # Cloudflare Pages Functions 全云端后端 API
-├── migrations/                      # Cloudflare D1 SQL 迁移脚本
-├── config/                          # 品牌规范、VI 透明金标 R2 注册表、手持比例参考与 Notion IDs
-├── docs/
-│   ├── WANGSHU_PROJECT_BIBLE.md     # 望舒项目全细节圣经（品牌、SKU、模特、SOP v3.1、实战记录）
-│   └── ARCHITECTURE_AND_API.md      # 架构设计、数据库 Schema、API 契约与迭代路线图
-├── mac-sync/                        # 可选本地推图与密钥同步辅助脚本
-└── legacy-mac-scripts/              # 历史 Mac mini Python 参考脚本（已迁入 Cloudflare，仅作归档参考）
+├── wrangler.toml                    # Cloudflare Pages / D1 / R2 与 Notion 数据源配置
+├── .env.example                     # 本地调试环境变量模板（不含真实密钥）
+├── functions/api/[[route]].js       # Cloudflare Pages Functions 统一路由入口
+├── server/                          # 后端模块化核心库（零构建纯 ES Modules）
+│   ├── auth.js                      # HMAC-SHA256 账号密码鉴权与云端状态检查
+│   ├── guardrails.js                # 品牌禁词 CI + EU-03 锁脸 + SKU 物理锚点编译器 + AI 导演
+│   ├── notion_hub.js                # Notion 6 大数据源双向分页同步引擎
+│   ├── r2_explorer.js               # R2 全桶扫描、上传与三态对账引擎
+│   ├── fcpxml_builder.js            # Final Cut Pro v1.10 多轨工程生成器
+│   └── providers/registry.js        # 可插拔多 AI 引擎网关（fal / Runway / ElevenLabs / Director）
+├── public/                          # 零构建模块化 PWA 前端（原生 Vanilla CSS + ES Modules）
+│   ├── index.html                   # 语义化应用外壳与抽屉/弹窗
+│   ├── css/studio.css               # 望舒黑金瓷白高定设计系统
+│   └── js/                          # 状态管理与五大工作区视图模块
+├── migrations/                      # Cloudflare D1 SQL 迁移脚本 (0001 ~ 0003)
+├── config/                          # 品牌规范、VI 透明金标、手持比例参考与 Notion IDs
+└── docs/                            # 望舒项目圣经 (Project Bible) 与 API 架构文档
 ```
 
 ---
 
-## 快速开发与部署
+## 本地调试与生产部署
 
-### 1. 本地预览
+### 1. 本地全云端模拟预览（Pages Functions + 本地 D1 + 本地 R2）
 ```bash
+# 初始化本地 D1 迁移（首次运行）
+npx wrangler d1 execute wangshu-continuity-db --local --yes --file=migrations/0001_init.sql
+npx wrangler d1 execute wangshu-continuity-db --local --yes --file=migrations/0002_cloud_pipeline.sql
+npx wrangler d1 execute wangshu-continuity-db --local --yes --file=migrations/0003_sku_creative_os.sql
+
+# 可选：复制环境变量模板填入测试密钥
 cp .env.example .dev.vars
-# 填入本地测试用密钥后启动 Cloudflare Pages 本地模拟
-npx wrangler pages dev public --d1=DB --r2=ASSETS_BUCKET
+
+# 启动本地模拟服务（前端自动探测 /api/health 并进入 D1+R2 云端协同模式）
+npx wrangler pages dev public --port 8788
 ```
 
-### 2. 部署到 Cloudflare Pages
+### 2. 部署到 Cloudflare Pages 生产环境
 ```bash
-# 执行 D1 数据库迁移（如新增了 SQL 迁移文件）
-npx wrangler d1 execute wangshu-continuity-db --remote --yes --file=migrations/0002_cloud_pipeline.sql
+# 1. 语法校验
+for f in functions/api/\[\[route\]\].js server/*.js server/providers/*.js public/js/*.js public/js/views/*.js; do node --check "$f"; done
 
-# 配置生产 Secrets（首次或密钥轮换时执行）
-npx wrangler pages secret put FAL_KEY --project-name=wangshu-continuity-studio
-npx wrangler pages secret put RUNWAYML_API_SECRET --project-name=wangshu-continuity-studio
-npx wrangler pages secret put NOTION_TOKEN --project-name=wangshu-continuity-studio
-npx wrangler pages secret put AUTH_HMAC_SECRET --project-name=wangshu-continuity-studio
-npx wrangler pages secret put STUDIO_USERS_JSON --project-name=wangshu-continuity-studio
+# 2. 执行远程 D1 v3.0 迁移
+npx wrangler d1 execute wangshu-continuity-db --remote --yes --file=migrations/0003_sku_creative_os.sql
 
-# 发布上线（Secrets 变更后需重新 deploy 生效）
+# 3. 发布上线
 npx wrangler pages deploy public --project-name=wangshu-continuity-studio --branch=main --commit-dirty=true
 ```

@@ -1,1806 +1,384 @@
 <!DOCTYPE html>
-<html lang="zh-CN" class="dark">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#12100E" />
+  <meta name="theme-color" content="#151210" />
+  <meta name="description" content="望舒 WangShu Creative OS v3.0 — 以 SKU 为核心的全域 Notion × R2 媒资管理与多 AI 引擎商业广告图文、视频协同工作台。" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>望舒 WangShu · 连续性审片与视频化协同工作台 PWA</title>
+  <title>望舒 WangShu · SKU 商业广告图文与视频协同总控台 v3.0</title>
   <link rel="manifest" href="/manifest.webmanifest" />
-  
-  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
-  <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-    :root {
-      --ws-bg: #12100E;
-      --ws-card: #1C1916;
-      --ws-border: #312B25;
-      --ws-gold: #DEBA76;
-      --ws-ivory: #F4EBDE;
-      --ws-crimson: #9E1B24;
-    }
-    body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', sans-serif;
-      background-color: var(--ws-bg);
-      color: var(--ws-ivory);
-      margin: 0;
-      overflow-x: hidden;
-    }
-    .ws-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
-    .ws-scroll::-webkit-scrollbar-track { background: #161311; }
-    .ws-scroll::-webkit-scrollbar-thumb { background: #3A332C; border-radius: 9999px; }
-    .aspect-9-16 { aspect-ratio: 9 / 16; }
-  </style>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/css/studio.css" />
 </head>
-<body class="min-h-screen flex flex-col selection:bg-[#DEBA76]/30 selection:text-[#F4EBDE]">
+<body>
 
-  <!-- Toast 容器 -->
-  <div id="toastHost" class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none"></div>
+  <!-- Toast 消息栈 -->
+  <div id="toastHost" class="toast-host"></div>
 
-  <!-- 1. 登录门户（用户名 + 密码，无 Cloudflare Access） -->
-  <section id="loginView" class="min-h-screen flex items-center justify-center p-4 bg-[radial-gradient(circle_at_top,#26201A_0%,#12100E_68%)]">
-    <div class="w-full max-w-md rounded-2xl border border-[#352F28] bg-[#1A1714]/95 p-6 sm:p-8 shadow-2xl">
-      <div class="flex items-center gap-3 mb-6">
-        <div class="w-11 h-11 rounded-xl border border-[#DEBA76]/60 bg-[#12100E] flex items-center justify-center text-[#DEBA76] font-serif font-bold text-lg tracking-wider">
-          WS
-        </div>
+  <!-- 1. 登录门户（基础用户名 + 密码，无 Cloudflare Access） -->
+  <main id="loginView" class="login-shell">
+    <div class="login-card stack-md">
+      <div class="flex-row" style="gap:14px;">
+        <div class="brand-monogram">WS</div>
         <div>
-          <div class="text-xs uppercase tracking-[0.2em] text-[#DEBA76]">WangShu SOP v3.1 · Cloudflare PWA</div>
-          <h1 class="text-lg font-semibold text-[#F4EBDE]">连续性视觉母板审片 & 视频化协同台</h1>
+          <div class="text-xxs text-gold" style="letter-spacing:0.18em;text-transform:uppercase;font-weight:600;">
+            WANGSHU CREATIVE OS v3.0
+          </div>
+          <h1 style="font-size:19px;margin-top:2px;">SKU 全域媒资 & 商业广告图文视频总控台</h1>
         </div>
       </div>
 
-      <form id="loginForm" class="space-y-4">
+      <form id="loginForm" class="stack-md">
         <div>
-          <label for="loginUser" class="block text-xs text-[#BFB4A4] mb-1.5">协同账号（Username）</label>
-          <input id="loginUser" type="text" value="chris" autocomplete="username" required
-            class="w-full rounded-xl bg-[#12100E] border border-[#38312A] px-3.5 py-2.5 text-sm text-[#F4EBDE] focus:outline-none focus:border-[#DEBA76]"
-            placeholder="chris / director / editor" />
+          <label for="loginUser" class="ws-label">协同账号（Username）</label>
+          <input id="loginUser" type="text" class="ws-input" value="chris" autocomplete="username" required placeholder="chris / director / editor" />
         </div>
         <div>
-          <label for="loginPass" class="block text-xs text-[#BFB4A4] mb-1.5">访问密码（Password）</label>
-          <input id="loginPass" type="password" value="wangshu2026" autocomplete="current-password" required
-            class="w-full rounded-xl bg-[#12100E] border border-[#38312A] px-3.5 py-2.5 text-sm text-[#F4EBDE] focus:outline-none focus:border-[#DEBA76]"
-            placeholder="输入团队访问密码" />
+          <label for="loginPass" class="ws-label">访问密码（Password）</label>
+          <input id="loginPass" type="password" class="ws-input" value="wangshu2026" autocomplete="current-password" required placeholder="输入团队访问密码" />
         </div>
-        <div id="loginError" class="hidden rounded-lg bg-red-950/60 border border-red-800/60 px-3 py-2 text-xs text-red-200"></div>
+        <div id="loginError" class="hidden ws-badge ws-badge-err" style="padding:8px 12px;border-radius:8px;width:100%;"></div>
 
-        <button type="submit" id="loginSubmitBtn"
-          class="w-full rounded-xl bg-[#DEBA76] hover:bg-[#E7C98C] text-[#161310] font-semibold py-2.5 text-sm transition flex items-center justify-center gap-2">
-          <span>登录进入协同审片台</span>
+        <button type="submit" id="loginSubmitBtn" class="ws-btn ws-btn-gold" style="width:100%;padding:11px;">
+          登录进入望舒 Creative OS v3.0
         </button>
       </form>
 
-      <div class="mt-5 pt-4 border-t border-[#2C2620] text-xs text-[#9E9384] space-y-2">
-        <div class="flex items-center justify-between">
-          <span>快捷切换演示身份：</span>
-          <div class="flex gap-1.5">
-            <button type="button" data-quick-user="chris" data-quick-pass="wangshu2026" class="quick-acct px-2 py-1 rounded bg-[#26211C] hover:bg-[#332C25] text-[#E6DCCB]">chris (主理人)</button>
-            <button type="button" data-quick-user="director" data-quick-pass="mila2026" class="quick-acct px-2 py-1 rounded bg-[#26211C] hover:bg-[#332C25] text-[#E6DCCB]">director (导演)</button>
-            <button type="button" data-quick-user="editor" data-quick-pass="fcp2026" class="quick-acct px-2 py-1 rounded bg-[#26211C] hover:bg-[#332C25] text-[#E6DCCB]">editor (后期)</button>
+      <div style="border-top:1px solid var(--ws-border);padding-top:14px;" class="stack-sm">
+        <div class="flex-row justify-between flex-wrap text-xxs text-muted">
+          <span>快捷切换角色身份：</span>
+          <div class="flex-row">
+            <button type="button" data-quick-user="chris" data-quick-pass="wangshu2026" class="ws-btn ws-btn-sm ws-btn-surface quick-acct">chris (主理人)</button>
+            <button type="button" data-quick-user="director" data-quick-pass="mila2026" class="ws-btn ws-btn-sm ws-btn-surface quick-acct">director (导演)</button>
+            <button type="button" data-quick-user="editor" data-quick-pass="fcp2026" class="ws-btn ws-btn-sm ws-btn-surface quick-acct">editor (后期)</button>
           </div>
         </div>
-        <p class="leading-relaxed text-[11px] text-[#857B6E]">
-          部署至 Cloudflare Pages 后自动启用云端 D1 + R2 + HMAC Token 校验；正式环境通过 <code class="text-[#DEBA76]">STUDIO_USERS_JSON</code> Secret 自定义账号密码。
+        <p class="text-xxs text-muted">
+          全云端驱动：Cloudflare Pages + D1 + R2 + Notion 6 大库双向同步 + 可插拔多 AI 算力网关（Flux Kontext Multi / Runway / Kling 3.0 / Veo 3.1 / ElevenLabs）。
         </p>
       </div>
     </div>
-  </section>
+  </main>
 
-  <!-- 2. 主工作台视图 -->
-  <div id="studioView" class="hidden flex-1 flex flex-col min-h-screen">
-    <!-- 顶栏 -->
-    <header class="sticky top-0 z-30 border-b border-[#2E2822] bg-[#151210]/95 backdrop-blur px-4 py-3">
-      <div class="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center gap-3 min-w-0">
-          <div class="w-9 h-9 rounded-lg border border-[#DEBA76]/60 bg-[#1C1815] flex items-center justify-center text-[#DEBA76] font-serif font-bold text-sm shrink-0">
-            WS
-          </div>
-          <div class="min-w-0">
-            <div class="flex items-center gap-2 flex-wrap">
-              <select id="projectSelect" class="rounded-lg bg-[#211D19] border border-[#3A332B] px-2.5 py-1 text-sm font-semibold text-[#F4EBDE] focus:outline-none focus:border-[#DEBA76] max-w-xs sm:max-w-md truncate"></select>
-              <span id="backendModeBadge" class="px-2 py-0.5 rounded-full text-[11px] border border-[#DEBA76]/40 text-[#DEBA76] bg-[#DEBA76]/10">检测连接中</span>
-            </div>
-            <div id="projectMetaLine" class="text-xs text-[#9E9384] truncate mt-0.5"></div>
-          </div>
+  <!-- 2. 主工作台外壳 -->
+  <div id="studioView" class="hidden studio-shell">
+    <!-- 顶部全局 SKU 切换与五大工作区导航 -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="sku-switcher-bar">
+          <div class="brand-monogram" style="width:38px;height:38px;font-size:16px;">WS</div>
+          <select id="globalSkuSelect" class="ws-select" style="width:auto;min-width:255px;font-weight:600;border-color:rgba(222,186,118,0.45);"></select>
+          <button type="button" id="openNewSkuModalBtn" class="ws-btn ws-btn-sm ws-btn-ghost">+ 新建 SKU</button>
+          <span id="backendModeBadge" class="ws-badge ws-badge-gold">连接检测中</span>
         </div>
 
-        <!-- 顶部主导航 Tabs + 锁定进度 + 操作 -->
-        <div class="flex items-center gap-2 flex-wrap">
-          <div class="inline-flex rounded-xl bg-[#1F1B17] p-1 border border-[#332C25]">
-            <button type="button" data-tab="board" class="nav-tab px-3 py-1.5 rounded-lg text-xs font-medium bg-[#DEBA76] text-[#171411]">母板选片 & 微调</button>
-            <button type="button" data-tab="compare" class="nav-tab px-3 py-1.5 rounded-lg text-xs font-medium text-[#C9BEB0] hover:text-white">AB 同屏对比 <span id="compareCountBadge" class="ml-1 px-1.5 py-0.2 rounded bg-[#322B24] text-[10px]">0</span></button>
-            <button type="button" data-tab="video" class="nav-tab px-3 py-1.5 rounded-lg text-xs font-medium text-[#C9BEB0] hover:text-white">Runway 视频化队列 <span id="jobCountBadge" class="ml-1 px-1.5 py-0.2 rounded bg-[#322B24] text-[10px]">0</span></button>
-            <button type="button" data-tab="cloud" class="nav-tab px-3 py-1.5 rounded-lg text-xs font-medium text-[#C9BEB0] hover:text-white">云端自动化引擎</button>
-          </div>
+        <nav class="nav-tabs" aria-label="主工作区导航">
+          <button type="button" data-tab="sku" class="nav-tab-btn active">SKU 产品指挥舱</button>
+          <button type="button" data-tab="image" class="nav-tab-btn">平面广告工坊 <span id="navImgCount" class="nav-tab-count">0</span></button>
+          <button type="button" data-tab="video" class="nav-tab-btn">视频广告工坊 <span id="navVidCount" class="nav-tab-count">0</span></button>
+          <button type="button" data-tab="assets" class="nav-tab-btn">全域资产 (Notion×R2) <span id="navAssetCount" class="nav-tab-count">0</span></button>
+          <button type="button" data-tab="engines" class="nav-tab-btn">AI 引擎矩阵 & CI <span id="navJobCount" class="nav-tab-count">0</span></button>
+        </nav>
 
-          <button type="button" id="batchVideoBtn"
-            class="px-3 py-1.5 rounded-xl bg-[#9E1B24] hover:bg-[#B8222C] text-white text-xs font-medium transition flex items-center gap-1.5">
-            <span>一键推送已锁定母板进 Runway</span>
-          </button>
-
-          <button type="button" id="exportFcpBtn"
-            class="px-3 py-1.5 rounded-xl border border-[#3E362E] bg-[#211D19] hover:border-[#DEBA76]/60 text-xs text-[#E7DDD0] transition">
-            导出 FCPXML 工程
-          </button>
-
-          <button type="button" id="installPwaBtn"
-            class="hidden px-2.5 py-1.5 rounded-xl border border-[#DEBA76]/50 text-xs text-[#DEBA76] hover:bg-[#DEBA76]/10">
-            安装 App
-          </button>
-
-          <div class="flex items-center gap-2 pl-2 border-l border-[#2F2923]">
-            <span id="currentUserBadge" class="text-xs text-[#D5C9B8]"></span>
-            <button type="button" id="logoutBtn" class="text-xs text-[#9E9384] hover:text-[#F4EBDE] px-2 py-1 rounded bg-[#211D19]">退出</button>
-          </div>
+        <div class="flex-row">
+          <button type="button" id="globalRefreshBtn" class="ws-btn ws-btn-sm ws-btn-surface">↻ 刷新</button>
+          <span id="currentUserBadge" class="text-xs text-muted"></span>
+          <button type="button" id="logoutBtn" class="ws-btn ws-btn-sm ws-btn-ghost">退出</button>
         </div>
       </div>
     </header>
 
-    <!-- 状态统计与筛选栏 -->
-    <div class="border-b border-[#26211C] bg-[#171411] px-4 py-2.5">
-      <div class="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center gap-2 flex-wrap text-xs">
-          <span class="text-[#9E9384]">筛选状态：</span>
-          <button type="button" data-filter="all" class="status-filter px-2.5 py-1 rounded-lg bg-[#2E2822] text-[#F4EBDE] font-medium">全部版本</button>
-          <button type="button" data-filter="locked" class="status-filter px-2.5 py-1 rounded-lg bg-[#1E1A17] text-[#BFB4A4] hover:bg-[#2A241F]">已锁定</button>
-          <button type="button" data-filter="needs_tweak" class="status-filter px-2.5 py-1 rounded-lg bg-[#1E1A17] text-[#BFB4A4] hover:bg-[#2A241F]">待微调</button>
-          <button type="button" data-filter="candidate" class="status-filter px-2.5 py-1 rounded-lg bg-[#1E1A17] text-[#BFB4A4] hover:bg-[#2A241F]">候选</button>
-          <button type="button" data-filter="rejected" class="status-filter px-2.5 py-1 rounded-lg bg-[#1E1A17] text-[#BFB4A4] hover:bg-[#2A241F]">已淘汰</button>
-        </div>
-
-        <div class="flex items-center gap-3 text-xs">
-          <div id="lockProgressText" class="text-[#DEBA76] font-medium"></div>
-          <button type="button" id="openImportModalBtn" class="px-2.5 py-1 rounded-lg bg-[#231F1B] border border-[#38312A] hover:border-[#DEBA76]/50 text-[#DED3C3]">
-            + 导入批量母板 JSON
-          </button>
-          <button type="button" id="refreshBtn" class="px-2.5 py-1 rounded-lg bg-[#231F1B] border border-[#38312A] hover:border-[#DEBA76]/50 text-[#DED3C3]">
-            同步最新状态
-          </button>
-        </div>
-      </div>
+    <!-- 五大工作区容器 -->
+    <div class="workspace-main">
+      <section id="viewSkuHub"></section>
+      <section id="viewImageStudio" class="hidden"></section>
+      <section id="viewVideoStudio" class="hidden"></section>
+      <section id="viewAssetExplorer" class="hidden"></section>
+      <section id="viewEnginesCi" class="hidden"></section>
     </div>
-
-    <!-- 主内容区 -->
-    <main class="flex-1 max-w-[1600px] w-full mx-auto p-4 sm:p-6">
-      <!-- Tab 1: 母板选片与版本树看板 -->
-      <section id="tabBoard" class="space-y-8"></section>
-
-      <!-- Tab 2: AB 同屏细节对比台 -->
-      <section id="tabCompare" class="hidden space-y-4">
-        <div class="flex items-center justify-between flex-wrap gap-2">
-          <div>
-            <h2 class="text-base font-semibold text-[#F4EBDE]">多版本同屏连续性比对台</h2>
-            <p class="text-xs text-[#9E9384]">在母板卡片上点击「加入对比」（最多 4 张），同屏核对 EU-03 圆润无沟下巴、哑光黑丝绒领口、素唇→经典缎光正红唇色与 3200K 洞石光影。</p>
-          </div>
-          <button type="button" id="clearCompareBtn" class="px-3 py-1.5 rounded-lg bg-[#25201B] text-xs text-[#D3C7B6] hover:bg-[#312A23]">清空对比槽</button>
-        </div>
-        <div id="compareGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></div>
-      </section>
-
-      <!-- Tab 3: Runway 视频化与微调任务队列 -->
-      <section id="tabVideo" class="hidden space-y-4">
-        <div class="flex items-center justify-between flex-wrap gap-2">
-          <div>
-            <h2 class="text-base font-semibold text-[#F4EBDE]">Flux Kontext 微调 & Runway 视频化任务中心</h2>
-            <p class="text-xs text-[#9E9384]">展示所有异步微调生图与 Runway (Gen-4.5 / Gen-4 Turbo / Aleph 2.0) 视频化任务，完成后自动归档 R2 并同步 Notion DB 4。</p>
-          </div>
-          <button type="button" id="pollJobsNowBtn" class="px-3 py-1.5 rounded-lg bg-[#26211C] border border-[#3B332B] text-xs text-[#DEBA76] hover:bg-[#302A23]">
-            立即轮询任务进度
-          </button>
-        </div>
-        <div id="jobsList" class="space-y-3"></div>
-      </section>
-
-      <!-- Tab 4: 云端自动化引擎（替代 Mac mini 线下脚本） -->
-      <section id="tabCloud" class="hidden space-y-6">
-        <div class="rounded-2xl border border-[#342D26] bg-[#1A1613] p-5 space-y-4">
-          <div class="flex items-center justify-between flex-wrap gap-3">
-            <div>
-              <h2 class="text-base font-semibold text-[#F4EBDE]">全云端自动化管线（无需 Mac mini 开机）</h2>
-              <p class="text-xs text-[#9E9384] mt-0.5">已将原本地脚本（Notion 同步、品牌合规 CI 巡检、树状批量母板生成、2×2 总图归档、.fcpxml 原生工程导出）全部迁入 Cloudflare 边缘云端。</p>
-            </div>
-            <div id="cloudStatusBar" class="flex flex-wrap gap-2 text-[11px]"></div>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <!-- 模块 1：Notion 一键同步与签约模特库 -->
-          <div class="rounded-2xl border border-[#332C25] bg-[#191613] p-5 space-y-4">
-            <div class="flex items-center justify-between gap-2">
-              <div>
-                <h3 class="text-sm font-semibold text-[#DEBA76]">① Notion 云端同步 & 签约数字模特库</h3>
-                <p class="text-xs text-[#9E9384] mt-0.5">替代 sync_from_notion.py，实时拉取脚本库 PR 与签约模特多角度 R2 基准图。</p>
-              </div>
-              <button type="button" id="syncNotionBtn" class="px-3.5 py-2 rounded-xl bg-[#DEBA76] hover:bg-[#E7C88B] text-[#171411] text-xs font-semibold transition shrink-0">
-                一键从 Notion 同步
-              </button>
-            </div>
-            <div id="signedModelsGrid" class="grid grid-cols-1 sm:grid-cols-3 gap-3"></div>
-          </div>
-
-          <!-- 模块 3：品牌合规 CI 巡检器 -->
-          <div class="rounded-2xl border border-[#332C25] bg-[#191613] p-5 space-y-4">
-            <div class="flex items-center justify-between gap-2 flex-wrap">
-              <div>
-                <h3 class="text-sm font-semibold text-[#DEBA76]">② 望舒品牌合规 CI 巡检器</h3>
-                <p class="text-xs text-[#9E9384] mt-0.5">替代 ci_runner.py，拦截品牌禁词与已淘汰模特（EU-02/AS-01/AS-02），支持否定语境豁免。</p>
-              </div>
-              <button type="button" id="runNotionCiBtn" class="px-3 py-1.5 rounded-xl bg-[#29231D] border border-[#433A31] hover:border-[#DEBA76] text-[#F4EBDE] text-xs font-medium transition">
-                巡检 Notion「PR待审」
-              </button>
-            </div>
-            <div class="space-y-2">
-              <textarea id="ciDraftText" rows="3" placeholder="在此粘贴任意脚本或分镜草稿，立即执行望舒品牌合规预检（无需 Notion 密钥也可实时检测）..."
-                class="w-full rounded-xl bg-[#12100E] border border-[#342D26] p-3 text-xs text-[#E8DFD1] focus:outline-none focus:border-[#DEBA76]"></textarea>
-              <div class="flex items-center justify-between gap-2">
-                <div id="ciInstantResult" class="text-xs text-[#B5A998]"></div>
-                <button type="button" id="runTextCiBtn" class="px-3 py-1.5 rounded-lg bg-[#2B241E] hover:bg-[#383028] text-xs text-[#DEBA76]">
-                  即时文本预检
-                </button>
-              </div>
-            </div>
-            <div id="ciReportsList" class="space-y-1.5 max-h-36 overflow-y-auto ws-scroll"></div>
-          </div>
-        </div>
-
-        <!-- 模块 2：云端批量连续性母板生成器 + 2x2 浏览器合成上传 -->
-        <div class="rounded-2xl border border-[#332C25] bg-[#191613] p-5 space-y-4">
-          <div class="flex items-center justify-between flex-wrap gap-3">
-            <div>
-              <h3 class="text-sm font-semibold text-[#DEBA76]">③ 云端批量连续性母板生成器（树状锚定自动接力 / 并发批量 4~16 张）</h3>
-              <p class="text-xs text-[#9E9384] mt-0.5">替代本地 gen_step2_master 脚本。树状模式先生成 M-A 锚点，完成后 Cloudflare 自动接力衍生 M-B/M-C/M-D 并归档 R2。</p>
-            </div>
-            <button type="button" id="composeSheetBtn" class="px-3.5 py-2 rounded-xl border border-[#DEBA76]/60 bg-[#231E19] hover:bg-[#2F2821] text-xs text-[#DEBA76] font-medium transition">
-              合成当前 2×2 审片总图并上传 R2
-            </button>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-            <label class="space-y-1">
-              <span class="text-[#A89C8C]">签约模特</span>
-              <select id="batchModelSelect" class="w-full rounded-lg bg-[#12100E] border border-[#342D26] px-2.5 py-2 text-[#F4EBDE]"></select>
-            </label>
-            <label class="space-y-1">
-              <span class="text-[#A89C8C]">生成策略</span>
-              <select id="batchAnchorMode" class="w-full rounded-lg bg-[#12100E] border border-[#342D26] px-2.5 py-2 text-[#F4EBDE]">
-                <option value="chained">树状锚定（先出 M-A，自动接力衍生其余镜头）</option>
-                <option value="parallel">并发直出（全部镜头同时锚定模特基准图）</option>
-              </select>
-            </label>
-            <label class="space-y-1">
-              <span class="text-[#A89C8C]">每镜候选数</span>
-              <select id="batchPerShot" class="w-full rounded-lg bg-[#12100E] border border-[#342D26] px-2.5 py-2 text-[#F4EBDE]">
-                <option value="1">每镜 1 张（共 4 张）</option>
-                <option value="2">每镜 2 张（共 8 张）</option>
-                <option value="3">每镜 3 张（共 12 张）</option>
-                <option value="4">每镜 4 张（共 16 张）</option>
-              </select>
-            </label>
-            <label class="space-y-1">
-              <span class="text-[#A89C8C]">或复用已有锁定 M-A</span>
-              <select id="batchBaseVariantSelect" class="w-full rounded-lg bg-[#12100E] border border-[#342D26] px-2.5 py-2 text-[#F4EBDE]">
-                <option value="">自动使用签约模特基准图</option>
-              </select>
-            </label>
-          </div>
-
-          <div id="batchShotsEditor" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
-
-          <div class="flex items-center justify-between flex-wrap gap-3 pt-1">
-            <span class="text-[11px] text-[#9E9384]">提示：EU-03 Mila 将自动注入「Smooth, gently rounded natural chin with NO chin cleft」连续性锁脸约束。</span>
-            <button type="button" id="submitBatchGenBtn" class="px-4 py-2 rounded-xl bg-[#9E1B24] hover:bg-[#B8222C] text-white text-xs font-semibold transition">
-              立即在云端批量生成连续性母板
-            </button>
-          </div>
-        </div>
-      </section>
-    </main>
   </div>
 
-  <!-- 3. 右侧抽屉：单图检视 + Flux Kontext 微调 + 多人批注 + 单镜推 Runway -->
-  <div id="drawerBackdrop" class="hidden fixed inset-0 z-40 bg-black/70 backdrop-blur-sm flex justify-end">
-    <div id="drawerPanel" class="w-full max-w-2xl bg-[#181512] border-l border-[#332C25] h-full overflow-y-auto ws-scroll p-5 sm:p-6 flex flex-col gap-5">
-      <div class="flex items-start justify-between gap-3 border-b border-[#2C2620] pb-3">
+  <!-- 3. 右侧统一检视抽屉：状态锁定 / 人货多图微调 / 多引擎视频化 / 多人批注 -->
+  <div id="drawerBackdrop" class="hidden backdrop-overlay">
+    <aside class="drawer-right">
+      <div class="flex-row justify-between" style="border-bottom:1px solid var(--ws-border);padding-bottom:12px;">
         <div>
-          <div id="drawerShotTag" class="text-xs text-[#DEBA76] font-medium"></div>
-          <h3 id="drawerTitle" class="text-base font-semibold text-[#F4EBDE] mt-0.5"></h3>
+          <div id="drawerShotTag" class="text-xs text-gold" style="font-weight:600;"></div>
+          <h3 id="drawerTitle" style="font-size:17px;margin-top:3px;"></h3>
         </div>
-        <button type="button" id="closeDrawerBtn" class="px-2.5 py-1 rounded-lg bg-[#25201B] text-xs text-[#BFB4A4] hover:text-white">关闭 ✕</button>
+        <button type="button" id="closeDrawerBtn" class="ws-btn ws-btn-sm ws-btn-surface">关闭 ✕</button>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-12 gap-5">
-        <!-- 左侧大图预览 -->
-        <div class="sm:col-span-5 space-y-2">
-          <div class="rounded-xl overflow-hidden border border-[#342D26] bg-black">
-            <img id="drawerImg" src="" alt="母板大图" class="w-full h-auto object-cover block" />
+      <div class="drawer-split">
+        <!-- 左：大图检视与选片状态流转 -->
+        <div class="stack-sm">
+          <div class="media-card">
+            <div class="media-thumb-wrap alpha-checker">
+              <img id="drawerImg" src="" alt="预览大图" style="width:100%;height:auto;display:block;" />
+            </div>
           </div>
-          <div class="flex items-center justify-between text-[11px] text-[#9E9384]">
+          <div class="flex-row justify-between text-xxs text-muted">
             <span id="drawerVersionMeta"></span>
-            <a id="drawerR2Link" href="#" target="_blank" rel="noopener" class="text-[#DEBA76] hover:underline">R2 无损原图 ↗</a>
+            <a id="drawerR2Link" href="#" target="_blank" rel="noopener">R2 无损原图 ↗</a>
           </div>
-          <!-- 状态切换按钮组 -->
-          <div class="grid grid-cols-2 gap-1.5 pt-1">
-            <button type="button" data-set-status="locked" class="drawer-status-btn py-1.5 rounded-lg text-xs font-medium border border-emerald-700/60 bg-emerald-950/50 text-emerald-200 hover:bg-emerald-900/60">✓ 锁定定稿</button>
-            <button type="button" data-set-status="needs_tweak" class="drawer-status-btn py-1.5 rounded-lg text-xs font-medium border border-amber-700/60 bg-amber-950/50 text-amber-200 hover:bg-amber-900/60">✎ 标为待微调</button>
-            <button type="button" data-set-status="candidate" class="drawer-status-btn py-1.5 rounded-lg text-xs font-medium border border-[#3E362E] bg-[#241F1B] text-[#E2D7C7] hover:bg-[#2F2923]">设为候选</button>
-            <button type="button" data-set-status="rejected" class="drawer-status-btn py-1.5 rounded-lg text-xs font-medium border border-rose-900/50 bg-rose-950/30 text-rose-300 hover:bg-rose-900/40">✕ 淘汰</button>
+          <div class="ws-grid-2" style="gap:8px;margin-top:4px;">
+            <button type="button" data-set-status="locked" class="ws-btn ws-btn-sm ws-btn-gold drawer-status-btn">✓ 锁定定稿</button>
+            <button type="button" data-set-status="needs_tweak" class="ws-btn ws-btn-sm ws-btn-surface drawer-status-btn">✎ 待微调</button>
+            <button type="button" data-set-status="candidate" class="ws-btn ws-btn-sm ws-btn-ghost drawer-status-btn">设为候选</button>
+            <button type="button" data-set-status="rejected" class="ws-btn ws-btn-sm ws-btn-ghost drawer-status-btn" style="color:var(--ws-rose);">✕ 淘汰</button>
           </div>
         </div>
 
-        <!-- 右侧：微调 + 视频化 + 批注 -->
-        <div class="sm:col-span-7 space-y-5">
-          <!-- A. Flux Kontext 微调衍生面板 -->
-          <div class="rounded-xl border border-[#322B24] bg-[#1F1B17] p-3.5 space-y-3">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-semibold text-[#DEBA76]">Flux Kontext 在线微调 / 批量衍生</span>
-              <span class="text-[11px] text-[#9E9384]">以当前版本为参考图衍生 v(n+1)</span>
+        <!-- 右：AI 微调 + 多引擎视频化 + 团队批注 -->
+        <div class="stack-md">
+          <!-- A. Flux Kontext 单图 / 人货融合微调 -->
+          <div class="ws-panel-subtle stack-sm">
+            <div class="flex-row justify-between">
+              <span class="text-xs text-gold" style="font-weight:600;">Flux Kontext 连续性微调 / 融合 SKU 产品</span>
+              <span class="text-xxs text-muted">衍生 v(n+1)</span>
             </div>
-            <div class="flex flex-wrap gap-1.5" id="presetChips">
-              <button type="button" data-preset="Crop tightly from nose tip down to smooth rounded chin (100mm extreme macro), completely bare soft-nude natural lips with zero red pigment" class="preset-chip px-2 py-1 rounded bg-[#2B251F] hover:bg-[#383028] text-[11px] text-[#E6DCCB]">+ 100mm 鼻下极微距+原生裸唇</button>
-              <button type="button" data-preset="Keep exact matte-black velvet blazer and 3200K travertine lighting, lift her calm blue-grey eyes to look directly into her mirror reflection" class="preset-chip px-2 py-1 rounded bg-[#2B251F] hover:bg-[#383028] text-[11px] text-[#E6DCCB]">+ 眼神直视镜面定场</button>
-              <button type="button" data-preset="Enforce smooth gently rounded natural chin with NO chin cleft and NO dimple, natural candid European cinema posture" class="preset-chip px-2 py-1 rounded bg-[#2B251F] hover:bg-[#383028] text-[11px] text-[#E6DCCB]">+ 强化无沟圆润下巴</button>
-              <button type="button" data-preset="Richer classic satin true-red lip texture with subtle warm specular highlight against matte-black velvet" class="preset-chip px-2 py-1 rounded bg-[#2B251F] hover:bg-[#383028] text-[11px] text-[#E6DCCB]">+ 强化缎光正红唇质感</button>
+            <div class="flex-row flex-wrap" style="gap:6px;">
+              <button type="button" class="ws-btn ws-btn-sm ws-btn-surface preset-chip" data-preset="Luxury cosmetics editorial 100mm macro close-up from nose tip to smooth rounded chin, natural bare soft-nude lips">+ 100mm 极微距裸唇</button>
+              <button type="button" class="ws-btn ws-btn-sm ws-btn-surface preset-chip" data-preset="Lift her calm poised gaze directly into her mirror reflection, keep exact matte-black velvet and 3200K travertine lighting">+ 眼神直视镜面</button>
+              <button type="button" class="ws-btn ws-btn-sm ws-btn-surface preset-chip" data-preset="Hold the slender 3.93:1 warm ivory porcelain square lipstick with 12mm gold dome finial naturally at true 80.5mm finger scale">+ 融合手持望舒瓷管</button>
+              <button type="button" class="ws-btn ws-btn-sm ws-btn-surface preset-chip" data-preset="Richer classic satin true-red lip texture with refined warm specular highlight">+ 强化缎光正红唇</button>
             </div>
-            <textarea id="tweakInput" rows="3"
-              class="w-full rounded-lg bg-[#14110F] border border-[#38312A] p-2.5 text-xs text-[#F4EBDE] focus:outline-none focus:border-[#DEBA76]"
-              placeholder="输入自然语言微调指令（支持中文或英文，系统自动拼接锁脸与黑丝绒场景锚点）..."></textarea>
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2 text-xs text-[#BFB4A4]">
-                <span>批量张数：</span>
-                <select id="tweakBatchCount" class="rounded bg-[#14110F] border border-[#38312A] px-2 py-1 text-xs text-[#F4EBDE]">
-                  <option value="1">1 张</option>
-                  <option value="2" selected>2 张候选</option>
-                  <option value="3">3 张候选</option>
-                  <option value="4">4 张候选</option>
-                </select>
-              </div>
-              <button type="button" id="submitTweakBtn"
-                class="px-3.5 py-1.5 rounded-lg bg-[#DEBA76] hover:bg-[#E7C98C] text-[#171411] text-xs font-semibold transition">
-                生成微调新版本
-              </button>
+            <select id="drawerExtraSkuRefSelect" class="ws-select"></select>
+            <textarea id="drawerTweakInput" rows="2" class="ws-textarea" placeholder="输入自然语言修改指令（自动拼接 EU-03 无沟锁脸与 SKU 3.93:1 物理约束）..."></textarea>
+            <div class="flex-row justify-between">
+              <select id="drawerTweakCount" class="ws-select" style="width:auto;">
+                <option value="1">衍生 1 张</option>
+                <option value="2" selected>衍生 2 张候选</option>
+                <option value="4">衍生 4 张候选</option>
+              </select>
+              <button type="button" id="drawerSubmitTweakBtn" class="ws-btn ws-btn-gold ws-btn-sm">提交微调生成</button>
             </div>
           </div>
 
-          <!-- B. Runway 视频化触发面板 -->
-          <div class="rounded-xl border border-[#322B24] bg-[#1F1B17] p-3.5 space-y-2.5">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-semibold text-[#F08C8C]">Runway 视频化（Step 3 直连）</span>
-              <div class="flex items-center gap-1.5">
-                <select id="runwayModelSelect" class="rounded bg-[#14110F] border border-[#38312A] px-2 py-1 text-[11px] text-[#F4EBDE]">
-                  <option value="gen4.5">Runway Gen-4.5 (旗舰电影感)</option>
-                  <option value="gen4_turbo">Runway Gen-4 Turbo (快速试拍)</option>
-                  <option value="aleph2">Runway Aleph 2.0 (实拍换产品/场景)</option>
-                </select>
-                <select id="runwayDurationSelect" class="rounded bg-[#14110F] border border-[#38312A] px-2 py-1 text-[11px] text-[#F4EBDE]">
-                  <option value="5">5 秒 (含前后余量)</option>
+          <!-- B. 多引擎视频化（Runway / Kling 3.0 Pro / Veo 3.1 / Aleph 2.0） -->
+          <div class="ws-panel-subtle stack-sm">
+            <div class="flex-row justify-between flex-wrap">
+              <span class="text-xs" style="font-weight:600;color:#F5A3A9;">多引擎视频化（Runway / 可灵 Kling / Veo）</span>
+              <div class="flex-row">
+                <select id="drawerVideoEngineSelect" class="ws-select" style="width:auto;padding:5px 8px;font-size:11.5px;"></select>
+                <select id="drawerVideoDurSelect" class="ws-select" style="width:auto;padding:5px 8px;font-size:11.5px;">
+                  <option value="5">5 秒</option>
+                  <option value="6">6 秒 (Veo)</option>
                   <option value="10">10 秒</option>
                 </select>
               </div>
             </div>
-            <input id="alephSourceVideoInput" type="url"
-              class="hidden w-full rounded-lg bg-[#14110F] border border-[#38312A] px-2.5 py-1.5 text-xs text-[#F4EBDE]"
-              placeholder="Aleph 2.0 原实拍视频 R2 URL (https://...)" />
-            <textarea id="runwayMotionInput" rows="2"
-              class="w-full rounded-lg bg-[#14110F] border border-[#38312A] p-2 text-xs text-[#F4EBDE] focus:outline-none focus:border-[#DEBA76]"
-              placeholder="输入镜头运动提示词（只描述动作与运镜，勿重复静态画面描述）..."></textarea>
-            <div class="flex justify-end">
-              <button type="button" id="submitVideoBtn"
-                class="px-3.5 py-1.5 rounded-lg bg-[#9E1B24] hover:bg-[#B8222C] text-white text-xs font-semibold transition">
-                用此母板生成视频片段
-              </button>
+            <div id="drawerEndFrameWrap" class="hidden">
+              <select id="drawerEndFrameSelect" class="ws-select"></select>
+            </div>
+            <input id="drawerAlephVideoInput" type="url" class="hidden ws-input" placeholder="Aleph 2.0 原实拍视频 R2 URL (https://...)" />
+            <textarea id="drawerMotionInput" rows="2" class="ws-textarea" placeholder="输入运镜与动作描述（仅描述动态变化）..."></textarea>
+            <div class="flex-row" style="justify-content:flex-end;">
+              <button type="button" id="drawerSubmitVideoBtn" class="ws-btn ws-btn-crimson ws-btn-sm">用此母板生成视频 Take</button>
             </div>
           </div>
 
-          <!-- C. 多人协同批注流 -->
-          <div class="rounded-xl border border-[#322B24] bg-[#1F1B17] p-3.5 space-y-2.5">
-            <div class="text-xs font-semibold text-[#E2D7C7]">团队审片批注</div>
-            <div id="drawerCommentsList" class="space-y-2 max-h-40 overflow-y-auto ws-scroll pr-1"></div>
-            <div class="flex gap-2">
-              <input id="commentInput" type="text"
-                class="flex-1 rounded-lg bg-[#14110F] border border-[#38312A] px-2.5 py-1.5 text-xs text-[#F4EBDE] focus:outline-none focus:border-[#DEBA76]"
-                placeholder="写下审片意见（如：唇色准了，下巴无沟，可锁定）..." />
-              <button type="button" id="submitCommentBtn"
-                class="px-3 py-1.5 rounded-lg bg-[#2D2721] hover:bg-[#3A322A] text-xs text-[#DEBA76] font-medium">
-                发送
-              </button>
+          <!-- C. 团队批注 -->
+          <div class="ws-panel-subtle stack-sm">
+            <div class="text-xs" style="font-weight:600;">团队审片批注</div>
+            <div id="drawerCommentsList" class="stack-sm" style="max-height:140px;overflow-y:auto;"></div>
+            <div class="flex-row">
+              <input id="drawerCommentInput" type="text" class="ws-input" placeholder="记录审片意见..." />
+              <button type="button" id="drawerSubmitCommentBtn" class="ws-btn ws-btn-surface ws-btn-sm">发送</button>
             </div>
           </div>
 
-          <!-- 原始 Prompt 折叠查看 -->
-          <details class="rounded-xl border border-[#2C2620] bg-[#151210] p-3 text-xs text-[#9E9384]">
-            <summary class="cursor-pointer text-[#C9BEB0] font-medium">查看完整 Prompt 快照</summary>
-            <p id="drawerPromptText" class="mt-2 leading-relaxed whitespace-pre-wrap break-words text-[11px]"></p>
+          <details class="ws-panel-subtle text-xxs text-muted">
+            <summary style="cursor:pointer;color:var(--ws-ivory-muted);">查看完整编译后 Prompt 快照</summary>
+            <p id="drawerPromptText" class="mono" style="margin-top:8px;white-space:pre-wrap;word-break:break-word;"></p>
           </details>
         </div>
       </div>
+    </aside>
+  </div>
+
+  <!-- 4. 弹窗 A：新建 / 编辑 SKU 数字孪生档案 -->
+  <div id="skuModal" class="hidden backdrop-overlay">
+    <div class="modal-center stack-md">
+      <div class="flex-row justify-between">
+        <h3 id="skuModalTitle" style="font-size:17px;" class="text-gold">新建 SKU 数字孪生档案</h3>
+        <button type="button" id="closeSkuModalBtn" class="ws-btn ws-btn-sm ws-btn-ghost">关闭 ✕</button>
+      </div>
+      <form id="skuForm" class="stack-md">
+        <div class="ws-grid-2">
+          <div>
+            <label class="ws-label">SKU 编码 *</label>
+            <input id="skuCodeInput" type="text" class="ws-input" required placeholder="例如：WS-LIP-002 / WS-CSH-001" />
+          </div>
+          <div>
+            <label class="ws-label">品类</label>
+            <input id="skuCategoryInput" type="text" class="ws-input" value="唇部彩妆" placeholder="唇部彩妆 / 底妆气垫 / 眼影盘" />
+          </div>
+        </div>
+        <div class="ws-grid-2">
+          <div>
+            <label class="ws-label">中文产品名称 *</label>
+            <input id="skuNameZhInput" type="text" class="ws-input" required placeholder="例如：望舒凝脂描金丝绒唇釉" />
+          </div>
+          <div>
+            <label class="ws-label">俄语产品名称（选填）</label>
+            <input id="skuNameRuInput" type="text" class="ws-input" placeholder="Бархатная помада WANGSHU..." />
+          </div>
+        </div>
+        <div class="ws-grid-2">
+          <div>
+            <label class="ws-label">主打色号 / 质地</label>
+            <input id="skuHeroShadeInput" type="text" class="ws-input" placeholder="例如：#02 琥珀枫叶红" />
+          </div>
+          <div>
+            <label class="ws-label">主封面白底图 R2 URL（选填，也可稍后直传）</label>
+            <input id="skuCoverUrlInput" type="url" class="ws-input" placeholder="https://..." />
+          </div>
+        </div>
+        <div>
+          <label class="ws-label">AI 物理尺寸与外观锚点词（英文，含产品出镜时自动注入所有生图引擎）</label>
+          <textarea id="skuPromptAnchorInput" rows="3" class="ws-textarea" placeholder="描述精确长宽高比例、管身色号如 #F4EBDE、顶部结构与丝印工艺..."></textarea>
+        </div>
+        <div>
+          <label class="ws-label">核心卖点与合规边界（自动过望舒品牌禁词 CI 校验）</label>
+          <textarea id="skuSellingPointsInput" rows="2" class="ws-textarea" placeholder="描述产品核心视觉卖点与目标场景..."></textarea>
+        </div>
+        <div class="flex-row" style="justify-content:flex-end;">
+          <button type="submit" class="ws-btn ws-btn-gold">保存 SKU 并同步至 Notion</button>
+        </div>
+      </form>
     </div>
   </div>
 
-  <!-- 4. 通用弹窗：导入批量母板 JSON / 导出 FCPXML JSON -->
-  <div id="jsonModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="w-full max-w-xl rounded-2xl border border-[#38312A] bg-[#1A1714] p-5 space-y-4">
-      <div class="flex items-center justify-between">
-        <h3 id="jsonModalTitle" class="text-sm font-semibold text-[#F4EBDE]">JSON 数据面板</h3>
-        <button type="button" id="closeJsonModalBtn" class="text-xs text-[#9E9384] hover:text-white">关闭 ✕</button>
+  <!-- 5. 弹窗 B：新建平面广告 / 商业视频企划（AI 导演自动编排版位与分镜） -->
+  <div id="campaignModal" class="hidden backdrop-overlay">
+    <div class="modal-center stack-md">
+      <div class="flex-row justify-between">
+        <h3 style="font-size:17px;" class="text-gold">新建 SKU 广告企划（AI 导演自动编排分镜/版位）</h3>
+        <button type="button" id="closeCampaignModalBtn" class="ws-btn ws-btn-sm ws-btn-ghost">关闭 ✕</button>
       </div>
-      <p id="jsonModalDesc" class="text-xs text-[#9E9384]"></p>
-      <textarea id="jsonModalTextarea" rows="12"
-        class="w-full rounded-xl bg-[#12100E] border border-[#342D26] p-3 font-mono text-xs text-[#E8DFD1] focus:outline-none focus:border-[#DEBA76]"></textarea>
-      <div class="flex justify-end gap-2">
-        <button type="button" id="downloadFcpxmlBtn" class="hidden px-3.5 py-1.5 rounded-lg bg-[#9E1B24] hover:bg-[#B8222C] text-xs font-semibold text-white">直接下载 .fcpxml 工程文件</button>
-        <button type="button" id="copyJsonBtn" class="px-3.5 py-1.5 rounded-lg bg-[#2A241E] text-xs text-[#E8DFD1] hover:bg-[#352E27]">复制 JSON</button>
-        <button type="button" id="confirmImportJsonBtn" class="hidden px-3.5 py-1.5 rounded-lg bg-[#DEBA76] text-xs font-semibold text-[#171411]">导入到工作台</button>
-      </div>
-    </div>
-  </div>
-
-  <script>
-    // =========================================================================
-    // 预置真实 B02-B2_v3 R2 母板种子数据（当在 Canvas 预览或离线演示时无缝可用；
-    // 部署到 Cloudflare Pages 后自动优先连接 /api/* 云端 D1 + R2 + fal + Runway）
-    // =========================================================================
-    const DEMO_USERS = {
-      chris: { pass: "wangshu2026", role: "主理人" },
-      director: { pass: "mila2026", role: "视觉导演" },
-      editor: { pass: "fcp2026", role: "FCP后期" }
-    };
-
-    const INITIAL_SEED = {
-      projects: [
-        {
-          id: "B02-B2_v3",
-          code: "B02-B2_v3",
-          title: "单时空微电影《门开之前 / За секунду до выхода》",
-          model_id: "EU-03",
-          model_name: "EU-03 · Mila · 白种摩登年轻时尚",
-          model_ref_url: "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/models/signed/EU-03/20261214_220556_EU-03_02_3quarter_left.png",
-          notion_page_id: "4375ccb8-2511-8180-b120-d0a52c1dfeab",
-          status: "AI执行中",
-          sheet_r2_url: "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/drafts/continuity_masters/B02-B2_v3/20261215_083043_B02-B2_v3_continuity_master_2x2.jpg"
-        }
-      ],
-      shots: [
-        {
-          id: "B02-B2_v3_M-A",
-          project_id: "B02-B2_v3",
-          code: "M-A",
-          sort_order: 1,
-          title: "母板 A (镜1锚点) · 35mm 洞石前厅起势 · 哑光黑丝绒 + 严格素唇深呼吸",
-          lip_state: "素唇（涂前）",
-          default_motion_prompt: "Subtle handheld 35mm cinema breathing motion. She takes a slow, quiet deep breath in the warm dim travertine vestibule, her shoulders gently settling as soft golden light glints across the mirror edge.",
-          edit_duration: 3.2
-        },
-        {
-          id: "B02-B2_v3_M-B",
-          project_id: "B02-B2_v3",
-          code: "M-B",
-          sort_order: 2,
-          title: "母板 B (镜3A锚点) · 100mm 鼻下极微距 · 严格素唇微张（待压唇上色基准）",
-          lip_state: "素唇（涂前）",
-          default_motion_prompt: "Locked 100mm macro cinema frame. Her natural uncolored lips part by two millimeters in a calm, steady breath under warm golden side-key tungsten lighting.",
-          edit_duration: 2.4
-        },
-        {
-          id: "B02-B2_v3_M-C",
-          project_id: "B02-B2_v3",
-          code: "M-C",
-          sort_order: 3,
-          title: "母板 C (镜3B锚点) · 50mm 镜前特写 · 经典缎光正红唇刚抿匀 + 眼神定场",
-          lip_state: "经典缎光正红（涂后）",
-          default_motion_prompt: "Intimate 50mm close-up. She finishes pressing her luminous satin red lips together, lowers her ring finger smoothly out of frame, and lifts her calm blue-grey eyes toward her reflection with quiet poise.",
-          edit_duration: 3.4
-        },
-        {
-          id: "B02-B2_v3_M-D",
-          project_id: "B02-B2_v3",
-          code: "M-D",
-          sort_order: 4,
-          title: "母板 D (镜4锚点) · 35mm 推门而出 · 同款黑丝绒 + 正红唇步入金色大厅散景",
-          lip_state: "经典缎光正红（涂后）",
-          default_motion_prompt: "Smooth 35mm tracking shot. She pushes open the dark walnut door and steps gracefully forward into the warm golden chandelier bokeh of the theater foyer, a soft draft stirring her honey-brown hair.",
-          edit_duration: 4.0
-        }
-      ],
-      variants: [
-        {
-          id: "var_b02_ma_v1",
-          project_id: "B02-B2_v3",
-          shot_id: "B02-B2_v3_M-A",
-          shot_code: "M-A",
-          version: 1,
-          parent_variant_id: "",
-          r2_url: "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/drafts/continuity_masters/B02-B2_v3/20261215_082627_B02-B2_v3_MA_vestibule_bare_lips.png",
-          prompt: "9:16 vertical European cinema medium-close film still inside an intimate, dimly lit luxury theater powder vestibule with warm honed travertine stone walls, EU-03 Mila wearing tailored MATTE-BLACK VELVET blazer dress, natural BARE SOFT-NUDE LIPS, smooth gently rounded chin with NO chin cleft.",
-          tweak_note: "Step 2 树状基准母板 M-A（素唇 + 哑光黑丝绒 + 洞石前厅）",
-          engine: "fal-ai/flux-pro/kontext",
-          status: "locked",
-          created_by: "ai-pipeline",
-          locked_by: "chris",
-          created_at: "2026-12-15T08:26:27Z"
-        },
-        {
-          id: "var_b02_mb_v2",
-          project_id: "B02-B2_v3",
-          shot_id: "B02-B2_v3_M-B",
-          shot_code: "M-B",
-          version: 2,
-          parent_variant_id: "var_b02_ma_v1",
-          r2_url: "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/drafts/continuity_masters/B02-B2_v3/20261215_083037_B02-B2_v3_MB_100mm_macro_bare_lips.png",
-          prompt: "Luxury cosmetics editorial 100mm macro close-up portrait of the EXACT woman from the reference image, keeping warm 3200K travertine vestibule lighting and tailored matte-black velvet V-neck collar, natural uncolored lips, smooth rounded chin with no cleft.",
-          tweak_note: "M-B 修复安全过滤重绘版（可继续微调为鼻尖至下巴极微距）",
-          engine: "fal-ai/flux-pro/kontext",
-          status: "needs_tweak",
-          created_by: "ai-pipeline",
-          locked_by: "",
-          created_at: "2026-12-15T08:30:37Z"
-        },
-        {
-          id: "var_b02_mc_v1",
-          project_id: "B02-B2_v3",
-          shot_id: "B02-B2_v3_M-C",
-          shot_code: "M-C",
-          version: 1,
-          parent_variant_id: "var_b02_ma_v1",
-          r2_url: "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/drafts/continuity_masters/B02-B2_v3/20261215_082644_B02-B2_v3_MC_50mm_mirror_red_lips.png",
-          prompt: "50mm intimate cinema close-up of EU-03 Mila wearing the exact matte-black velvet V-neck blazer dress inside the warm 3200K travertine vestibule, lips freshly coated in classic satin true-red lipstick, ring fingertip near lower lip corner.",
-          tweak_note: "镜前经典缎光正红唇定场（可微调眼神直视镜面）",
-          engine: "fal-ai/flux-pro/kontext",
-          status: "candidate",
-          created_by: "ai-pipeline",
-          locked_by: "",
-          created_at: "2026-12-15T08:26:44Z"
-        },
-        {
-          id: "var_b02_md_v1",
-          project_id: "B02-B2_v3",
-          shot_id: "B02-B2_v3_M-D",
-          shot_code: "M-D",
-          version: 1,
-          parent_variant_id: "var_b02_ma_v1",
-          r2_url: "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/drafts/continuity_masters/B02-B2_v3/20261215_082644_B02-B2_v3_MD_35mm_door_exit_red_lips.png",
-          prompt: "35mm handheld-style European cinema medium tracking shot of EU-03 Mila in matte-black velvet blazer dress and classic satin true-red lipstick pushing open the heavy dark walnut vestibule door into warm golden chandelier bokeh.",
-          tweak_note: "推门步入金色大厅散景（服装与正红唇高度连贯）",
-          engine: "fal-ai/flux-pro/kontext",
-          status: "locked",
-          created_by: "ai-pipeline",
-          locked_by: "chris",
-          created_at: "2026-12-15T08:26:44Z"
-        }
-      ],
-      comments: [
-        {
-          id: "cmt_seed_1",
-          variant_id: "var_b02_mb_v2",
-          project_id: "B02-B2_v3",
-          author: "chris",
-          role: "主理人",
-          body: "M-B v2 已经修复黑屏，下一步可以在微调框点预设裁成鼻尖到下巴极微距、唇色再淡一点。",
-          created_at: "2026-12-15T08:31:10Z"
-        }
-      ],
-      jobs: []
-    };
-
-    const state = {
-      cloudMode: false, // true = 已连接 Cloudflare Pages Functions (/api/*); false = 预览沙盒内存/本地持久化模式
-      token: "",
-      user: null,
-      activeTab: "board",
-      statusFilter: "all",
-      activeProjectId: "B02-B2_v3",
-      projects: [],
-      shots: [],
-      variants: [],
-      comments: [],
-      jobs: [],
-      models: [],
-      ciReports: [],
-      cloudStatus: null,
-      compareIds: ["var_b02_ma_v1", "var_b02_mb_v2", "var_b02_mc_v1", "var_b02_md_v1"],
-      drawerVariantId: null,
-      deferredInstallPrompt: null,
-      pollTimer: null
-    };
-
-    function safeGetStorage(key) {
-      try { return localStorage.getItem(key); } catch (e) { return null; }
-    }
-    function safeSetStorage(key, val) {
-      try { localStorage.setItem(key, val); } catch (e) {}
-    }
-    function safeRemoveStorage(key) {
-      try { localStorage.removeItem(key); } catch (e) {}
-    }
-
-    function showToast(msg, type = "info") {
-      const host = document.getElementById("toastHost");
-      const el = document.createElement("div");
-      const palette = type === "error"
-        ? "border-red-700/70 bg-red-950/90 text-red-100"
-        : type === "success"
-        ? "border-emerald-700/70 bg-emerald-950/90 text-emerald-100"
-        : "border-[#DEBA76]/60 bg-[#211C18]/95 text-[#F4EBDE]";
-      el.className = `pointer-events-auto rounded-xl border px-3.5 py-2.5 text-xs shadow-xl transition ${palette}`;
-      el.textContent = msg;
-      host.appendChild(el);
-      setTimeout(() => { el.remove(); }, 3400);
-    }
-
-    function isCloudOrigin() {
-      const proto = window.location.protocol;
-      const host = window.location.hostname || "";
-      if (proto !== "https:" && proto !== "http:") return false;
-      // 仅在部署到自有 Cloudflare Pages 或自定义域名时请求同源 /api/*
-      return host.endsWith(".pages.dev") || host.includes("wangshu");
-    }
-
-    async function apiCall(path, method = "GET", bodyObj = null) {
-      const headers = { "Content-Type": "application/json" };
-      if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
-      const apiEndpoint = window.location.origin + '/api' + path;
-      const resp = await fetch(apiEndpoint, {
-        method,
-        headers,
-        body: bodyObj ? JSON.stringify(bodyObj) : undefined
-      });
-      const data = await resp.json();
-      if (!resp.ok || data.ok === false) {
-        throw new Error(data.error || `HTTP ${resp.status}`);
-      }
-      return data;
-    }
-
-    function loadLocalDemoStore() {
-      const raw = safeGetStorage("ws_studio_demo_v1");
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          state.projects = parsed.projects || INITIAL_SEED.projects;
-          state.shots = parsed.shots || INITIAL_SEED.shots;
-          state.variants = parsed.variants || INITIAL_SEED.variants;
-          state.comments = parsed.comments || INITIAL_SEED.comments;
-          state.jobs = parsed.jobs || [];
-          return;
-        } catch (e) {}
-      }
-      const cloned = JSON.parse(JSON.stringify(INITIAL_SEED));
-      state.projects = cloned.projects;
-      state.shots = cloned.shots;
-      state.variants = cloned.variants;
-      state.comments = cloned.comments;
-      state.jobs = cloned.jobs;
-    }
-
-    function saveLocalDemoStore() {
-      if (state.cloudMode) return;
-      safeSetStorage("ws_studio_demo_v1", JSON.stringify({
-        projects: state.projects,
-        shots: state.shots,
-        variants: state.variants,
-        comments: state.comments,
-        jobs: state.jobs
-      }));
-    }
-
-    function statusMeta(status) {
-      switch (status) {
-        case "locked":
-          return { label: "✓ 已锁定", cls: "bg-emerald-950/85 text-emerald-200 border-emerald-600/60" };
-        case "needs_tweak":
-          return { label: "✎ 待微调", cls: "bg-amber-950/85 text-amber-200 border-amber-600/60" };
-        case "rejected":
-          return { label: "✕ 已淘汰", cls: "bg-rose-950/80 text-rose-300 border-rose-800/60" };
-        default:
-          return { label: "候选母板", cls: "bg-[#26211C]/90 text-[#E5DAC9] border-[#4A4036]" };
-      }
-    }
-
-    // 登录处理
-    async function handleLogin(username, password) {
-      const errEl = document.getElementById("loginError");
-      errEl.classList.add("hidden");
-      const uTrim = (username || "").trim();
-
-      if (isCloudOrigin()) {
-        try {
-          const res = await apiCall("/auth/login", "POST", { username: uTrim, password });
-          state.cloudMode = true;
-          state.token = res.token;
-          state.user = res.user;
-          safeSetStorage("ws_studio_token", res.token);
-          safeSetStorage("ws_studio_user", JSON.stringify(res.user));
-          await refreshWorkspace();
-          enterStudioUI();
-          return;
-        } catch (err) {
-          errEl.textContent = err.message || "云端登录失败";
-          errEl.classList.remove("hidden");
-          return;
-        }
-      }
-
-      // Canvas / 离线预览模式校验用户名密码
-      const matched = DEMO_USERS[uTrim];
-      if (!matched || matched.pass !== password) {
-        errEl.textContent = "用户名或密码错误（演示账号：chris / wangshu2026）";
-        errEl.classList.remove("hidden");
-        return;
-      }
-      state.cloudMode = false;
-      state.token = "local-preview-token";
-      state.user = { username: uTrim, role: matched.role };
-      safeSetStorage("ws_studio_user", JSON.stringify(state.user));
-      loadLocalDemoStore();
-      enterStudioUI();
-    }
-
-    function enterStudioUI() {
-      document.getElementById("loginView").classList.add("hidden");
-      document.getElementById("studioView").classList.remove("hidden");
-
-      const badge = document.getElementById("backendModeBadge");
-      if (state.cloudMode) {
-        badge.textContent = "Cloudflare D1 + R2 云端实时协同";
-        badge.className = "px-2 py-0.5 rounded-full text-[11px] border border-emerald-500/40 text-emerald-300 bg-emerald-950/50";
-      } else {
-        badge.textContent = "预览交互模式（部署 Pages 后自动接通云端 API）";
-        badge.className = "px-2 py-0.5 rounded-full text-[11px] border border-[#DEBA76]/40 text-[#DEBA76] bg-[#DEBA76]/10";
-      }
-      document.getElementById("currentUserBadge").textContent = `${state.user.username} · ${state.user.role}`;
-      renderAll();
-
-      if (state.pollTimer) clearInterval(state.pollTimer);
-      state.pollTimer = setInterval(() => {
-        const hasActive = state.jobs.some((j) => j.status === "QUEUED" || j.status === "RUNNING");
-        if (hasActive) pollActiveJobs(true);
-      }, 6000);
-    }
-
-    async function refreshWorkspace() {
-      if (state.cloudMode) {
-        const data = await apiCall(`/bootstrap?project_id=${encodeURIComponent(state.activeProjectId)}`);
-        state.projects = data.projects;
-        state.activeProjectId = data.activeProjectId;
-        state.shots = data.shots;
-        state.variants = data.variants;
-        state.comments = data.comments;
-        state.jobs = data.jobs;
-        state.models = data.models || [];
-        state.ciReports = data.ciReports || [];
-        state.cloudStatus = data.cloudStatus || null;
-      } else {
-        loadLocalDemoStore();
-      }
-      renderAll();
-    }
-
-    function renderAll() {
-      renderProjectHeader();
-      renderBoard();
-      renderCompare();
-      renderJobs();
-      renderCloudEngine();
-      if (state.drawerVariantId) populateDrawer(state.drawerVariantId);
-    }
-
-    function renderProjectHeader() {
-      const sel = document.getElementById("projectSelect");
-      sel.innerHTML = "";
-      state.projects.forEach((p) => {
-        const opt = document.createElement("option");
-        opt.value = p.id;
-        opt.textContent = `${p.code} · ${p.title}`;
-        if (p.id === state.activeProjectId) opt.selected = true;
-        sel.appendChild(opt);
-      });
-
-      const proj = state.projects.find((p) => p.id === state.activeProjectId) || state.projects[0];
-      const metaEl = document.getElementById("projectMetaLine");
-      if (proj) {
-        metaEl.textContent = `签约模特：${proj.model_name} ｜ Notion 状态：${proj.status} ｜ 选片锁定后直推 Runway & FCPXML`;
-      }
-
-      const projShots = state.shots.filter((s) => s.project_id === state.activeProjectId);
-      const lockedShotCount = projShots.filter((s) =>
-        state.variants.some((v) => v.shot_id === s.id && v.status === "locked")
-      ).length;
-      document.getElementById("lockProgressText").textContent =
-        `连续性锁定进度：${lockedShotCount} / ${projShots.length} 个锚点已锁定`;
-
-      document.getElementById("compareCountBadge").textContent = String(state.compareIds.length);
-      const activeJobs = state.jobs.filter((j) => j.project_id === state.activeProjectId).length;
-      document.getElementById("jobCountBadge").textContent = String(activeJobs);
-    }
-
-    function renderBoard() {
-      const host = document.getElementById("tabBoard");
-      host.innerHTML = "";
-      const projShots = state.shots
-        .filter((s) => s.project_id === state.activeProjectId)
-        .sort((a, b) => a.sort_order - b.sort_order);
-
-      projShots.forEach((shot) => {
-        const allShotVars = state.variants
-          .filter((v) => v.shot_id === shot.id)
-          .sort((a, b) => a.version - b.version);
-
-        const visibleVars = state.statusFilter === "all"
-          ? allShotVars
-          : allShotVars.filter((v) => v.status === state.statusFilter);
-
-        const lockedVar = allShotVars.find((v) => v.status === "locked");
-
-        const sec = document.createElement("div");
-        sec.className = "rounded-2xl border border-[#2E2822] bg-[#181512] p-4 sm:p-5 space-y-4";
-
-        const headerHtml = `
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#27221D] pb-3">
+      <form id="campaignForm" class="stack-md">
+        <div class="ws-grid-2">
+          <div>
+            <label class="ws-label">归属 SKU *</label>
+            <select id="campSkuSelect" class="ws-select"></select>
+          </div>
+          <div>
+            <label class="ws-label">企划轨道类型 *</label>
+            <select id="campTypeSelect" class="ws-select">
+              <option value="image">平面广告 & 电商视觉组图 (Image Studio)</option>
+              <option value="video">商业短视频 & 微电影脚本 (Video Studio)</option>
+            </select>
+          </div>
+        </div>
+        <div class="ws-grid-3">
+          <div>
+            <label class="ws-label">企划编号 *</label>
+            <input id="campCodeInput" type="text" class="ws-input" required />
+          </div>
+          <div>
+            <label class="ws-label">出镜签约模特</label>
+            <select id="campModelSelect" class="ws-select">
+              <option value="EU-03">EU-03 · Mila（摩登时尚）</option>
+              <option value="EU-01">EU-01 · Alina（东欧大女主）</option>
+              <option value="AS-03">AS-03 · Yue 月（东方骨相高定）</option>
+            </select>
+          </div>
+          <div class="ws-grid-2" style="gap:8px;">
             <div>
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="px-2 py-0.5 rounded-md bg-[#DEBA76]/15 border border-[#DEBA76]/40 text-[#DEBA76] text-xs font-semibold">${shot.code}</span>
-                <span class="px-2 py-0.5 rounded-md bg-[#26211C] text-xs text-[#D8CCB9]">${shot.lip_state}</span>
-                <h3 class="text-sm sm:text-base font-semibold text-[#F4EBDE]">${shot.title}</h3>
-              </div>
-              <div class="text-xs text-[#8E8477] mt-1">共 ${allShotVars.length} 个版本 · 剪辑建议时长 ${shot.edit_duration}s（自动预留前后余量 Handles）</div>
+              <label class="ws-label">默认画幅</label>
+              <select id="campRatioSelect" class="ws-select">
+                <option value="9:16">9:16</option>
+                <option value="4:5">4:5</option>
+                <option value="1:1">1:1</option>
+                <option value="16:9">16:9</option>
+              </select>
             </div>
-            <div class="flex items-center gap-2">
-              ${lockedVar
-                ? `<span class="px-2.5 py-1 rounded-lg bg-emerald-950/70 border border-emerald-700/50 text-emerald-200 text-xs">已锁定 v${lockedVar.version} (${lockedVar.locked_by || "主理人"})</span>`
-                : `<span class="px-2.5 py-1 rounded-lg bg-amber-950/60 border border-amber-700/40 text-amber-200 text-xs">待锁定定稿版本</span>`
-              }
-            </div>
-          </div>
-        `;
-
-        const grid = document.createElement("div");
-        grid.className = "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4";
-
-        if (visibleVars.length === 0) {
-          const empty = document.createElement("div");
-          empty.className = "col-span-full py-6 text-center text-xs text-[#857B6E]";
-          empty.textContent = "当前状态筛选下暂无母板版本，可切换上方筛选查看全部版本。";
-          grid.appendChild(empty);
-        } else {
-          visibleVars.forEach((v) => {
-            const st = statusMeta(v.status);
-            const cmtCount = state.comments.filter((c) => c.variant_id === v.id).length;
-            const inCompare = state.compareIds.includes(v.id);
-            const parentObj = state.variants.find((x) => x.id === v.parent_variant_id);
-            const parentTag = parentObj ? `衍生自 ${parentObj.shot_code} v${parentObj.version}` : "根锚点";
-
-            const card = document.createElement("div");
-            card.className = `group rounded-xl border ${
-              v.status === "locked" ? "border-emerald-600/70 ring-1 ring-emerald-500/30" : "border-[#332C25]"
-            } bg-[#1E1A17] overflow-hidden flex flex-col transition hover:border-[#DEBA76]/60`;
-
-            card.innerHTML = `
-              <div class="relative bg-black aspect-9-16 overflow-hidden cursor-pointer open-drawer-trigger" data-vid="${v.id}">
-                <img src="${v.r2_url}" alt="${v.shot_code} v${v.version}" loading="lazy" class="w-full h-full object-cover group-hover:scale-[1.02] transition duration-300" />
-                <div class="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                  <span class="px-2 py-0.5 rounded-md bg-black/75 backdrop-blur text-xs font-semibold text-[#F4EBDE] border border-white/15">v${v.version}</span>
-                  <span class="px-2 py-0.5 rounded-md backdrop-blur text-[11px] font-medium border ${st.cls}">${st.label}</span>
-                </div>
-                <div class="absolute bottom-2 left-2 right-2 flex items-center justify-between text-[11px] bg-black/70 backdrop-blur px-2.5 py-1 rounded-lg text-[#DFD5C5]">
-                  <span>${parentTag}</span>
-                  <span>批注 ${cmtCount}</span>
-                </div>
-              </div>
-              <div class="p-3 flex-1 flex flex-col justify-between gap-2.5">
-                <div class="text-xs text-[#D5C9B8] line-clamp-2 leading-relaxed">${v.tweak_note || "初始连续性候选母板"}</div>
-                <div class="grid grid-cols-3 gap-1.5 pt-1">
-                  <button type="button" data-quick-lock="${v.id}" class="py-1.5 rounded-lg text-[11px] font-medium ${
-                    v.status === "locked"
-                      ? "bg-emerald-800/50 text-emerald-200"
-                      : "bg-[#2A241E] hover:bg-emerald-950 text-[#E7DDD0] hover:text-emerald-200"
-                  }">锁定</button>
-                  <button type="button" data-open-tweak="${v.id}" class="py-1.5 rounded-lg text-[11px] font-medium bg-[#2A241E] hover:bg-[#3A322A] text-[#DEBA76]">微调/视频</button>
-                  <button type="button" data-toggle-compare="${v.id}" class="py-1.5 rounded-lg text-[11px] font-medium ${
-                    inCompare ? "bg-[#DEBA76] text-[#181512]" : "bg-[#2A241E] hover:bg-[#3A322A] text-[#C9BEB0]"
-                  }">${inCompare ? "对比中" : "+对比"}</button>
-                </div>
-              </div>
-            `;
-            grid.appendChild(card);
-          });
-        }
-
-        sec.innerHTML = headerHtml;
-        sec.appendChild(grid);
-        host.appendChild(sec);
-      });
-    }
-
-    function renderCompare() {
-      const grid = document.getElementById("compareGrid");
-      grid.innerHTML = "";
-      const items = state.compareIds
-        .map((id) => state.variants.find((v) => v.id === id))
-        .filter(Boolean);
-
-      if (items.length === 0) {
-        grid.innerHTML = `<div class="col-span-full rounded-xl border border-[#2E2822] bg-[#181512] p-8 text-center text-xs text-[#9E9384]">尚未选择对比母板。请在「母板选片 & 微调」页点击任意卡片下方的「+对比」。</div>`;
-        return;
-      }
-
-      items.forEach((v) => {
-        const shot = state.shots.find((s) => s.id === v.shot_id);
-        const st = statusMeta(v.status);
-        const div = document.createElement("div");
-        div.className = "rounded-xl border border-[#352E27] bg-[#1A1714] overflow-hidden flex flex-col";
-        div.innerHTML = `
-          <div class="p-2.5 border-b border-[#2B251F] flex items-center justify-between text-xs">
-            <span class="font-semibold text-[#DEBA76]">${v.shot_code} · v${v.version} (${shot ? shot.lip_state : ""})</span>
-            <button type="button" data-toggle-compare="${v.id}" class="text-[#9E9384] hover:text-white">移除</button>
-          </div>
-          <div class="bg-black aspect-9-16 overflow-hidden cursor-pointer open-drawer-trigger" data-vid="${v.id}">
-            <img src="${v.r2_url}" alt="${v.shot_code}" class="w-full h-full object-cover" />
-          </div>
-          <div class="p-3 space-y-2 text-xs">
-            <div class="flex items-center justify-between">
-              <span class="px-2 py-0.5 rounded border text-[11px] ${st.cls}">${st.label}</span>
-              <button type="button" data-open-tweak="${v.id}" class="text-[#DEBA76] hover:underline">打开微调抽屉 →</button>
-            </div>
-            <p class="text-[#BFB4A4] text-[11px] leading-relaxed">${v.tweak_note || ""}</p>
-          </div>
-        `;
-        grid.appendChild(div);
-      });
-    }
-
-    function renderJobs() {
-      const host = document.getElementById("jobsList");
-      host.innerHTML = "";
-      const projJobs = state.jobs.filter((j) => j.project_id === state.activeProjectId);
-
-      if (projJobs.length === 0) {
-        host.innerHTML = `<div class="rounded-xl border border-[#2E2822] bg-[#181512] p-8 text-center text-xs text-[#9E9384]">暂无进行中或已完成的微调 / Runway 视频化任务。可在任意母板抽屉中发起微调，或点击顶部「一键推送已锁定母板进 Runway」。</div>`;
-        return;
-      }
-
-      projJobs.forEach((j) => {
-        const isVideo = j.job_type.startsWith("runway");
-        const stColor = j.status === "SUCCEEDED"
-          ? "text-emerald-300 bg-emerald-950/70 border-emerald-700/50"
-          : j.status === "FAILED"
-          ? "text-rose-300 bg-rose-950/70 border-rose-700/50"
-          : "text-amber-200 bg-amber-950/70 border-amber-700/50";
-
-        const row = document.createElement("div");
-        row.className = "rounded-xl border border-[#322B24] bg-[#1A1714] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3";
-        row.innerHTML = `
-          <div class="space-y-1 min-w-0">
-            <div class="flex items-center gap-2 flex-wrap">
-              <span class="px-2 py-0.5 rounded text-[11px] font-semibold ${isVideo ? "bg-[#9E1B24]/30 text-[#F4A6A6] border border-[#9E1B24]/60" : "bg-[#DEBA76]/15 text-[#DEBA76] border border-[#DEBA76]/40"}">
-                ${isVideo ? `Runway 视频化 (${j.engine})` : "Flux Kontext 微调衍生"}
-              </span>
-              <span class="text-xs font-semibold text-[#F4EBDE]">锚点 ${j.shot_code}</span>
-              <span class="px-2 py-0.5 rounded border text-[11px] ${stColor}">${j.status}</span>
-              <span class="text-[11px] text-[#8E8477]">发起人：${j.created_by}</span>
-            </div>
-            <p class="text-xs text-[#BFB4A4] line-clamp-2">${j.prompt}</p>
-            ${j.error_msg ? `<p class="text-xs text-rose-300">${j.error_msg}</p>` : ""}
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            ${j.output_r2_url
-              ? `<a href="${j.output_r2_url}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-[#2A241E] hover:bg-[#383028] text-xs text-[#DEBA76]">打开 R2 产物 ↗</a>`
-              : `<span class="text-xs text-[#8E8477]">云端队列处理中...</span>`
-            }
-          </div>
-        `;
-        host.appendChild(row);
-      });
-    }
-
-    // 抽屉交互
-    function openDrawer(variantId) {
-      state.drawerVariantId = variantId;
-      populateDrawer(variantId);
-      document.getElementById("drawerBackdrop").classList.remove("hidden");
-    }
-
-    function closeDrawer() {
-      state.drawerVariantId = null;
-      document.getElementById("drawerBackdrop").classList.add("hidden");
-    }
-
-    function populateDrawer(variantId) {
-      const v = state.variants.find((x) => x.id === variantId);
-      if (!v) return;
-      const shot = state.shots.find((s) => s.id === v.shot_id);
-      const st = statusMeta(v.status);
-
-      document.getElementById("drawerShotTag").textContent = `${v.project_id} · ${v.shot_code} · v${v.version} (${st.label})`;
-      document.getElementById("drawerTitle").textContent = shot ? shot.title : v.shot_code;
-      document.getElementById("drawerImg").src = v.r2_url;
-      document.getElementById("drawerR2Link").href = v.r2_url;
-      document.getElementById("drawerVersionMeta").textContent = `创建人: ${v.created_by}${v.locked_by ? ` · 锁定人: ${v.locked_by}` : ""}`;
-      document.getElementById("drawerPromptText").textContent = v.prompt;
-
-      const motionEl = document.getElementById("runwayMotionInput");
-      if (!motionEl.dataset.boundVid || motionEl.dataset.boundVid !== v.id) {
-        motionEl.value = shot ? shot.default_motion_prompt : "";
-        motionEl.dataset.boundVid = v.id;
-      }
-
-      // 渲染批注列表
-      const cList = document.getElementById("drawerCommentsList");
-      cList.innerHTML = "";
-      const cmts = state.comments.filter((c) => c.variant_id === v.id);
-      if (cmts.length === 0) {
-        cList.innerHTML = `<div class="text-xs text-[#7F7568] py-2">暂无批注，可直接输入审片修改意见。</div>`;
-      } else {
-        cmts.forEach((c) => {
-          const item = document.createElement("div");
-          item.className = "rounded-lg bg-[#151210] border border-[#2B251F] px-2.5 py-2 text-xs";
-          item.innerHTML = `
-            <div class="flex items-center justify-between text-[11px] text-[#9E9384] mb-0.5">
-              <span class="text-[#DEBA76] font-medium">${c.author} (${c.role || "成员"})</span>
-              <span>${(c.created_at || "").slice(0, 16).replace("T", " ")}</span>
-            </div>
-            <div class="text-[#EAE0D2] leading-relaxed">${c.body}</div>
-          `;
-          cList.appendChild(item);
-        });
-      }
-    }
-
-    async function setVariantStatus(variantId, status) {
-      const target = state.variants.find((v) => v.id === variantId);
-      if (!target) return;
-
-      if (state.cloudMode) {
-        await apiCall("/variants/status", "POST", { variant_id: variantId, status });
-        await refreshWorkspace();
-      } else {
-        if (status === "locked") {
-          state.variants.forEach((v) => {
-            if (v.shot_id === target.shot_id && v.status === "locked") {
-              v.status = "candidate";
-              v.locked_by = "";
-            }
-          });
-          target.status = "locked";
-          target.locked_by = state.user.username;
-        } else {
-          target.status = status;
-          if (status !== "locked") target.locked_by = "";
-        }
-        saveLocalDemoStore();
-        renderAll();
-      }
-      showToast(`已将 ${target.shot_code} v${target.version} 更新为「${statusMeta(status).label}」`, "success");
-    }
-
-    async function addComment(variantId, body) {
-      const text = (body || "").trim();
-      if (!text) return;
-      const v = state.variants.find((x) => x.id === variantId);
-      if (!v) return;
-
-      if (state.cloudMode) {
-        await apiCall("/comments", "POST", { variant_id: variantId, project_id: v.project_id, body: text });
-        await refreshWorkspace();
-      } else {
-        state.comments.push({
-          id: "cmt_" + Date.now(),
-          variant_id: variantId,
-          project_id: v.project_id,
-          author: state.user.username,
-          role: state.user.role,
-          body: text,
-          created_at: new Date().toISOString()
-        });
-        saveLocalDemoStore();
-        renderAll();
-      }
-      document.getElementById("commentInput").value = "";
-      showToast("审片批注已记录", "success");
-    }
-
-    async function submitTweak() {
-      const vid = state.drawerVariantId;
-      const v = state.variants.find((x) => x.id === vid);
-      if (!v) return;
-      const instruction = document.getElementById("tweakInput").value.trim();
-      if (!instruction) {
-        showToast("请先输入微调修改指令或点击上方快捷预设芯片", "error");
-        return;
-      }
-      const count = Number(document.getElementById("tweakBatchCount").value) || 1;
-
-      if (state.cloudMode) {
-        try {
-          await apiCall("/tweak", "POST", { variant_id: vid, instruction, count });
-          document.getElementById("tweakInput").value = "";
-          showToast(`已向 fal.ai Flux Kontext 队列提交 ${count} 张微调衍生任务`, "success");
-          await refreshWorkspace();
-        } catch (err) {
-          showToast(err.message, "error");
-        }
-        return;
-      }
-
-      // 预览模式：演示衍生版本树与任务入列效果
-      let maxVer = Math.max(...state.variants.filter((x) => x.shot_id === v.shot_id).map((x) => x.version), 0);
-      for (let i = 1; i <= count; i++) {
-        maxVer += 1;
-        const newVarId = `var_${Date.now()}_${i}`;
-        state.variants.push({
-          id: newVarId,
-          project_id: v.project_id,
-          shot_id: v.shot_id,
-          shot_code: v.shot_code,
-          version: maxVer,
-          parent_variant_id: v.id,
-          r2_url: v.r2_url,
-          prompt: `${instruction}. Maintain exact identity & wardrobe continuity. Base: ${v.prompt}`,
-          tweak_note: `[微调预览 #${i}] ${instruction}`,
-          engine: "fal-ai/flux-pro/kontext",
-          status: "candidate",
-          created_by: state.user.username,
-          locked_by: "",
-          created_at: new Date().toISOString()
-        });
-        state.jobs.unshift({
-          id: `job_tweak_${Date.now()}_${i}`,
-          project_id: v.project_id,
-          shot_id: v.shot_id,
-          shot_code: v.shot_code,
-          source_variant_id: v.id,
-          job_type: "image_tweak",
-          engine: "fal-ai/flux-pro/kontext",
-          prompt: instruction,
-          status: "SUCCEEDED",
-          output_r2_url: v.r2_url,
-          result_variant_id: newVarId,
-          created_by: state.user.username,
-          created_at: new Date().toISOString()
-        });
-      }
-      document.getElementById("tweakInput").value = "";
-      saveLocalDemoStore();
-      renderAll();
-      showToast(`已在版本树生成 ${count} 个微调候选版本（部署 Cloudflare 后自动调用真实 Flux Kontext 生图）`, "success");
-    }
-
-    async function submitSingleVideo(variantObj, model, duration, motionPrompt, sourceVideoUrl = "") {
-      if (state.cloudMode) {
-        await apiCall("/video", "POST", {
-          variant_id: variantObj.id,
-          model,
-          duration,
-          motion_prompt: motionPrompt,
-          source_video_url: sourceVideoUrl
-        });
-        return;
-      }
-      state.jobs.unshift({
-        id: `job_rw_${Date.now()}_${variantObj.shot_code}`,
-        project_id: variantObj.project_id,
-        shot_id: variantObj.shot_id,
-        shot_code: variantObj.shot_code,
-        source_variant_id: variantObj.id,
-        job_type: model === "aleph2" ? "runway_aleph2" : "runway_i2v",
-        engine: model,
-        prompt: motionPrompt,
-        status: "QUEUED",
-        output_r2_url: variantObj.r2_url,
-        created_by: state.user.username,
-        created_at: new Date().toISOString()
-      });
-    }
-
-    async function pollActiveJobs(silent = false) {
-      if (state.cloudMode) {
-        try {
-          await apiCall("/jobs/poll", "POST", { project_id: state.activeProjectId });
-          await refreshWorkspace();
-          if (!silent) showToast("已同步云端 fal / Runway 队列最新进度", "success");
-        } catch (err) {
-          if (!silent) showToast(err.message, "error");
-        }
-      } else {
-        state.jobs.forEach((j) => {
-          if (j.status === "QUEUED") j.status = "SUCCEEDED";
-        });
-        saveLocalDemoStore();
-        renderAll();
-        if (!silent) showToast("预览队列状态已刷新", "success");
-      }
-    }
-
-    async function openFcpExportModal() {
-      let configObj = null;
-      if (state.cloudMode) {
-        try {
-          const res = await apiCall(`/export-fcpxml?project_id=${encodeURIComponent(state.activeProjectId)}`);
-          configObj = res.config;
-        } catch (err) {
-          showToast(err.message, "error");
-          return;
-        }
-      } else {
-        const projShots = state.shots
-          .filter((s) => s.project_id === state.activeProjectId)
-          .sort((a, b) => a.sort_order - b.sort_order);
-        configObj = {
-          project_name: `${state.activeProjectId}_WangShu_FCP_Timeline`,
-          fps: 24,
-          exported_at: new Date().toISOString(),
-          shots: projShots.map((s) => {
-            const locked = state.variants.find((v) => v.shot_id === s.id && v.status === "locked");
-            const vJobs = state.jobs.filter((j) => j.shot_id === s.id && j.job_type.startsWith("runway"));
-            return {
-              shot_code: s.code,
-              title: s.title,
-              locked_master_r2: locked ? locked.r2_url : "",
-              edit_duration: s.edit_duration,
-              trim_in: 0.45,
-              takes: vJobs.map((j, idx) => ({
-                name: `${s.code}_take${idx + 1}_${j.engine}`,
-                r2_url: j.output_r2_url,
-                path: `cache/generated_videos/${state.activeProjectId}/${s.code}_take${idx + 1}.mp4`,
-                source_duration: 5.0
-              }))
-            };
-          })
-        };
-      }
-
-      document.getElementById("jsonModalTitle").textContent = "导出 Final Cut Pro (.fcpxml) 工程配置 JSON";
-      document.getElementById("jsonModalDesc").textContent = "直接对齐常开 Mac 的 scripts/export_fcpxml.py 输入格式（自动含 24fps、前 0.45s 解冻帧裁剪与多 Take 试演集）。";
-      document.getElementById("jsonModalTextarea").value = JSON.stringify(configObj, null, 2);
-      document.getElementById("confirmImportJsonBtn").classList.add("hidden");
-      document.getElementById("downloadFcpxmlBtn").classList.remove("hidden");
-      document.getElementById("jsonModal").classList.remove("hidden");
-    }
-
-
-    function renderCloudEngine() {
-      const bar = document.getElementById("cloudStatusBar");
-      if (bar) {
-        const cs = state.cloudStatus || { hasD1: state.cloudMode, hasR2: state.cloudMode, hasNotionToken: false, hasFalKey: false, hasRunwayKey: false };
-        const pills = [
-          ["D1 数据库", cs.hasD1],
-          ["R2 资产桶", cs.hasR2],
-          ["Notion 同步", cs.hasNotionToken],
-          ["Flux 母板引擎", cs.hasFalKey],
-          ["Runway 视频引擎", cs.hasRunwayKey],
-        ];
-        bar.innerHTML = pills.map(([label, ok]) =>
-          `<span class="px-2.5 py-1 rounded-full border ${ok ? "border-emerald-700/60 bg-emerald-950/50 text-emerald-300" : "border-amber-700/50 bg-amber-950/40 text-amber-300"}">${ok ? "●" : "○"} ${label}${ok ? "已就绪" : "待配密钥"}</span>`
-        ).join("");
-      }
-
-      const models = state.models && state.models.length ? state.models : [
-        { code: "EU-03", title: "EU-03 · Mila · 白种摩登年轻时尚", primary_r2_url: "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/models/signed/EU-03/20261214_220556_EU-03_02_3quarter_left.png" },
-        { code: "EU-01", title: "EU-01 · Alina · 东欧清冷知性大女主", primary_r2_url: "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/models/signed/EU-01/20261214_220555_EU-01_01_front.png" },
-        { code: "AS-03", title: "AS-03 · Yue · 东方清冷骨相高定", primary_r2_url: "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev/models/signed/AS-03/20261214_220618_AS-03_01_front.png" },
-      ];
-      const mGrid = document.getElementById("signedModelsGrid");
-      if (mGrid) {
-        mGrid.innerHTML = models.map((m) => `
-          <div class="rounded-xl border border-[#2F2923] bg-[#14110F] overflow-hidden">
-            <img src="${m.primary_r2_url}" alt="${m.code}" class="w-full h-32 object-cover object-top" />
-            <div class="p-2.5">
-              <div class="text-xs font-semibold text-[#F4EBDE]">${m.code}</div>
-              <div class="text-[11px] text-[#9E9384] truncate mt-0.5">${m.title}</div>
+            <div>
+              <label class="ws-label">初始镜/版数</label>
+              <input id="campSlotCountInput" type="number" min="1" max="8" value="4" class="ws-input" />
             </div>
           </div>
-        `).join("");
-      }
+        </div>
+        <div>
+          <label class="ws-label">企划 / 脚本名称 *</label>
+          <input id="campTitleInput" type="text" class="ws-input" required placeholder="例如：莫斯科冬夜剧院高定平面组图 / 《上场前的一抹正红》15s 短片" />
+        </div>
+        <div>
+          <label class="ws-label">创意场景、光影基调与需求简述（AI 导演将据此自动生成分镜、俄语字幕与摄影 Prompt）</label>
+          <textarea id="campThemeInput" rows="3" class="ws-textarea" placeholder="例如：3200K 暖洞石与暗胡桃木高定化妆间，哑光黑丝绒礼服，突出白瓷方管与镜面金内管抽拉质感，不使用任何古装影楼元素..."></textarea>
+        </div>
+        <div class="flex-row" style="justify-content:flex-end;">
+          <button type="submit" class="ws-btn ws-btn-crimson">创建企划并生成分镜方案</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
-      const mSel = document.getElementById("batchModelSelect");
-      if (mSel && mSel.options.length !== models.length) {
-        mSel.innerHTML = models.map((m) => `<option value="${m.code}">${m.title}</option>`).join("");
-      }
+  <!-- 6. 弹窗 C：上传本地图片/视频/音频直存 Cloudflare R2 -->
+  <div id="r2UploadModal" class="hidden backdrop-overlay">
+    <div class="modal-center stack-md">
+      <div class="flex-row justify-between">
+        <h3 style="font-size:17px;" class="text-gold">直传本地媒体资产至 Cloudflare R2 存储桶</h3>
+        <button type="button" id="closeR2UploadModalBtn" class="ws-btn ws-btn-sm ws-btn-ghost">关闭 ✕</button>
+      </div>
+      <form id="r2UploadForm" class="stack-md">
+        <div class="ws-grid-2">
+          <div>
+            <label class="ws-label">绑定归属 SKU / 全局 VI</label>
+            <select id="r2UpSkuSelect" class="ws-select"></select>
+          </div>
+          <div>
+            <label class="ws-label">同时加入 SKU 标准参考图槽位</label>
+            <select id="r2UpRoleSelect" class="ws-select">
+              <option value="packshot">官方母版白底图 (packshot)</option>
+              <option value="handheld_ref">手持真实比例参考 (handheld_ref)</option>
+              <option value="swatch">膏体/唇部试色参考 (swatch)</option>
+              <option value="brand_vi">品牌透明 VI 印章/字标 (brand_vi)</option>
+              <option value="">仅存入 R2 & Notion 素材库（不作为固定锚点）</option>
+            </select>
+          </div>
+        </div>
+        <div class="ws-grid-2">
+          <div>
+            <label class="ws-label">R2 存储目录前缀</label>
+            <input id="r2UpFolderInput" type="text" class="ws-input mono" value="sku/WS-LIP-001/refs" />
+          </div>
+          <div>
+            <label class="ws-label">资产显示标题</label>
+            <input id="r2UpTitleInput" type="text" class="ws-input" placeholder="例如：WS-LIP-001 侧面实拍参考图" />
+          </div>
+        </div>
+        <div>
+          <label class="ws-label">选择文件（支持 PNG / JPG / WebP / MP4 / MP3）*</label>
+          <input id="r2UpFileInput" type="file" accept="image/*,video/*,audio/*" class="ws-input" required />
+        </div>
+        <div class="flex-row" style="justify-content:flex-end;">
+          <button type="submit" id="r2UploadSubmitBtn" class="ws-btn ws-btn-gold">上传并归档至 R2</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
-      const bvSel = document.getElementById("batchBaseVariantSelect");
-      if (bvSel) {
-        const curVal = bvSel.value;
-        const lockedVars = state.variants.filter((v) => v.project_id === state.activeProjectId && (v.status === "locked" || v.shot_code === "M-A"));
-        bvSel.innerHTML = `<option value="">自动使用签约模特基准图</option>` + lockedVars.map((v) =>
-          `<option value="${v.id}">${v.shot_code} v${v.version} (${v.status === "locked" ? "已锁定" : "候选"})</option>`
-        ).join("");
-        if (curVal) bvSel.value = curVal;
-      }
+  <!-- 7. 弹窗 D：JSON 清单导入 / FCPXML 多轨工程导出 -->
+  <div id="jsonModal" class="hidden backdrop-overlay">
+    <div class="modal-center stack-md">
+      <div class="flex-row justify-between">
+        <h3 id="jsonModalTitle" style="font-size:16px;" class="text-gold">工程数据面板</h3>
+        <button type="button" id="closeJsonModalBtn" class="ws-btn ws-btn-sm ws-btn-ghost">关闭 ✕</button>
+      </div>
+      <p id="jsonModalDesc" class="text-xs text-muted"></p>
+      <textarea id="jsonModalTextarea" rows="12" class="ws-textarea mono" style="font-size:12px;"></textarea>
+      <div class="flex-row" style="justify-content:flex-end;">
+        <button type="button" id="downloadFcpxmlBtn" class="hidden ws-btn ws-btn-crimson">直接下载 .fcpxml 原生工程文件</button>
+        <button type="button" id="copyJsonBtn" class="ws-btn ws-btn-surface">复制 JSON</button>
+        <button type="button" id="confirmImportJsonBtn" class="hidden ws-btn ws-btn-gold">确认导入并落库 D1</button>
+      </div>
+    </div>
+  </div>
 
-      const editor = document.getElementById("batchShotsEditor");
-      if (editor && editor.dataset.projId !== state.activeProjectId) {
-        editor.dataset.projId = state.activeProjectId;
-        const projShots = state.shots.filter((s) => s.project_id === state.activeProjectId).sort((a, b) => a.sort_order - b.sort_order);
-        editor.innerHTML = projShots.map((s) => {
-          const latestVar = [...state.variants].filter((v) => v.shot_id === s.id).sort((a, b) => b.version - a.version)[0];
-          const initPrompt = latestVar?.prompt || `${s.title}, luxury European cinema film still, warm 3200K lighting, 9:16 vertical`;
-          return `
-            <div class="rounded-xl border border-[#2F2923] bg-[#14110F] p-3 space-y-1.5">
-              <div class="flex items-center justify-between text-xs">
-                <span class="font-semibold text-[#DEBA76]">${s.code} · ${s.lip_state}</span>
-                <span class="text-[11px] text-[#9E9384] truncate max-w-[65%]">${s.title}</span>
-              </div>
-              <textarea data-batch-shot-code="${s.code}" data-batch-shot-id="${s.id}" data-batch-shot-title="${s.title.replace(/"/g, '&quot;')}" data-batch-lip="${s.lip_state.replace(/"/g, '&quot;')}" rows="3"
-                class="batch-shot-prompt w-full rounded-lg bg-[#1A1613] border border-[#322B24] p-2 text-[11px] text-[#E8DFD1] focus:outline-none focus:border-[#DEBA76]">${initPrompt}</textarea>
-            </div>`;
-        }).join("");
-      }
-
-      const ciList = document.getElementById("ciReportsList");
-      if (ciList) {
-        const reps = state.ciReports || [];
-        ciList.innerHTML = reps.length === 0
-          ? `<div class="text-[11px] text-[#7D7265]">暂无云端 Notion 巡检记录，点击上方按钮即可运行。</div>`
-          : reps.map((r) => {
-              const issues = JSON.parse(r.issues_json || "[]");
-              const ok = r.status === "PASS";
-              return `<div class="rounded-lg border border-[#2C2620] bg-[#14110F] px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2">
-                <span class="truncate text-[#E5DACB]">${ok ? "✅" : "❌"} ${r.title}${issues.length ? " — " + issues.join("；") : ""}</span>
-                <span class="text-[#8E8273] shrink-0">${(r.checked_at || "").slice(5, 16).replace("T", " ")}</span>
-              </div>`;
-            }).join("");
-      }
-    }
-
-    async function composeAndUpload2x2Sheet() {
-      const projShots = state.shots.filter((s) => s.project_id === state.activeProjectId).sort((a, b) => a.sort_order - b.sort_order).slice(0, 4);
-      if (projShots.length === 0) return showToast("当前项目无镜头可合成", "error");
-      const picks = projShots.map((s) => {
-        const vs = state.variants.filter((v) => v.shot_id === s.id);
-        const chosen = vs.find((v) => v.status === "locked") || vs.sort((a, b) => b.version - a.version)[0];
-        return { shot: s, variant: chosen };
-      }).filter((x) => x.variant);
-      if (picks.length === 0) return showToast("暂无已生成的母板图像", "error");
-
-      showToast("正在浏览器中合成 2×2 高清审片总图...", "info");
-      const cw = 450, ch = 800, pad = 16, headerH = 56;
-      const canvas = document.createElement("canvas");
-      canvas.width = cw * 2 + pad * 3;
-      canvas.height = ch * 2 + pad * 3 + headerH;
-      const ctx = canvas.getContext("2d");
-      ctx.fillStyle = "#14110F";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = "#DEBA76";
-      ctx.font = "bold 22px -apple-system, BlinkMacSystemFont, sans-serif";
-      ctx.fillText(`${state.activeProjectId} · 2×2 连续性视觉母板（云端审片台）`, pad, 36);
-
-      const loadImg = (url) => new Promise((resolve, reject) => {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = () => resolve(img);
-        img.onerror = reject;
-        img.src = url;
-      });
-
-      try {
-        for (let i = 0; i < picks.length; i++) {
-          const { shot, variant } = picks[i];
-          const col = i % 2, row = Math.floor(i / 2);
-          const x = pad + col * (cw + pad);
-          const y = headerH + pad + row * (ch + pad);
-          const img = await loadImg(variant.r2_url);
-          ctx.drawImage(img, x, y + 28, cw, ch - 28);
-          ctx.fillStyle = "#F4EBDE";
-          ctx.font = "bold 16px -apple-system, BlinkMacSystemFont, sans-serif";
-          ctx.fillText(`${shot.code} v${variant.version} | ${shot.lip_state}`, x + 4, y + 20);
-        }
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
-        if (state.cloudMode) {
-          const res = await apiCall("/projects/upload-sheet", "POST", {
-            project_id: state.activeProjectId,
-            data_url: dataUrl,
-            sync_notion: true,
-          });
-          showToast("2×2 总图已上传 R2 并更新项目记录", "success");
-          window.open(res.sheet_r2_url, "_blank");
-          await refreshWorkspace();
-        } else {
-          const a = document.createElement("a");
-          a.href = dataUrl;
-          a.download = `${state.activeProjectId}_2x2_sheet.jpg`;
-          a.click();
-          showToast("已本地下载 2×2 审片总图", "success");
-        }
-      } catch (err) {
-        showToast(`2×2 合成失败（请确认 R2 CORS 允许读取）: ${err.message || err}`, "error");
-      }
-    }
-
-    function switchTab(tabName) {
-      state.activeTab = tabName;
-      document.getElementById("tabBoard").classList.toggle("hidden", tabName !== "board");
-      document.getElementById("tabCompare").classList.toggle("hidden", tabName !== "compare");
-      document.getElementById("tabVideo").classList.toggle("hidden", tabName !== "video");
-      document.getElementById("tabCloud").classList.toggle("hidden", tabName !== "cloud");
-
-      document.querySelectorAll(".nav-tab").forEach((btn) => {
-        const active = btn.dataset.tab === tabName;
-        btn.className = active
-          ? "nav-tab px-3 py-1.5 rounded-lg text-xs font-medium bg-[#DEBA76] text-[#171411]"
-          : "nav-tab px-3 py-1.5 rounded-lg text-xs font-medium text-[#C9BEB0] hover:text-white";
-      });
-    }
-
-    // 事件绑定
-    window.addEventListener("DOMContentLoaded", async () => {
-      if (window.lucide) window.lucide.createIcons();
-
-      if ("serviceWorker" in navigator && window.location.protocol === "https:" && isCloudOrigin()) {
-        navigator.serviceWorker.register("/sw.js").catch(() => {});
-      }
-
-      window.addEventListener("beforeinstallprompt", (e) => {
-        e.preventDefault();
-        state.deferredInstallPrompt = e;
-        document.getElementById("installPwaBtn").classList.remove("hidden");
-      });
-
-      document.getElementById("installPwaBtn").addEventListener("click", async () => {
-        if (!state.deferredInstallPrompt) return;
-        state.deferredInstallPrompt.prompt();
-        state.deferredInstallPrompt = null;
-        document.getElementById("installPwaBtn").classList.add("hidden");
-      });
-
-      // 登录表单
-      document.getElementById("loginForm").addEventListener("submit", (e) => {
-        e.preventDefault();
-        handleLogin(
-          document.getElementById("loginUser").value,
-          document.getElementById("loginPass").value
-        );
-      });
-
-      document.querySelectorAll(".quick-acct").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          document.getElementById("loginUser").value = btn.dataset.quickUser;
-          document.getElementById("loginPass").value = btn.dataset.quickPass;
-        });
-      });
-
-      document.getElementById("logoutBtn").addEventListener("click", () => {
-        safeRemoveStorage("ws_studio_token");
-        safeRemoveStorage("ws_studio_user");
-        state.token = "";
-        state.user = null;
-        document.getElementById("studioView").classList.add("hidden");
-        document.getElementById("loginView").classList.remove("hidden");
-      });
-
-      document.getElementById("projectSelect").addEventListener("change", async (e) => {
-        state.activeProjectId = e.target.value;
-        await refreshWorkspace();
-      });
-
-      document.querySelectorAll(".nav-tab").forEach((btn) => {
-        btn.addEventListener("click", () => switchTab(btn.dataset.tab));
-      });
-
-      document.querySelectorAll(".status-filter").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          state.statusFilter = btn.dataset.filter;
-          document.querySelectorAll(".status-filter").forEach((b) => {
-            const on = b.dataset.filter === state.statusFilter;
-            b.className = on
-              ? "status-filter px-2.5 py-1 rounded-lg bg-[#2E2822] text-[#F4EBDE] font-medium"
-              : "status-filter px-2.5 py-1 rounded-lg bg-[#1E1A17] text-[#BFB4A4] hover:bg-[#2A241F]";
-          });
-          renderBoard();
-        });
-      });
-
-      // 事件委托：卡片操作
-      document.body.addEventListener("click", async (e) => {
-        const drawerTrigger = e.target.closest(".open-drawer-trigger");
-        if (drawerTrigger) {
-          openDrawer(drawerTrigger.dataset.vid);
-          return;
-        }
-        const openTweakBtn = e.target.closest("[data-open-tweak]");
-        if (openTweakBtn) {
-          openDrawer(openTweakBtn.dataset.openTweak);
-          return;
-        }
-        const quickLockBtn = e.target.closest("[data-quick-lock]");
-        if (quickLockBtn) {
-          await setVariantStatus(quickLockBtn.dataset.quickLock, "locked");
-          return;
-        }
-        const cmpBtn = e.target.closest("[data-toggle-compare]");
-        if (cmpBtn) {
-          const id = cmpBtn.dataset.toggleCompare;
-          if (state.compareIds.includes(id)) {
-            state.compareIds = state.compareIds.filter((x) => x !== id);
-          } else {
-            if (state.compareIds.length >= 4) state.compareIds.shift();
-            state.compareIds.push(id);
-          }
-          renderAll();
-          return;
-        }
-      });
-
-      document.getElementById("closeDrawerBtn").addEventListener("click", closeDrawer);
-      document.getElementById("drawerBackdrop").addEventListener("click", (e) => {
-        if (e.target.id === "drawerBackdrop") closeDrawer();
-      });
-
-      document.querySelectorAll(".drawer-status-btn").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          if (state.drawerVariantId) {
-            await setVariantStatus(state.drawerVariantId, btn.dataset.setStatus);
-          }
-        });
-      });
-
-      document.querySelectorAll(".preset-chip").forEach((chip) => {
-        chip.addEventListener("click", () => {
-          const box = document.getElementById("tweakInput");
-          box.value = box.value ? `${box.value}; ${chip.dataset.preset}` : chip.dataset.preset;
-        });
-      });
-
-      document.getElementById("submitTweakBtn").addEventListener("click", submitTweak);
-
-      document.getElementById("runwayModelSelect").addEventListener("change", (e) => {
-        document.getElementById("alephSourceVideoInput").classList.toggle("hidden", e.target.value !== "aleph2");
-      });
-
-      document.getElementById("submitVideoBtn").addEventListener("click", async () => {
-        const v = state.variants.find((x) => x.id === state.drawerVariantId);
-        if (!v) return;
-        const model = document.getElementById("runwayModelSelect").value;
-        const duration = Number(document.getElementById("runwayDurationSelect").value) || 5;
-        const motion = document.getElementById("runwayMotionInput").value.trim();
-        const srcVid = document.getElementById("alephSourceVideoInput").value.trim();
-        if (!motion) {
-          showToast("请输入镜头运动提示词", "error");
-          return;
-        }
-        if (model === "aleph2" && !srcVid) {
-          showToast("Aleph 2.0 模式需填写原实拍视频 R2 URL", "error");
-          return;
-        }
-        try {
-          await submitSingleVideo(v, model, duration, motion, srcVid);
-          saveLocalDemoStore();
-          await refreshWorkspace();
-          closeDrawer();
-          switchTab("video");
-          showToast(`已将 ${v.shot_code} v${v.version} 推入 Runway (${model}) 视频化队列`, "success");
-        } catch (err) {
-          showToast(err.message, "error");
-        }
-      });
-
-      document.getElementById("batchVideoBtn").addEventListener("click", async () => {
-        const projShots = state.shots.filter((s) => s.project_id === state.activeProjectId);
-        const lockedList = projShots
-          .map((s) => ({ shot: s, variant: state.variants.find((v) => v.shot_id === s.id && v.status === "locked") }))
-          .filter((x) => x.variant);
-
-        if (lockedList.length === 0) {
-          showToast("当前剧本尚无「已锁定」母板，请先锁定至少一个锚点", "error");
-          return;
-        }
-        try {
-          for (const item of lockedList) {
-            await submitSingleVideo(item.variant, "gen4.5", 5, item.shot.default_motion_prompt || "Subtle natural cinema movement");
-          }
-          saveLocalDemoStore();
-          await refreshWorkspace();
-          switchTab("video");
-          showToast(`已批量将 ${lockedList.length} 个已锁定锚点推入 Runway Gen-4.5 队列`, "success");
-        } catch (err) {
-          showToast(err.message, "error");
-        }
-      });
-
-      document.getElementById("submitCommentBtn").addEventListener("click", () => {
-        if (state.drawerVariantId) {
-          addComment(state.drawerVariantId, document.getElementById("commentInput").value);
-        }
-      });
-
-      document.getElementById("clearCompareBtn").addEventListener("click", () => {
-        state.compareIds = [];
-        renderAll();
-      });
-
-      document.getElementById("pollJobsNowBtn").addEventListener("click", () => pollActiveJobs(false));
-      document.getElementById("refreshBtn").addEventListener("click", () => refreshWorkspace().then(() => showToast("已同步最新工作台状态")));
-      document.getElementById("exportFcpBtn").addEventListener("click", openFcpExportModal);
-
-      // 导入常开 Mac continuity_master_manifest.json 弹窗
-      document.getElementById("openImportModalBtn").addEventListener("click", () => {
-        document.getElementById("jsonModalTitle").textContent = "导入批量连续性母板清单 (continuity_master_manifest.json)";
-        document.getElementById("jsonModalDesc").textContent = "粘贴常开 Mac 生成的 continuity_master_manifest.json 内容，一键合并入当前工作台版本树。";
-        document.getElementById("jsonModalTextarea").value = "";
-        document.getElementById("confirmImportJsonBtn").classList.remove("hidden");
-        document.getElementById("downloadFcpxmlBtn").classList.add("hidden");
-        document.getElementById("jsonModal").classList.remove("hidden");
-      });
-
-      document.getElementById("closeJsonModalBtn").addEventListener("click", () => {
-        document.getElementById("jsonModal").classList.add("hidden");
-      });
-
-      document.getElementById("copyJsonBtn").addEventListener("click", () => {
-        const ta = document.getElementById("jsonModalTextarea");
-        ta.select();
-        try {
-          document.execCommand("copy");
-          showToast("已复制到剪贴板", "success");
-        } catch (e) {
-          showToast("请手动全选复制", "info");
-        }
-      });
-
-      document.getElementById("confirmImportJsonBtn").addEventListener("click", async () => {
-        try {
-          const parsed = JSON.parse(document.getElementById("jsonModalTextarea").value);
-          const panels = parsed.panels || [];
-          if (!panels.length) throw new Error("未检测到 panels 数组");
-          panels.forEach((p, idx) => {
-            const shotCode = p.id || `M-${idx + 1}`;
-            const shotId = `${state.activeProjectId}_${shotCode}`;
-            if (!state.shots.some((s) => s.id === shotId)) {
-              state.shots.push({
-                id: shotId,
-                project_id: state.activeProjectId,
-                code: shotCode,
-                sort_order: p.order || idx + 1,
-                title: p.title || shotCode,
-                lip_state: p.lip_state || "",
-                default_motion_prompt: "Subtle natural cinema movement",
-                edit_duration: 3.2
-              });
-            }
-            const nextVer = Math.max(...state.variants.filter((v) => v.shot_id === shotId).map((v) => v.version), 0) + 1;
-            state.variants.push({
-              id: `var_imp_${Date.now()}_${idx}`,
-              project_id: state.activeProjectId,
-              shot_id: shotId,
-              shot_code: shotCode,
-              version: nextVer,
-              parent_variant_id: "",
-              r2_url: p.r2_url,
-              prompt: p.prompt || "",
-              tweak_note: "手动导入批量母板",
-              engine: "fal-ai/flux-pro/kontext",
-              status: "candidate",
-              created_by: state.user.username,
-              locked_by: "",
-              created_at: new Date().toISOString()
-            });
-          });
-          saveLocalDemoStore();
-          document.getElementById("jsonModal").classList.add("hidden");
-          renderAll();
-          showToast(`成功导入 ${panels.length} 张候选母板`, "success");
-        } catch (err) {
-          showToast(`JSON 解析失败: ${err.message}`, "error");
-        }
-      });
-
-      // 云端自动化引擎事件绑定
-      document.getElementById("syncNotionBtn")?.addEventListener("click", async () => {
-        if (!state.cloudMode) return showToast("请在 Cloudflare 云端模式下使用 Notion 同步", "error");
-        const btn = document.getElementById("syncNotionBtn");
-        btn.disabled = true; btn.textContent = "正在同步 Notion...";
-        try {
-          const res = await apiCall("/notion/sync", "POST", {});
-          showToast(`同步完成：${res.synced_models.length} 位签约模特，${res.synced_projects_count} 个脚本项目`, "success");
-          await refreshWorkspace();
-        } catch (err) {
-          showToast(err.message, "error");
-        } finally {
-          btn.disabled = false; btn.textContent = "一键从 Notion 同步";
-        }
-      });
-
-      document.getElementById("runTextCiBtn")?.addEventListener("click", async () => {
-        const text = document.getElementById("ciDraftText").value;
-        const outEl = document.getElementById("ciInstantResult");
-        if (!text.trim()) return showToast("请先粘贴脚本或分镜文本", "error");
-        try {
-          const res = await apiCall("/ci/run", "POST", { mode: "text", title: "在线草稿", text });
-          outEl.textContent = res.summary;
-          outEl.className = res.passed ? "text-xs text-emerald-400 font-medium" : "text-xs text-red-400 font-medium";
-        } catch (err) {
-          showToast(err.message, "error");
-        }
-      });
-
-      document.getElementById("runNotionCiBtn")?.addEventListener("click", async () => {
-        if (!state.cloudMode) return showToast("请在 Cloudflare 云端模式下巡检 Notion", "error");
-        const btn = document.getElementById("runNotionCiBtn");
-        btn.disabled = true; btn.textContent = "巡检中...";
-        try {
-          const res = await apiCall("/ci/run", "POST", { mode: "notion" });
-          showToast(`Notion PR 巡检完成，共检查 ${res.checked_count} 条「PR待审」脚本`, "success");
-          await refreshWorkspace();
-        } catch (err) {
-          showToast(err.message, "error");
-        } finally {
-          btn.disabled = false; btn.textContent = "巡检 Notion「PR待审」";
-        }
-      });
-
-      document.getElementById("submitBatchGenBtn")?.addEventListener("click", async () => {
-        if (!state.cloudMode) return showToast("请在 Cloudflare 云端模式下发起批量生图", "error");
-        const promptEls = Array.from(document.querySelectorAll(".batch-shot-prompt"));
-        const shots = promptEls.map((el) => ({
-          shot_id: el.dataset.batchShotId,
-          code: el.dataset.batchShotCode,
-          title: el.dataset.batchShotTitle,
-          lip_state: el.dataset.batchLip,
-          prompt: el.value.trim(),
-        })).filter((s) => s.prompt);
-        if (!shots.length) return showToast("请至少填写一个镜头提示词", "error");
-
-        const btn = document.getElementById("submitBatchGenBtn");
-        btn.disabled = true; btn.textContent = "正在提交云端队列...";
-        try {
-          const res = await apiCall("/projects/batch-generate", "POST", {
-            project_id: state.activeProjectId,
-            model_code: document.getElementById("batchModelSelect").value || "EU-03",
-            anchor_mode: document.getElementById("batchAnchorMode").value,
-            variants_per_shot: Number(document.getElementById("batchPerShot").value || 1),
-            base_variant_id: document.getElementById("batchBaseVariantSelect").value || "",
-            shots,
-          });
-          showToast(`已提交 ${res.submitted_count} 个生成任务（另有 ${res.waiting_anchor_count} 个等待 M-A 锚点自动接力）`, "success");
-          await refreshWorkspace();
-          switchTab("video");
-        } catch (err) {
-          showToast(err.message, "error");
-        } finally {
-          btn.disabled = false; btn.textContent = "立即在云端批量生成连续性母板";
-        }
-      });
-
-      document.getElementById("composeSheetBtn")?.addEventListener("click", composeAndUpload2x2Sheet);
-
-      document.getElementById("downloadFcpxmlBtn")?.addEventListener("click", async () => {
-        if (!state.cloudMode) return showToast("云端模式支持直接下载 .fcpxml 文件", "error");
-        try {
-          const resp = await fetch(`/api/export-fcpxml?project_id=${encodeURIComponent(state.activeProjectId)}&format=xml`, {
-            headers: { Authorization: `Bearer ${state.token}` },
-          });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const xmlText = await resp.text();
-          const blob = new Blob([xmlText], { type: "application/xml;charset=utf-8" });
-          const dlUrl = URL.createObjectURL(blob);
-          const a = document.createElement("a");
-          a.href = dlUrl;
-          a.download = `${state.activeProjectId}_WangShu_FCP.fcpxml`;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          URL.revokeObjectURL(dlUrl);
-          showToast("已直接下载 Final Cut Pro 原生 .fcpxml 工程文件", "success");
-        } catch (err) {
-          showToast(`下载 .fcpxml 失败: ${err.message}`, "error");
-        }
-      });
-
-            // 自动恢复已保存云端会话
-      const savedToken = safeGetStorage("ws_studio_token");
-      const savedUser = safeGetStorage("ws_studio_user");
-      if (isCloudOrigin() && savedToken && savedUser) {
-        try {
-          state.cloudMode = true;
-          state.token = savedToken;
-          state.user = JSON.parse(savedUser);
-          await refreshWorkspace();
-          enterStudioUI();
-        } catch (e) {
-          safeRemoveStorage("ws_studio_token");
-        }
-      }
-    });
-  </script>
+  <script type="module" src="/js/main.js"></script>
 </body>
 </html>

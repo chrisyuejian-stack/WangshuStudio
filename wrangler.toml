@@ -13,14 +13,27 @@ bucket_name = "beauty-content-hub"
 
 [vars]
 R2_PUBLIC_DOMAIN = "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev"
+NOTION_SKU_DS_ID = "4365ccb8-2511-81bf-a46f-000b4dba0c08"
+NOTION_ASSET_DB_ID = "4365ccb8-2511-819d-ac98-e28c264fc2aa"
 NOTION_ASSET_DS_ID = "4365ccb8-2511-8181-a83b-000b4e6769ba"
 NOTION_SCRIPT_DB_ID = "4365ccb8-2511-8174-a617-fc5e1c1ecfbb"
 NOTION_SCRIPT_DS_ID = "4365ccb8-2511-812c-a321-000bd3e84496"
+NOTION_MODEL_DB_ID = "4365ccb8-2511-81cc-86e6-fe25b8a7dbd1"
 NOTION_MODEL_DS_ID = "4365ccb8-2511-81f7-9de0-000be52d1d00"
+NOTION_REF_DB_ID = "4365ccb8-2511-81bb-9be8-cbc82900a803"
+NOTION_REF_DS_ID = "4365ccb8-2511-81b2-b784-000bccf52321"
+NOTION_LOG_DB_ID = "4365ccb8-2511-815b-8b1b-e7d466861728"
+NOTION_WORKLOG_DS_ID = "4365ccb8-2511-81ea-a90c-000b451d0465"
+NOTION_MASTER_PAGE_ID = "4365ccb825118107a2b1f93665cb3a19"
+NOTION_ROLES_PAGE_ID = "4365ccb82511814cb15ddd952e50105d"
+NOTION_SOP_PAGE_ID = "4365ccb8251181ae8930c48c00ecabc4"
 
-# 部署后通过 wrangler pages secret put 配置以下密钥（勿写明文进代码库）：
-# - STUDIO_USERS_JSON   : 多人账号密码 JSON
-# - AUTH_HMAC_SECRET    : 登录 Token 签名密钥
-# - FAL_KEY             : fal.ai API Key（驱动 Flux Kontext 批量母板生成与微调）
+# 部署后通过 wrangler pages secret put 配置以下密钥（严禁将任何明文密钥写入代码库）：
+# - STUDIO_USERS_JSON   : 多人账号密码 JSON（基础用户名 + 密码鉴权，严禁使用 Cloudflare Access）
+# - AUTH_HMAC_SECRET    : 登录 Token HMAC-SHA256 签名密钥
+# - FAL_KEY             : fal.ai API Key（驱动 Flux Kontext 单/多图融合、抠图、放大、Kling 3.0 Pro、Veo 3.1）
 # - RUNWAYML_API_SECRET : Runway API Secret（驱动 Gen-4.5 / Gen-4 Turbo / Aleph 2.0 视频化）
-# - NOTION_TOKEN        : Notion Integration Token（云端同步脚本/模特、CI 巡检回写、锁定成片入库）
+# - NOTION_TOKEN        : Notion Integration Token（6 大数据源双向同步、CI 巡检回写、新建 SKU/企划/素材归档）
+# - ELEVENLABS_API_KEY  : [可选扩展] ElevenLabs API Key（俄语高定旁白配音与开盖/环境 Foley 音效生成）
+# - OPENAI_API_KEY      : [可选扩展] AI 导演分镜与摄影 Prompt 助手（未配置时自动启用内置离线高定 Prompt 编译器）
+# - GEMINI_API_KEY      : [可选扩展] Gemini 创意分镜助手备选密钥

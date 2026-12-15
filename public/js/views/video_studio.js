@@ -529,6 +529,7 @@ function renderCardsBodyHtml(activeProj, sku, projShots, projVars, projJobs, sku
               const defaultPrompt =
                 latest?.prompt ||
                 `9:16 luxury European cinema film still of ${activeProj.model_id}, ${s.title}, warm 3200K travertine lighting, subtle 35mm film grain`;
+              const draftPrompt = state.batchDraftPrompts?.[s.id] ?? defaultPrompt;
               return `
                 <div class="ws-panel-subtle stack-sm">
                   <div class="flex-row justify-between">
@@ -543,7 +544,7 @@ function renderCardsBodyHtml(activeProj, sku, projShots, projVars, projJobs, sku
                     data-shot-code="${escHtml(s.code)}"
                     data-shot-title="${escHtml(s.title)}"
                     data-lip="${escHtml(s.lip_state)}"
-                    data-prod-ref="${escHtml(s.product_ref_url || skuProductRefs[0]?.r2_url || "")}">${escHtml(defaultPrompt)}</textarea>
+                    data-prod-ref="${escHtml(s.product_ref_url || skuProductRefs[0]?.r2_url || "")}">${escHtml(draftPrompt)}</textarea>
                 </div>`;
             })
             .join("")}
@@ -754,8 +755,20 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
   document.getElementById("vidCampaignSelect")?.addEventListener("change", (e) => {
     state.activeVideoProjectId = e.target.value;
     state.graphState = null;
+    state.liveLastSeq = 0;
     state.liveLastSyncedAt = "";
+    state.remoteGraphNotice = "";
     refreshWorkspace(e.target.value);
+  });
+
+  // 批量连续性母板提示词草稿实时持久化（避免 5s Live 刷新覆盖用户输入）
+  document.querySelectorAll(".batch-vid-prompt").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      const shotId = el.dataset.shotId;
+      if (!shotId) return;
+      if (!state.batchDraftPrompts) state.batchDraftPrompts = {};
+      state.batchDraftPrompts[shotId] = e.target.value;
+    });
   });
 
   // Live 实时同步开关（默认开启，5 秒静默增量刷新）
@@ -988,17 +1001,29 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
     btn.addEventListener("click", async () => {
       const role = btn.dataset.setTakeRole;
       const jobId = btn.dataset.jobId;
+      const targetJob = state.jobs.find((x) => x.id === jobId);
+      const payload = { job_id: jobId, take_role: role };
+
+      if (role === "primary" && targetJob?.qc_status === "black_frame") {
+        const reason = window.prompt("⚠ 该素材被 QC 哨兵判定为黑帧嫌疑，若确认强制选用请输入原因：");
+        if (!reason || !reason.trim()) {
+          showToast("已取消将黑帧嫌疑视频设为主 Take（需填写强制选用原因）", "info");
+          return;
+        }
+        payload.force_override = true;
+        payload.override_reason = reason.trim();
+      }
+
       if (state.cloudMode) {
         try {
-          await apiCall("/jobs/take-role", "POST", { job_id: jobId, take_role: role });
+          await apiCall("/jobs/take-role", "POST", payload);
           await refreshWorkspace(activeProj.id);
           showToast(`已将该视频设为「${takeRoleMeta(role).label}」`, "success");
         } catch (err) {
           showToast(err.message, "error");
         }
       } else {
-        const j = state.jobs.find((x) => x.id === jobId);
-        if (j) j.take_role = role;
+        if (targetJob) targetJob.take_role = role;
         saveLocalDemoStore();
         renderVideoStudio();
       }
@@ -1356,8 +1381,8 @@ async function composeAndUploadSheet(activeProj, projShots, projVars) {
 let livePulseClearTimer = null;
 
 /**
- * Live 实时导演监视器：每 5 秒静默增量轮询 /api/projects/:id/activity?since=...
- * 仅在有真实变更且用户未正在输入/拖线时自动亮起刷新，零打扰体验。
+ * Live 实时导演监视器：每 5 秒静默增量轮询 /api/projects/:id/activity?since_seq=...
+ * 使用服务端单调递增 seq 游标，杜绝时钟漂移；并在请求返回后二次校验项目切换与拖拽态。
  */
 function ensureLiveMonitorTimer(activeProj) {
   if (!activeProj) return;
@@ -1372,26 +1397,42 @@ function ensureLiveMonitorTimer(activeProj) {
     if (!state.cloudMode || !state.liveMonitorEnabled || state.activeTab !== "video" || state.liveSyncing) return;
     if (state.activeProjectId !== projectId && state.activeVideoProjectId !== projectId) return;
 
-    // 若用户正在编辑输入框或拖拽画布/连线，延后到下一拍避免打断输入焦点
+    // 若用户正在编辑输入框、拖拽节点或画布/连线，延后到下一拍避免打断操作
     const activeEl = document.activeElement;
     const isTyping =
       activeEl &&
       (activeEl.tagName === "TEXTAREA" || activeEl.tagName === "INPUT" || activeEl.tagName === "SELECT") &&
       document.getElementById("viewVideoStudio")?.contains(activeEl);
-    if (isTyping || state.graphState?.connectingFrom || document.querySelector(".node-graph-stage.is-panning")) {
+    if (
+      isTyping ||
+      state.graphState?.draggingNodeId ||
+      state.graphState?.connectingFrom ||
+      document.querySelector(".node-graph-stage.is-panning")
+    ) {
       return;
     }
 
     state.liveSyncing = true;
     try {
-      const qs = state.liveLastSyncedAt ? `?since=${encodeURIComponent(state.liveLastSyncedAt)}` : "";
-      const data = await apiCall(`/projects/${encodeURIComponent(projectId)}/activity${qs}`, "GET");
-      state.liveLastSyncedAt = data.server_time || new Date().toISOString();
+      const seq = Number(state.liveLastSeq || 0);
+      const data = await apiCall(`/projects/${encodeURIComponent(projectId)}/activity?since_seq=${seq}`, "GET");
+
+      // 防止异步请求返回期间用户已切换至其它视频项目，杜绝跨项目状态污染
+      if (state.activeProjectId !== projectId && state.activeVideoProjectId !== projectId) return;
+
+      state.liveLastSeq = Math.max(Number(state.liveLastSeq || 0), Number(data.latest_seq || 0));
+      state.liveLastSyncedAt = data.server_time || state.liveLastSyncedAt;
 
       const projRef = state.projects.find((p) => p.id === projectId);
       const prevPaused = Number(projRef?.ai_paused || 0);
       const nextPaused = Number(data.ai_paused || 0);
-      if (projRef) projRef.ai_paused = nextPaused;
+      if (projRef) {
+        projRef.ai_paused = nextPaused;
+        if (data.graph_revision != null && Number.isFinite(Number(data.graph_revision))) {
+          projRef.graph_revision = Number(data.graph_revision);
+          state.graphRevision = Number(data.graph_revision);
+        }
+      }
 
       const incomingLogs = Array.isArray(data.logs) ? data.logs : [];
       if (incomingLogs.length > 0) {
@@ -1424,7 +1465,7 @@ function ensureLiveMonitorTimer(activeProj) {
         }
 
         const curProj = state.projects.find((p) => p.id === projectId) || activeProj;
-        const changedIds = applyLiveGraphSnapshot(curProj, data.nodes, data.edges);
+        const changedIds = applyLiveGraphSnapshot(curProj, data.nodes, data.edges, data.graph_revision);
         if (changedIds.length > 0) {
           state.livePulseNodeIds = changedIds;
           if (livePulseClearTimer) clearTimeout(livePulseClearTimer);
@@ -1433,7 +1474,7 @@ function ensureLiveMonitorTimer(activeProj) {
           }, 2400);
         }
 
-        if (state.activeTab === "video") {
+        if (state.activeTab === "video" && !state.graphState?.draggingNodeId) {
           renderVideoStudio();
         }
       }

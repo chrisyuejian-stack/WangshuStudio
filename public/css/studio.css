@@ -1424,4 +1424,918 @@ a:hover {
   word-break: break-word;
 }
 
+/* ==========================================================================
+   WangShu Creative OS v3.2 — Notion-Style R2 × Notion 全域数字资产工作台 (DAM)
+   ========================================================================== */
 
+.dam-workspace-root {
+  padding-bottom: 72px;
+}
+
+.dam-kpi-card {
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.16s ease;
+}
+
+.dam-kpi-card:hover {
+  border-color: rgba(222, 186, 118, 0.55);
+  background: rgba(34, 29, 25, 0.92);
+  transform: translateY(-1px);
+}
+
+.dam-kpi-card.is-kpi-danger {
+  border-color: rgba(158, 27, 36, 0.72);
+  background: linear-gradient(135deg, rgba(84, 18, 24, 0.42), rgba(20, 16, 14, 0.95));
+}
+
+.dam-kpi-val {
+  font-size: 21px;
+  font-weight: 700;
+  margin-top: 3px;
+  line-height: 1.25;
+}
+
+.dam-undo-chip {
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: rgba(222, 186, 118, 0.12);
+  border: 1px solid rgba(222, 186, 118, 0.45);
+}
+
+/* 主布局：左侧 Smart Collections + 目录树 | 右侧 DAM 视图 */
+.dam-layout {
+  display: grid;
+  grid-template-columns: 256px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+@media (max-width: 980px) {
+  .dam-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dam-sidebar {
+  position: sticky;
+  top: 76px;
+  padding: 16px;
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+}
+
+@media (max-width: 980px) {
+  .dam-sidebar {
+    position: static;
+    max-height: none;
+  }
+}
+
+.dam-sidebar-divider {
+  height: 1px;
+  background: var(--ws-border);
+  margin: 4px 0;
+}
+
+.dam-col-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ws-ivory-muted);
+  font-size: 12.5px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.dam-col-item:hover {
+  background: var(--ws-surface-2);
+  color: var(--ws-ivory);
+}
+
+.dam-col-item.active {
+  background: var(--ws-gold-soft);
+  border-color: rgba(222, 186, 118, 0.48);
+  color: var(--ws-gold);
+  font-weight: 600;
+}
+
+.dam-col-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dam-col-icon {
+  width: 16px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.dam-col-count {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ws-muted);
+  flex-shrink: 0;
+}
+
+.dam-col-count.is-danger {
+  background: rgba(158, 27, 36, 0.35);
+  color: #FFB4BA;
+  border: 1px solid rgba(226, 93, 102, 0.45);
+}
+
+.dam-col-count.is-warn {
+  background: rgba(110, 72, 16, 0.48);
+  color: #F8D38A;
+}
+
+.dam-folder-details {
+  font-size: 12px;
+}
+
+.dam-folder-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  color: var(--ws-ivory-muted);
+  font-weight: 600;
+  padding: 4px 4px;
+  user-select: none;
+}
+
+.dam-folder-summary:hover {
+  color: var(--ws-gold);
+}
+
+/* 工具栏与多维筛选条 */
+.dam-toolbar-panel {
+  padding: 14px 16px;
+}
+
+.dam-view-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--ws-bg-deep);
+  border: 1px solid var(--ws-border);
+}
+
+.dam-view-tab {
+  border: none;
+  background: transparent;
+  color: var(--ws-ivory-muted);
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.dam-view-tab:hover {
+  color: var(--ws-ivory);
+}
+
+.dam-view-tab.active {
+  background: var(--ws-gold);
+  color: #151210;
+}
+
+.dam-compact-select {
+  width: auto;
+  min-width: 126px;
+  max-width: 196px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.dam-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(51, 44, 37, 0.72);
+}
+
+.dam-search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 230px;
+  min-width: 200px;
+}
+
+.dam-search-box .ws-input {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.dam-result-meta {
+  padding-top: 8px;
+  border-top: 1px dashed rgba(51, 44, 37, 0.75);
+}
+
+.dam-checkbox {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--ws-gold);
+  cursor: pointer;
+  margin: 0;
+}
+
+/* Gallery 画廊卡片 */
+.dam-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 1360px) {
+  .dam-gallery-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 820px) {
+  .dam-gallery-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .dam-gallery-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dam-card {
+  background: var(--ws-surface);
+  border: 1px solid var(--ws-border);
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.dam-card:hover {
+  border-color: rgba(222, 186, 118, 0.62);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+}
+
+.dam-card.is-selected {
+  border-color: var(--ws-gold);
+  box-shadow: 0 0 0 2px rgba(222, 186, 118, 0.32);
+}
+
+.dam-card.is-active-peek {
+  border-color: #EAD09A;
+  box-shadow: 0 0 0 2px rgba(222, 186, 118, 0.52);
+}
+
+.dam-card.is-qc-black {
+  border-color: rgba(226, 93, 102, 0.88);
+  box-shadow: 0 0 0 1px rgba(158, 27, 36, 0.55), 0 8px 22px rgba(158, 27, 36, 0.24);
+}
+
+.dam-card-media {
+  position: relative;
+  background: #0D0B0A;
+  overflow: hidden;
+}
+
+.dam-card-media img,
+.dam-card-media video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.dam-card-media.contain-mode img {
+  object-fit: contain;
+  padding: 14px;
+}
+
+.dam-media-type-chip {
+  position: absolute;
+  left: 8px;
+  bottom: 36px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(12, 10, 9, 0.82);
+  border: 1px solid rgba(222, 186, 118, 0.45);
+  color: var(--ws-gold);
+}
+
+.dam-audio-thumb {
+  height: 100%;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: radial-gradient(circle at 50% 35%, rgba(222, 186, 118, 0.14), #120F0D 72%);
+  color: var(--ws-gold);
+}
+
+.dam-audio-icon {
+  font-size: 32px;
+  line-height: 1;
+}
+
+.dam-card-overlay-top {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dam-card-check-wrap {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: rgba(15, 12, 10, 0.78);
+  border: 1px solid rgba(222, 186, 118, 0.35);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.dam-card-overlay-bottom {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgba(12, 10, 9, 0.82);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--ws-ivory-muted);
+}
+
+.dam-card-body {
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 1;
+}
+
+.dam-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ws-ivory);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dam-card-key {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dam-card-footer {
+  margin-top: auto;
+  padding-top: 7px;
+  border-top: 1px solid rgba(51, 44, 37, 0.75);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dam-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--ws-ivory);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--tag-c, var(--ws-gold));
+}
+
+.dam-qc-pill-black {
+  font-weight: 700;
+  box-shadow: 0 0 10px rgba(158, 27, 36, 0.45);
+}
+
+/* Table 高密度可编辑表格 */
+.dam-table-wrap {
+  border-radius: var(--ws-radius-lg);
+}
+
+.dam-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.dam-table th {
+  text-align: left;
+  padding: 10px 12px;
+  background: var(--ws-bg-deep);
+  color: var(--ws-gold);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  border-bottom: 1px solid var(--ws-border-strong);
+  white-space: nowrap;
+}
+
+.dam-table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid rgba(51, 44, 37, 0.72);
+  vertical-align: middle;
+}
+
+.dam-table-row:hover {
+  background: rgba(222, 186, 118, 0.05);
+}
+
+.dam-table-row.is-selected-row {
+  background: rgba(222, 186, 118, 0.11);
+}
+
+.dam-table-row.is-active-peek-row {
+  background: rgba(222, 186, 118, 0.16);
+}
+
+.dam-table-row.is-qc-black-row {
+  background: rgba(158, 27, 36, 0.14);
+}
+
+.dam-table-asset-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  max-width: 310px;
+}
+
+.dam-table-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #0D0B0A;
+  border: 1px solid var(--ws-border);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dam-table-thumb img,
+.dam-table-thumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.dam-table-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dam-table-key {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dam-inline-select {
+  width: 100%;
+  background: var(--ws-bg-deep);
+  border: 1px solid var(--ws-border);
+  border-radius: 7px;
+  color: var(--ws-ivory);
+  padding: 5px 8px;
+  font-size: 11.5px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.dam-inline-select:hover,
+.dam-inline-select:focus {
+  outline: none;
+  border-color: var(--ws-gold);
+}
+
+/* Board 拖拽分组看板 */
+.dam-board {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+  align-items: flex-start;
+}
+
+.dam-board-col {
+  flex: 0 0 278px;
+  background: var(--ws-surface);
+  border: 1px solid var(--ws-border);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  max-height: 760px;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.dam-board-col.is-drag-over {
+  border-color: var(--ws-gold);
+  background: rgba(42, 34, 24, 0.94);
+  box-shadow: 0 0 0 2px rgba(222, 186, 118, 0.28);
+}
+
+.dam-board-col-head {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--ws-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dam-col-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.dam-board-col-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ws-ivory);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dam-board-col-body {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  min-height: 160px;
+}
+
+.dam-board-empty {
+  border: 1px dashed var(--ws-border-strong);
+  border-radius: 10px;
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+
+.dam-board-card {
+  flex: 0 0 auto;
+  background: var(--ws-surface-2);
+  border: 1px solid var(--ws-border);
+  border-radius: 11px;
+  overflow: hidden;
+  cursor: grab;
+  transition: border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.dam-board-card:hover {
+  border-color: rgba(222, 186, 118, 0.58);
+}
+
+.dam-board-card.is-dragging {
+  opacity: 0.48;
+  cursor: grabbing;
+}
+
+.dam-board-card.is-selected {
+  border-color: var(--ws-gold);
+}
+
+.dam-board-card.is-qc-black {
+  border-color: rgba(226, 93, 102, 0.85);
+}
+
+.dam-board-thumb {
+  position: relative;
+  height: 146px;
+  background: #0D0B0A;
+  overflow: hidden;
+}
+
+.dam-board-thumb img,
+.dam-board-thumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.dam-board-thumb.contain-mode img {
+  object-fit: contain;
+  padding: 10px;
+}
+
+.dam-board-card-body {
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dam-board-card-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dam-pagination-bar {
+  padding: 12px 16px;
+}
+
+/* Notion Side-Peek 右侧属性抽屉 */
+.dam-peek-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(8, 6, 5, 0.62);
+  backdrop-filter: blur(4px);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.dam-side-peek {
+  width: min(640px, 100vw);
+  height: 100%;
+  background: #171310;
+  border-left: 1px solid var(--ws-border-strong);
+  box-shadow: -18px 0 48px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dam-peek-header {
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--ws-border);
+  background: rgba(24, 20, 17, 0.98);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dam-peek-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px;
+}
+
+.dam-peek-stage {
+  background: #0E0B0A;
+  border: 1px solid var(--ws-border);
+  border-radius: 14px;
+  min-height: 220px;
+  max-height: 380px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 10px;
+}
+
+.dam-peek-img {
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border-radius: 8px;
+  display: block;
+}
+
+.dam-peek-footer {
+  padding: 12px 18px;
+  border-top: 1px solid var(--ws-border);
+  background: rgba(24, 20, 17, 0.98);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dam-detail-card {
+  background: var(--ws-surface);
+  border: 1px solid var(--ws-border);
+  border-radius: 12px;
+  padding: 14px;
+}
+
+.dam-section-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ws-gold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.dam-prop-grid {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 9px 12px;
+  align-items: center;
+}
+
+@media (max-width: 560px) {
+  .dam-prop-grid {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}
+
+.dam-prop-label {
+  font-size: 12px;
+  color: var(--ws-muted);
+  font-weight: 500;
+}
+
+.dam-tag-toggle {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  color: var(--ws-ivory-muted);
+  background: var(--ws-bg-deep);
+  border: 1px dashed var(--ws-border-strong);
+  transition: all 0.14s ease;
+}
+
+.dam-tag-toggle:hover {
+  border-color: var(--tag-c, var(--ws-gold));
+  color: var(--ws-ivory);
+}
+
+.dam-tag-toggle.active {
+  border-style: solid;
+  border-color: var(--tag-c, var(--ws-gold));
+  background: rgba(222, 186, 118, 0.16);
+  color: var(--ws-ivory);
+  font-weight: 600;
+}
+
+.dam-qc-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.dam-qc-metric {
+  background: var(--ws-bg-deep);
+  border: 1px solid var(--ws-border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.dam-alert-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.dam-alert-box.is-danger {
+  background: rgba(112, 24, 32, 0.42);
+  border: 1px solid rgba(226, 93, 102, 0.65);
+  color: #FFD2D6;
+}
+
+.dam-alert-box.is-gold {
+  background: rgba(222, 186, 118, 0.14);
+  border: 1px solid rgba(222, 186, 118, 0.6);
+  color: #F6DFAD;
+}
+
+.dam-lineage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  background: var(--ws-surface-2);
+  border: 1px solid var(--ws-border-strong);
+  color: var(--ws-ivory);
+  font-size: 11.5px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.dam-lineage-chip:hover {
+  border-color: var(--ws-gold);
+  background: var(--ws-gold-soft);
+}
+
+.dam-activity-row {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ws-bg-deep);
+  border: 1px solid var(--ws-border);
+}
+
+/* 底部悬浮批量操作栏 */
+.dam-bulk-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 55;
+  width: min(980px, calc(100vw - 28px));
+  padding: 11px 16px;
+  border-radius: 16px;
+  background: rgba(24, 19, 16, 0.96);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(222, 186, 118, 0.58);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* 弹窗辅助样式 */
+.dam-modal-backdrop {
+  z-index: 70;
+}
+
+.dam-modal-card {
+  max-width: 720px;
+}
+
+.dam-tag-check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--ws-bg-deep);
+  border: 1px solid var(--tag-c, var(--ws-border-strong));
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.dam-rules-preview-wrap {
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--ws-border);
+  border-radius: 10px;
+}

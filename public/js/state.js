@@ -36,19 +36,23 @@ export const state = {
 
   // 视频节点画布状态（按项目缓存）
   graphState: null,
+  graphRevision: 1,
+  remoteGraphNotice: "",
 
   // 平面工坊交互状态
   selectedRefUrls: [],
   compositorBaseUrl: "",
   compositorViKey: "01_wangshu_wordmark_gold",
 
-  // 视频工坊 AB 对比 & 粗剪连播状态
+  // 视频工坊 AB 对比 & 粗剪连播状态 & 批量提示词草稿缓存
   compareIds: [],
   showComparePanel: false,
   selectedAudioJobId: "",
+  batchDraftPrompts: {},
 
   // Live 实时导演监视器 & 人工介入优先权状态
   liveMonitorEnabled: true,
+  liveLastSeq: 0,
   liveLastSyncedAt: "",
   liveSyncing: false,
   activityLogs: [],
@@ -67,6 +71,21 @@ export const state = {
     mediaType: "",
     linkStatus: "",
     search: "",
+  },
+  damState: {
+    viewType: "gallery", // gallery | table | board
+    activeCollectionId: "col_all",
+    boardGroupBy: "review_status", // review_status | sku_id | asset_kind
+    selectedKeys: [],
+    peekKey: "",
+    sort: "uploaded_at_desc",
+    offset: 0,
+    limit: 60,
+    lastAuditId: "",
+    assetKind: "",
+    reviewStatus: "",
+    qcStatus: "",
+    tagId: "",
   },
 
   // 抽屉与定时器
@@ -181,9 +200,17 @@ export async function apiCall(path, method = "GET", bodyObj = null) {
     headers,
     body: bodyObj ? JSON.stringify(bodyObj) : undefined,
   });
-  const data = await resp.json();
+  let data = {};
+  try {
+    data = await resp.json();
+  } catch {
+    data = {};
+  }
   if (!resp.ok || data.ok === false) {
-    throw new Error(data.error || `请求失败 (HTTP ${resp.status})`);
+    const err = new Error(data.error || `请求失败 (HTTP ${resp.status})`);
+    err.status = resp.status;
+    err.data = data;
+    throw err;
   }
   return data;
 }
@@ -277,15 +304,25 @@ export async function refreshWorkspace(targetProjectId = "") {
     state.presets = data.presets || INITIAL_SEED.presets;
     state.costSummary = data.costSummary || { project_cost_usd: 0, today_team_cost_usd: 0, total_cost_usd: 0 };
     state.activityLogs = data.activityLogs || [];
-    state.liveLastSyncedAt = new Date().toISOString();
     state.cloudStatus = data.cloudStatus || null;
     state.counts = data.counts || { notionAssets: 0, r2Objects: 0 };
 
     if (prevPid !== state.activeProjectId) {
       state.graphState = null;
+      state.remoteGraphNotice = "";
+      state.liveLastSeq = 0;
+      state.liveLastSyncedAt = "";
+    }
+
+    if (typeof data.latestActivitySeq === "number" && Number.isFinite(data.latestActivitySeq)) {
+      state.liveLastSeq = data.latestActivitySeq;
+    }
+    if (data.server_time || data.serverTime) {
+      state.liveLastSyncedAt = data.server_time || data.serverTime;
     }
 
     const activeProj = state.projects.find((p) => p.id === state.activeProjectId);
+    state.graphRevision = Number(activeProj?.graph_revision || 1);
     if (activeProj) {
       if (activeProj.campaign_type === "image") state.activeImageProjectId = activeProj.id;
       else state.activeVideoProjectId = activeProj.id;

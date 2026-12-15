@@ -20,15 +20,17 @@
 - **Flux Kontext 安全过滤避坑**：特写/微距镜头避免使用 `"extreme intimate ... lips parted"` 等易触发黑图误杀的词汇，改用 `"Luxury cosmetics editorial 100mm macro close-up portrait"` 风格的干净美妆杂志描述。
 - **Hero SKU `WS-LIP-001` 物理尺寸**：`20.5×20.5×68.5 mm` 暖象牙瓷白 `#F4EBDE` 方管 + `12 mm` 镜面亮金圆顶旋钮（总高 `80.5 mm`，3.93:1 细长比例），正面 `#DEBA76` 香槟金梅花与单框「望舒」印章、`WANGSHU` 衬线字标。
 
-## 3. 关键文件地图（v3.1）
-- `public/index.html` + `public/css/studio.css` + `public/js/*`：零构建模块化 PWA 前端（五大工作区：SKU 产品指挥舱、平面广告工坊、视频广告工坊含**镜头卡片视图 ⇄ 交互式视频节点连线画布 + Live 实时导演监视器（5s 增量刷新 / 人工接管暂停 AI / 右侧实时制作过程流点击定位）+ 粗剪连播 + FCP 离线 ZIP 打包**、Notion×R2 全域资产总览、AI 引擎矩阵 & CI）。
-  - 核心新模块：`public/js/views/video_node_graph.js`（拖拽连线自动推导单帧 I2V / 首尾帧 FLF / 尾帧续写 / Aleph 换物语义，支持运行中流光边框与过程流点击定位高亮）。
+## 3. 关键文件地图（v3.2）
+- `public/index.html` + `public/css/studio.css` + `public/js/*`：零构建模块化 PWA 前端（五大工作区：SKU 产品指挥舱、平面广告工坊、视频广告工坊含**镜头卡片视图 ⇄ 交互式视频节点连线画布 + Live 实时导演监视器（`since_seq` 单调递增增量刷新 / 人工接管暂停 AI / 右侧实时制作过程流点击定位）+ 粗剪连播 + FCP 离线 ZIP 打包**、**类 Notion R2 全域数字资产台（Gallery/Table/Board 三视图 + 智能集合 + 右侧 Side-Peek 血缘与像素 QC 抽屉 + 批量操作与一键撤销）**、AI 引擎矩阵 & CI）。
+  - 核心模块：`public/js/views/video_node_graph.js`（项目前缀防冲突节点 ID + `base_revision` 乐观锁防覆盖 + 拖拽/脏节点 Live 保护 + 拖拽连线语义推导）、`public/js/views/asset_explorer.js`（类 Notion R2 DAM 三视图与侧栏检视器）。
 - `functions/api/[[route]].js` + `server/*`：Cloudflare Pages Functions 统一后端与 14 引擎可插拔网关（ES Modules，纯 Web Fetch + WebCrypto + D1 + R2，零 Node 专属依赖）。
-  - 主工作流 AI 零粘贴对接与人工接管保护：`POST /api/storyboards/publish`、`GET /api/projects/:id/review-summary`（含 `ai_paused` 与 `human_overrides` 锁定保护清单）、`GET /api/projects/:id/activity?since=<iso_ts>`（5s Live 增量过程流）、`POST /api/projects/:id/ai-pause`（一键暂停/恢复 AI 自动推进）、`POST /api/webhooks/fal`。带 `X-Actor: ai-director` 时受 `projects.ai_paused`（409 Conflict）与 `manual_override = 1` 保护，禁止 AI 覆盖主理人已锁定的母板或主 Take。
-- `migrations/0001_init.sql`、`0002_cloud_pipeline.sql`、`0003_sku_creative_os.sql`、`0004_video_graph_and_ops.sql`：D1 18 张表结构与种子数据（含 `canvas_nodes`、`canvas_edges`、`prompt_presets`、`activity_logs` 及 `ai_paused` / `manual_override` / `seed` / `estimated_cost_usd` / `qc_status` / `take_role`）。
+  - **v3.2 安全与生产加固**：零硬编码密钥/密码（缺失 `AUTH_HMAC_SECRET`/`STUDIO_USERS_JSON` 强制返回 503）、PBKDF2 密码校验 + 登录失败 429 速率限制、Webhook 强制 `job_id + exp + HMAC sig` + fal CDN 白名单、Token 凭据级 AI 身份不可降级（AI 无法调用 `/ai-pause` 或覆盖 `manual_override = 1` 资产，返回 403/409）、图拓扑 `DB.batch()` 原子写 + `graph_revision` 乐观锁、PNG/JPEG/MP4 真实像素与容器时长/音轨 QC 哨兵（黑帧拦截锁定与 FCP 导出）。
+  - **主工作流 AI 零粘贴对接**：`POST /api/storyboards/publish`、`GET /api/projects/:id/review-summary`、`GET /api/projects/:id/activity?since_seq=<int>`、`POST /api/projects/:id/ai-pause`、`POST /api/webhooks/fal`。
+  - **类 Notion R2 DAM 接口**：`GET /api/assets/query`、`GET /api/assets/detail?key=...`、`PATCH /api/assets/batch`、`POST /api/assets/undo`、`POST /api/assets/claim-batch`、`POST /api/assets/rules/apply`、`POST /api/assets/backfill`、`GET/POST /api/assets/collections`、`GET/POST /api/assets/views`。
+- `migrations/0001_init.sql` ~ `0005_v32_hardening_and_dam.sql`：D1 26 张表结构与种子数据（含 `canvas_nodes`/`canvas_edges` 复合主键 `(project_id, id)`、`activity_logs` 单调递增 `seq` 主键、`auth_rate_limits` 以及 7 张类 Notion DAM 表 `asset_tags`/`asset_tag_links`/`asset_relations`/`asset_collections`/`asset_rules`/`asset_views`/`asset_audit_log`）。
 - `wrangler.toml`：Cloudflare 绑定配置（D1 `DB`、R2 `ASSETS_BUCKET` 及公开 `[vars]`）。
 - `docs/WANGSHU_PROJECT_BIBLE.md`：望舒项目完整业务圣经（品牌、SKU、模特、Notion OS、SOP v3.1、B02-B2_v3 案例）。
-- `docs/ARCHITECTURE_AND_API.md`：v3.1 完整接口契约、18 张数据库表定义与 14 大多引擎扩展文档。
+- `docs/ARCHITECTURE_AND_API.md`：v3.2 完整接口契约、26 张数据库表定义与 14 大多引擎扩展文档。
 - `config/`：品牌规范、透明金标 VI 与手持比例参考 R2 注册表、Notion IDs。
 
 ## 4. 部署与验证命令
@@ -37,7 +39,7 @@
 for f in functions/api/\[\[route\]\].js server/*.js server/providers/*.js public/sw.js public/js/*.js public/js/views/*.js; do node --check "$f" || exit 1; done
 
 # 2. 新增 D1 迁移时先执行远程迁移
-npx wrangler d1 execute wangshu-continuity-db --remote --yes --file=migrations/0004_video_graph_and_ops.sql
+npx wrangler d1 execute wangshu-continuity-db --remote --yes --file=migrations/0005_v32_hardening_and_dam.sql
 
 # 3. 部署到 Cloudflare Pages
 npx wrangler pages deploy public --project-name=wangshu-continuity-studio --branch=main --commit-dirty=true

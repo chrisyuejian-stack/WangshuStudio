@@ -88,22 +88,32 @@ function compileFcpxmlInternal(cfg = {}) {
   const shots = cfg.shots || [];
   const autoSubtitles = [];
 
+  const clampTakeTiming = (rawIn, rawDur, fullDurSec) => {
+    const safeFull = Number(fullDurSec || 0);
+    let safeIn = Math.max(0, Number(rawIn || 0));
+    let safeDur = Math.max(1 / fps, Number(rawDur || 3.2));
+    if (safeFull > 0) {
+      const fullFrames = Math.max(1, Math.round(safeFull * fps));
+      let durFrames = Math.max(1, Math.min(fullFrames, Math.round(safeDur * fps)));
+      let inFrames = Math.max(0, Math.round(safeIn * fps));
+      if (inFrames + durFrames > fullFrames) {
+        inFrames = Math.max(0, fullFrames - durFrames);
+      }
+      safeIn = inFrames / fps;
+      safeDur = durFrames / fps;
+    }
+    return { safeIn, safeDur };
+  };
+
   shots.forEach((shot) => {
-    const editDur = Number(shot.edit_duration || 3.2);
-    const trimIn = Number(shot.trim_in ?? 0.45);
+    const editDur = Math.max(1 / fps, Number(shot.edit_duration || 3.2));
+    const trimIn = Math.max(0, Number(shot.trim_in ?? 0.45));
     const takes = orderShotTakes(shot.takes || []);
     const offsetStr = secToFcpTime(timelineCursor, fps);
-    const editDurStr = secToFcpTime(editDur, fps);
-
-    if (shot.ru_subtitle && String(shot.ru_subtitle).trim()) {
-      autoSubtitles.push({
-        start: timelineCursor + 0.15,
-        end: timelineCursor + Math.max(0.8, editDur - 0.15),
-        text: String(shot.ru_subtitle).trim(),
-      });
-    }
+    let spineDur = editDur;
 
     if (takes.length === 0) {
+      const editDurStr = secToFcpTime(editDur, fps);
       spineItems.push({
         type: "gap",
         open: `            <gap name="${xmlEscape(`${shot.shot_code}_Placeholder`)}" offset="${offsetStr}" start="0s" duration="${editDurStr}">`,
@@ -112,32 +122,61 @@ function compileFcpxmlInternal(cfg = {}) {
       });
     } else if (takes.length === 1) {
       const tk = takes[0];
-      const tkIn = Number(tk.trim_in ?? trimIn);
-      const rid = registerAsset(tk.path, tk.r2_url, Number(tk.source_duration || 5.0), 1, 0, "video");
+      const fullDurSec = Number(tk.source_duration || 5.0);
+      const { safeIn: tkIn, safeDur: clipDur } = clampTakeTiming(tk.trim_in ?? trimIn, editDur, fullDurSec);
+      const rid = registerAsset(tk.path, tk.r2_url, fullDurSec, 1, tk.has_audio ? 1 : 0, "video");
+      spineDur = clipDur;
       spineItems.push({
         type: "clip",
-        open: `            <asset-clip name="${xmlEscape(tk.name)}" ref="${rid}" offset="${offsetStr}" start="${secToFcpTime(tkIn, fps)}" duration="${editDurStr}" format="r_fmt">`,
+        open: `            <asset-clip name="${xmlEscape(tk.name)}" ref="${rid}" offset="${offsetStr}" start="${secToFcpTime(tkIn, fps)}" duration="${secToFcpTime(clipDur, fps)}" format="r_fmt">`,
         close: `            </asset-clip>`,
         start: tkIn,
       });
     } else {
       const firstTk = takes[0];
-      const firstTkIn = Number(firstTk.trim_in ?? trimIn);
-      const firstRid = registerAsset(firstTk.path, firstTk.r2_url, Number(firstTk.source_duration || 5.0), 1, 0, "video");
+      const firstFullDur = Number(firstTk.source_duration || 5.0);
+      const { safeIn: firstTkIn, safeDur: firstClipDur } = clampTakeTiming(
+        firstTk.trim_in ?? trimIn,
+        editDur,
+        firstFullDur
+      );
+      const firstRid = registerAsset(
+        firstTk.path,
+        firstTk.r2_url,
+        firstFullDur,
+        1,
+        firstTk.has_audio ? 1 : 0,
+        "video"
+      );
+      spineDur = firstClipDur;
       const otherLines = takes.slice(1).map((tk) => {
-        const tkIn = Number(tk.trim_in ?? trimIn);
-        const rid = registerAsset(tk.path, tk.r2_url, Number(tk.source_duration || 5.0), 1, 0, "video");
-        return `              <asset-clip name="${xmlEscape(tk.name)}" ref="${rid}" start="${secToFcpTime(tkIn, fps)}" duration="${editDurStr}" format="r_fmt"/>`;
+        const tkFullDur = Number(tk.source_duration || 5.0);
+        const { safeIn: tkIn, safeDur: tkClipDur } = clampTakeTiming(
+          tk.trim_in ?? trimIn,
+          editDur,
+          tkFullDur
+        );
+        const rid = registerAsset(tk.path, tk.r2_url, tkFullDur, 1, tk.has_audio ? 1 : 0, "video");
+        return `              <asset-clip name="${xmlEscape(tk.name)}" ref="${rid}" start="${secToFcpTime(tkIn, fps)}" duration="${secToFcpTime(tkClipDur, fps)}" format="r_fmt"/>`;
       });
       spineItems.push({
         type: "audition",
         offsetStr,
-        firstOpenTag: `              <asset-clip name="${xmlEscape(firstTk.name)}" ref="${firstRid}" start="${secToFcpTime(firstTkIn, fps)}" duration="${editDurStr}" format="r_fmt"`,
+        firstOpenTag: `              <asset-clip name="${xmlEscape(firstTk.name)}" ref="${firstRid}" start="${secToFcpTime(firstTkIn, fps)}" duration="${secToFcpTime(firstClipDur, fps)}" format="r_fmt"`,
         otherLines,
         start: firstTkIn,
       });
     }
-    timelineCursor += editDur;
+
+    if (shot.ru_subtitle && String(shot.ru_subtitle).trim()) {
+      autoSubtitles.push({
+        start: timelineCursor + 0.15,
+        end: timelineCursor + Math.max(0.8, spineDur - 0.15),
+        text: String(shot.ru_subtitle).trim(),
+      });
+    }
+
+    timelineCursor += spineDur;
   });
 
   const anchorStart = spineItems[0]?.start || 0.0;
@@ -163,7 +202,7 @@ function compileFcpxmlInternal(cfg = {}) {
     );
   });
 
-  // 3. 俄语 Basic Title 字幕轨 (lane="1")
+  // 3. 俄语 Basic Title 字幕轨 (lane="1") — 严格遵循 Apple FCPXML DTD 子元素顺序：<text> -> <text-style-def> -> <adjust-transform>
   const subtitlesToUse = Array.isArray(cfg.subtitles) && cfg.subtitles.length > 0 ? cfg.subtitles : autoSubtitles;
   subtitlesToUse.forEach((sub, idx) => {
     const startSec = Number(sub.start || 0);
@@ -171,7 +210,7 @@ function compileFcpxmlInternal(cfg = {}) {
     const durSec = Math.max(0.5, endSec - startSec);
     const tsId = `ts_${idx + 1}`;
     connected.push(
-      `              <title name="RU_Sub_${idx + 1}" lane="1" offset="${secToFcpTime(anchorStart + startSec, fps)}" ref="r_title" duration="${secToFcpTime(durSec, fps)}" start="3600s"><adjust-transform position="0 -38"/><text><text-style ref="${tsId}">${xmlEscape(sub.text)}</text-style></text><text-style-def id="${tsId}"><text-style font="Georgia" fontSize="42" fontColor="0.96 0.92 0.87 1" alignment="center"/></text-style-def></title>`
+      `              <title name="RU_Sub_${idx + 1}" lane="1" offset="${secToFcpTime(anchorStart + startSec, fps)}" ref="r_title" duration="${secToFcpTime(durSec, fps)}" start="3600s"><text><text-style ref="${tsId}">${xmlEscape(sub.text)}</text-style></text><text-style-def id="${tsId}"><text-style font="Georgia" fontSize="42" fontColor="0.96 0.92 0.87 1" alignment="center"/></text-style-def><adjust-transform position="0 -38"/></title>`
     );
   });
 

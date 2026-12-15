@@ -324,7 +324,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
   let col0Y = 40;
   let modelNodeId = null;
   if (modelObj) {
-    modelNodeId = `node_model_${modelObj.code}`;
+    modelNodeId = `node_${pid}_model_${modelObj.code}`;
     nodes.push({
       id: modelNodeId,
       project_id: pid,
@@ -352,7 +352,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
 
   const skuNodeIds = [];
   pickedSkuRefs.forEach((asset) => {
-    const nid = `node_sku_${asset.id}`;
+    const nid = `node_${pid}_sku_${asset.id}`;
     skuNodeIds.push(nid);
     nodes.push({
       id: nid,
@@ -383,7 +383,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
       shotVars.find((v) => v.status === "locked") ||
       [...shotVars].sort((a, b) => b.version - a.version)[0];
     if (!chosen) return;
-    const nid = `node_master_${chosen.id}`;
+    const nid = `node_${pid}_master_${chosen.id}`;
     const node = {
       id: nid,
       project_id: pid,
@@ -416,7 +416,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
       : null;
     if (parentNode) {
       edges.push({
-        id: genId("edge"),
+        id: genId(`edge_${pid}`),
         project_id: pid,
         source_node_id: parentNode.id,
         target_node_id: node.id,
@@ -425,7 +425,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
       });
     } else if (modelNodeId) {
       edges.push({
-        id: genId("edge"),
+        id: genId(`edge_${pid}`),
         project_id: pid,
         source_node_id: modelNodeId,
         target_node_id: node.id,
@@ -454,7 +454,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
   if (videoJobs.length > 0) {
     videoJobs.forEach((job, idx) => {
       const pJson = safeParseJson(job.params_json, {});
-      const nid = `node_video_${job.id}`;
+      const nid = `node_${pid}_video_${job.id}`;
       const node = {
         id: nid,
         project_id: pid,
@@ -471,6 +471,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
           seed: job.seed ?? null,
           status: job.status,
           output_r2_url: job.output_r2_url || "",
+          job_ids: [job.id],
         },
       };
       nodes.push(node);
@@ -482,7 +483,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
         masterNodesByShotId.get(job.shot_id);
       if (srcMaster) {
         edges.push({
-          id: genId("edge"),
+          id: genId(`edge_${pid}`),
           project_id: pid,
           source_node_id: srcMaster.id,
           target_node_id: nid,
@@ -494,7 +495,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
         const endMaster = masterNodes.find((m) => m.variant.r2_url === pJson.end_image_url)?.node;
         if (endMaster) {
           edges.push({
-            id: genId("edge"),
+            id: genId(`edge_${pid}`),
             project_id: pid,
             source_node_id: endMaster.id,
             target_node_id: nid,
@@ -507,7 +508,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
   } else if (masterNodes.length > 0) {
     // 自动预置 2 个即点即用的语义视频草稿节点（单帧 I2V + 首尾帧 FLF / SKU 参考）
     const firstM = masterNodes[0];
-    const draft1Id = `node_video_draft_1`;
+    const draft1Id = `node_${pid}_video_draft_1`;
     nodes.push({
       id: draft1Id,
       project_id: pid,
@@ -525,11 +526,12 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
           "Subtle handheld 35mm cinema breathing motion in warm 3200K travertine vestibule.",
         seed: null,
         status: "DRAFT",
+        job_ids: [],
       },
     });
     videoNodeList.push({ node: nodes[nodes.length - 1] });
     edges.push({
-      id: genId("edge"),
+      id: genId(`edge_${pid}`),
       project_id: pid,
       source_node_id: firstM.node.id,
       target_node_id: draft1Id,
@@ -541,7 +543,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
     if (masterNodes.length >= 2) {
       const mStart = masterNodes[Math.min(2, masterNodes.length - 2)];
       const mEnd = masterNodes[masterNodes.length - 1];
-      const draft2Id = `node_video_draft_2`;
+      const draft2Id = `node_${pid}_video_draft_2`;
       nodes.push({
         id: draft2Id,
         project_id: pid,
@@ -559,11 +561,12 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
             "Smooth 50mm-to-35mm cinema transition from mirror poise to walnut door golden bokeh.",
           seed: null,
           status: "DRAFT",
+          job_ids: [],
         },
       });
       videoNodeList.push({ node: nodes[nodes.length - 1] });
       edges.push({
-        id: genId("edge"),
+        id: genId(`edge_${pid}`),
         project_id: pid,
         source_node_id: mStart.node.id,
         target_node_id: draft2Id,
@@ -572,7 +575,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
       });
       if (mEnd.node.id !== mStart.node.id) {
         edges.push({
-          id: genId("edge"),
+          id: genId(`edge_${pid}`),
           project_id: pid,
           source_node_id: mEnd.node.id,
           target_node_id: draft2Id,
@@ -591,7 +594,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
   const audioNodeList = [];
   if (audioJobs.length > 0) {
     audioJobs.forEach((aj, idx) => {
-      const nid = `node_audio_${aj.id}`;
+      const nid = `node_${pid}_audio_${aj.id}`;
       const node = {
         id: nid,
         project_id: pid,
@@ -605,6 +608,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
           prompt: aj.prompt || "",
           status: aj.status,
           output_r2_url: aj.output_r2_url || "",
+          job_ids: [aj.id],
         },
       };
       nodes.push(node);
@@ -614,7 +618,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
   } else {
     const firstRu = projShots.find((s) => s.ru_subtitle)?.ru_subtitle || "Тишина за секунду до выхода.";
     const draftAudio = {
-      id: "node_audio_draft_1",
+      id: `node_${pid}_audio_draft_1`,
       project_id: pid,
       node_type: "audio_clip",
       ref_id: "",
@@ -626,6 +630,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
         prompt: firstRu,
         duration: 4,
         status: "DRAFT",
+        job_ids: [],
       },
     };
     nodes.push(draftAudio);
@@ -634,7 +639,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
 
   // Col 4: FCP 多轨工程输出节点 (x = 1020)
   const fcpY = Math.max(120, Math.round((col2Y - 120) / 2));
-  const fcpId = `node_fcp_${pid}`;
+  const fcpId = `node_${pid}_fcp`;
   nodes.push({
     id: fcpId,
     project_id: pid,
@@ -650,7 +655,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
 
   videoNodeList.forEach((item, idx) => {
     edges.push({
-      id: genId("edge"),
+      id: genId(`edge_${pid}`),
       project_id: pid,
       source_node_id: item.node.id,
       target_node_id: fcpId,
@@ -661,7 +666,7 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
 
   audioNodeList.forEach((aNode, idx) => {
     edges.push({
-      id: genId("edge"),
+      id: genId(`edge_${pid}`),
       project_id: pid,
       source_node_id: aNode.id,
       target_node_id: fcpId,
@@ -783,12 +788,14 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs) {
 
   const firstEdge = incoming.find((e) => e.edge_type === "first_frame");
   const lastEdge = incoming.find((e) => e.edge_type === "last_frame");
-  const extendEdge = incoming.find((e) => e.edge_type === "extend_from");
+  const extendEdges = incoming.filter((e) => e.edge_type === "extend_from");
+  const extendEdge = extendEdges[0] || null;
   const refEdges = incoming.filter((e) => e.edge_type === "product_ref");
 
   const firstNode = firstEdge ? byId.get(firstEdge.source_node_id) : null;
   const lastNode = lastEdge ? byId.get(lastEdge.source_node_id) : null;
-  const extendNode = extendEdge ? byId.get(extendEdge.source_node_id) : null;
+  const extendNodes = extendEdges.map((e) => byId.get(e.source_node_id)).filter(Boolean);
+  const extendNode = extendNodes[0] || null;
   const refNodes = refEdges.map((e) => byId.get(e.source_node_id)).filter(Boolean);
 
   const firstInfo = firstNode ? resolveNodeLiveInfo(firstNode, projShots, projVars, projJobs) : null;
@@ -806,13 +813,15 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs) {
   let allowedModels = ["runway:gen4.5", "runway:gen4_turbo", "fal:kling-v3-pro", "fal:veo3.1-fast"];
   let lockedModel = false;
 
-  if (refNodes.length > 0) {
+  // 仅当同时接入源视频(extend_from)与 SKU 参考(product_ref)时才推断为 Aleph 2.0 换物模式；
+  // 否则保持由首尾帧决定 i2v / flf，并将 refNodes 作为辅助 skuRefs 挂载。
+  if (extendNodes.length > 0 && refNodes.length > 0) {
     mode = "aleph";
     modeTitle = "Aleph 2.0 真品换产品/换场景模式";
     badgeCls = "ws-badge-crimson";
     defaultModel = "runway:aleph2";
     allowedModels = ["runway:aleph2", "fal:kling-v3-pro", "runway:gen4.5"];
-  } else if (extendNode) {
+  } else if (extendNodes.length > 0) {
     mode = "extend";
     modeTitle = "尾帧无缝续写模式";
     badgeCls = "ws-badge-crimson";
@@ -821,13 +830,13 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs) {
     lockedModel = true;
   } else if (firstNode && lastNode) {
     mode = "flf";
-    modeTitle = "首尾帧衔接模式 (FLF)";
+    modeTitle = refNodes.length > 0 ? "首尾帧衔接模式 (FLF + SKU参考)" : "首尾帧衔接模式 (FLF)";
     badgeCls = "ws-badge-gold";
     defaultModel = "fal:veo3.1-flf";
     allowedModels = ["fal:veo3.1-flf", "runway:gen4.5", "runway:gen4_turbo", "fal:kling-v3-pro"];
   } else if (firstNode) {
     mode = "i2v";
-    modeTitle = "单帧 I2V 模式";
+    modeTitle = refNodes.length > 0 ? "单帧 I2V 模式 (+ SKU参考)" : "单帧 I2V 模式";
     badgeCls = "ws-badge-ok";
     defaultModel = "runway:gen4.5";
     allowedModels = ["runway:gen4.5", "runway:gen4_turbo", "fal:kling-v3-pro", "fal:veo3.1-fast"];
@@ -847,7 +856,9 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs) {
     firstNode,
     lastNode,
     extendNode,
+    extendNodes,
     refNodes,
+    skuRefs: refNodes,
     firstInfo,
     lastInfo,
     extendInfo,
@@ -907,11 +918,14 @@ function computeAutoLayout(gs, projShots) {
 
 async function persistGraph(activeProj, gs, silent = true) {
   if (!state.cloudMode) {
+    gs.unsaved = false;
+    gs.dirtyNodeIds?.clear();
     if (!silent) showToast("本地演示模式：画布拓扑已保存在当前会话", "info");
     return;
   }
   try {
-    await apiCall(`/projects/${encodeURIComponent(activeProj.id)}/graph`, "POST", {
+    const res = await apiCall(`/projects/${encodeURIComponent(activeProj.id)}/graph`, "POST", {
+      base_revision: Number(gs.revision || 1),
       nodes: gs.nodes.map((n) => ({
         id: n.id,
         project_id: activeProj.id,
@@ -932,15 +946,42 @@ async function persistGraph(activeProj, gs, silent = true) {
         sort_order: e.sort_order || i + 1,
       })),
     });
-    if (!silent) showToast("已保存视频节点画布拓扑至云端 D1", "success");
+    const nextRev = Number(res?.graph_revision || (Number(gs.revision || 1) + 1));
+    gs.revision = nextRev;
+    state.graphRevision = nextRev;
+    if (activeProj) activeProj.graph_revision = nextRev;
+    gs.dirtyNodeIds?.clear();
+    gs.unsaved = false;
+    gs.remoteUpdatePending = false;
+    state.remoteGraphNotice = "";
+    if (!silent) showToast(`已保存视频节点画布拓扑至云端 D1 (v${nextRev})`, "success");
   } catch (err) {
-    if (!silent) showToast(`画布拓扑保存失败: ${err.message}`, "error");
+    gs.unsaved = true;
+    const conflictData = err?.data || {};
+    const isConflict =
+      err?.status === 409 ||
+      conflictData.graph_revision != null ||
+      Array.isArray(conflictData.latest_nodes) ||
+      Array.isArray(conflictData.latest_edges);
+    if (isConflict) {
+      const srvRev = Number(conflictData.graph_revision || (Number(gs.revision || 1) + 1));
+      gs.revision = srvRev;
+      state.graphRevision = srvRev;
+      if (activeProj) activeProj.graph_revision = srvRev;
+      gs.remoteUpdatePending = true;
+      const msg = `画布已被另一端更新（v${srvRev}），请刷新或点击保存覆盖`;
+      state.remoteGraphNotice = msg;
+      showToast(msg, "error");
+    } else {
+      showToast(`画布拓扑保存失败: ${err.message}`, "error");
+    }
   }
 }
 
 function getOrInitGraphState(activeProj, projShots, projVars, projJobs) {
   const existing = state.graphState;
   if (existing && existing.projectId === activeProj.id) {
+    if (!existing.dirtyNodeIds) existing.dirtyNodeIds = new Set();
     return existing;
   }
   const initial = synthesizeInitialGraph(activeProj, projShots, projVars, projJobs);
@@ -960,6 +1001,11 @@ function getOrInitGraphState(activeProj, projShots, projVars, projJobs) {
     connectingFrom: null,
     loaded: !state.cloudMode,
     loading: false,
+    revision: Number(activeProj.graph_revision || state.graphRevision || 1),
+    draggingNodeId: null,
+    dirtyNodeIds: new Set(),
+    unsaved: false,
+    remoteUpdatePending: false,
   };
   return state.graphState;
 }
@@ -980,6 +1026,11 @@ export function renderVideoNodeGraph(hostEl, activeProj, projShots, projVars, pr
         if (state.graphState?.projectId !== activeProj.id) return;
         const srvNodes = Array.isArray(res?.nodes) ? res.nodes : [];
         const srvEdges = Array.isArray(res?.edges) ? res.edges : [];
+        if (res?.graph_revision != null) {
+          gs.revision = Number(res.graph_revision);
+          state.graphRevision = gs.revision;
+          if (activeProj) activeProj.graph_revision = gs.revision;
+        }
         if (srvNodes.length > 0) {
           gs.nodes = srvNodes.map((n) => normalizeServerNode(n, activeProj.id));
           gs.edges = srvEdges.map((e, i) => normalizeServerEdge(e, activeProj.id, i));
@@ -1009,7 +1060,7 @@ export function renderVideoNodeGraph(hostEl, activeProj, projShots, projVars, pr
       <!-- 顶部画布工具栏 + 语义连线图例 -->
       <div class="node-graph-toolbar">
         <div class="flex-row flex-wrap" style="gap:8px;">
-          <span class="ws-badge ws-badge-gold">✦ 连续性节点连线画布</span>
+          <span class="ws-badge ws-badge-gold">✦ 连续性节点连线画布 · v${Number(gs.revision || 1)}</span>
           <button type="button" class="ws-btn ws-btn-crimson ws-btn-sm" id="ngAddVideoBtn">+ 视频衔接节点</button>
           <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="ngAddAudioBtn">+ 音频轨节点</button>
           <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="ngAutoLayoutBtn">⊞ 一键自动布局</button>
@@ -1022,8 +1073,14 @@ export function renderVideoNodeGraph(hostEl, activeProj, projShots, projVars, pr
             <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" id="ngZoomInBtn" title="放大">+</button>
             <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" id="ngFitViewBtn">适配视图</button>
           </div>
-          <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="ngSaveGraphBtn">💾 保存画布拓扑</button>
+          <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="ngSaveGraphBtn">💾 保存画布拓扑${gs.unsaved ? " *" : ""}</button>
         </div>
+
+        ${
+          state.remoteGraphNotice
+            ? `<div class="ws-badge ws-badge-err" style="width:100%;padding:6px 10px;">⚠ ${escHtml(state.remoteGraphNotice)}</div>`
+            : ""
+        }
 
         <div class="ng-legend-strip">
           <span class="ng-legend-item">
@@ -1236,7 +1293,7 @@ function renderInspectorHtml(node, gs, activeProj, projShots, projVars, projJobs
             <li>母板 → 视频「首帧」：自动识别 <b>单帧 I2V</b></li>
             <li>母板 → 视频「首帧 + 尾帧」：自动切换 <b>FLF 首尾帧衔接</b></li>
             <li>视频 → 视频「续写源视频」：自动锁定 <b>尾帧续写</b></li>
-            <li>SKU 参考 → 视频「SKU换物参考」：自动匹配 <b>Aleph 2.0</b></li>
+            <li>视频「续写源视频」+ SKU 参考「SKU换物参考」：自动匹配 <b>Aleph 2.0 换物</b>（仅配母板时作 SKU 辅助参考）</li>
             <li>视频 / 音频 → FCP 导出节点：按序入列 <b>FCPXML 多轨工程</b></li>
           </ul>
         </div>
@@ -1288,9 +1345,9 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
     "Subtle 50mm cinema push-in, warm 3200K travertine lighting, poised European arthouse atmosphere.";
 
   const shootoutEnabled = Boolean(cfg.shootout);
-  const shootoutCandidates = Object.keys(VIDEO_MODEL_CATALOG).filter(
-    (k) => k !== activeModel && (sem.mode === "flf" ? ["fal:veo3.1-flf", "fal:kling-v3-pro", "runway:gen4.5", "runway:gen4_turbo"].includes(k) : true)
-  );
+  const flfWhitelist = ["fal:veo3.1-flf", "runway:gen4.5", "runway:gen4_turbo", "fal:kling-v3-pro"];
+  const candidatePool = sem.mode === "flf" ? flfWhitelist : sem.allowedModels;
+  const shootoutCandidates = candidatePool.filter((k) => k !== activeModel);
   const shootoutModel =
     cfg.shootout_model && shootoutCandidates.includes(cfg.shootout_model)
       ? cfg.shootout_model
@@ -1863,7 +1920,7 @@ function bindGraphInteractions(hostEl, activeProj, projShots, projVars, projJobs
   // ==================== 工具栏动作 ====================
   hostEl.querySelector("#ngAddVideoBtn")?.addEventListener("click", async () => {
     const existingVids = gs.nodes.filter((n) => n.node_type === "video_clip");
-    const newId = genId("node_vid");
+    const newId = genId(`node_${activeProj.id}_vid`);
     const newNode = {
       id: newId,
       project_id: activeProj.id,
@@ -1879,19 +1936,22 @@ function bindGraphInteractions(hostEl, activeProj, projShots, projVars, projJobs
         prompt: "",
         seed: null,
         status: "DRAFT",
+        job_ids: [],
       },
     };
     gs.nodes.push(newNode);
     gs.selectedNodeId = newId;
+    gs.unsaved = true;
     rerender();
     await persistGraph(activeProj, gs, true);
+    rerender();
     showToast("已新增视频衔接节点，请从母板或视频输出端口拖线接入", "success");
   });
 
   hostEl.querySelector("#ngAddAudioBtn")?.addEventListener("click", async () => {
     const existingVids = gs.nodes.filter((n) => n.node_type === "video_clip");
     const existingAud = gs.nodes.filter((n) => n.node_type === "audio_clip");
-    const newId = genId("node_aud");
+    const newId = genId(`node_${activeProj.id}_aud`);
     const newNode = {
       id: newId,
       project_id: activeProj.id,
@@ -1905,24 +1965,30 @@ function bindGraphInteractions(hostEl, activeProj, projShots, projVars, projJobs
         prompt: "",
         duration: 4,
         status: "DRAFT",
+        job_ids: [],
       },
     };
     gs.nodes.push(newNode);
     gs.selectedNodeId = newId;
+    gs.unsaved = true;
     rerender();
     await persistGraph(activeProj, gs, true);
+    rerender();
     showToast("已新增音频轨节点（支持俄语旁白 / Foley 拟音）", "success");
   });
 
   hostEl.querySelector("#ngAutoLayoutBtn")?.addEventListener("click", async () => {
     computeAutoLayout(gs, projShots);
     fitGraphToView(hostEl, gs);
+    gs.unsaved = true;
     rerender();
     await persistGraph(activeProj, gs, false);
+    rerender();
   });
 
   hostEl.querySelector("#ngSaveGraphBtn")?.addEventListener("click", async () => {
     await persistGraph(activeProj, gs, false);
+    rerender();
   });
 
   hostEl.querySelector("#ngZoomOutBtn")?.addEventListener("click", () => {
@@ -2022,6 +2088,7 @@ function bindGraphInteractions(hostEl, activeProj, projShots, projVars, projJobs
       const nodeEl = hostEl.querySelector(`.graph-node[data-node-id="${CSS.escape(nodeId)}"]`);
       if (!node || !nodeEl) return;
 
+      gs.draggingNodeId = node.id;
       const startX = e.clientX;
       const startY = e.clientY;
       const origX = node.pos_x;
@@ -2031,7 +2098,11 @@ function bindGraphInteractions(hostEl, activeProj, projShots, projVars, projJobs
       const onMove = (ev) => {
         const dx = (ev.clientX - startX) / (gs.zoom || 1);
         const dy = (ev.clientY - startY) / (gs.zoom || 1);
-        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+          moved = true;
+          gs.dirtyNodeIds.add(node.id);
+          gs.unsaved = true;
+        }
         node.pos_x = Math.round(origX + dx);
         node.pos_y = Math.round(origY + dy);
         nodeEl.style.left = `${node.pos_x}px`;
@@ -2043,10 +2114,16 @@ function bindGraphInteractions(hostEl, activeProj, projShots, projVars, projJobs
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
+        gs.draggingNodeId = null;
         gs.selectedNodeId = nodeId;
+        if (moved) {
+          gs.dirtyNodeIds.add(node.id);
+          gs.unsaved = true;
+        }
         rerender();
         if (moved && state.cloudMode) {
           await persistGraph(activeProj, gs, true);
+          rerender();
         }
       };
 
@@ -2147,7 +2224,7 @@ function bindGraphInteractions(hostEl, activeProj, projShots, projVars, projJobs
         ).length;
 
         gs.edges.push({
-          id: genId("edge"),
+          id: genId(`edge_${activeProj.id}`),
           project_id: activeProj.id,
           source_node_id: srcNode.id,
           target_node_id: tgtNode.id,
@@ -2157,8 +2234,10 @@ function bindGraphInteractions(hostEl, activeProj, projShots, projVars, projJobs
 
         // 选中目标节点，立即展示自动推断结果
         gs.selectedNodeId = tgtNode.id;
+        gs.unsaved = true;
         rerender();
         await persistGraph(activeProj, gs, true);
+        rerender();
         showToast(`已建立语义连线：${EDGE_STYLE_META[edgeType]?.label || edgeType}`, "success");
       };
 
@@ -2176,8 +2255,10 @@ function bindGraphInteractions(hostEl, activeProj, projShots, projVars, projJobs
     const target = gs.edges.find((ed) => ed.id === edgeId);
     if (!target) return;
     gs.edges = gs.edges.filter((ed) => ed.id !== edgeId);
+    gs.unsaved = true;
     rerender();
     await persistGraph(activeProj, gs, true);
+    rerender();
     showToast(`已断开连线：${EDGE_STYLE_META[target.edge_type]?.label || target.edge_type}`, "info");
   });
 
@@ -2241,6 +2322,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
 
     hostEl.querySelector("#ngVidPromptInput")?.addEventListener("input", (e) => {
       node.config.prompt = e.target.value;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
     });
 
     hostEl.querySelector("#ngVidSeedInput")?.addEventListener("input", (e) => {
@@ -2254,6 +2337,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       if (!sel || !box || !sel.value) return showToast("请先在下拉框选择一条望舒预设词", "info");
       box.value = box.value.trim() ? `${box.value.trim()} ${sel.value}` : sel.value;
       node.config.prompt = box.value;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
       sel.value = "";
       showToast("已追加望舒预设词至运镜提示词", "success");
     });
@@ -2306,8 +2391,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       const shootout = Boolean(hostEl.querySelector("#ngShootoutToggle")?.checked) && !sem.lockedModel;
       const secondModel = shootout ? hostEl.querySelector("#ngShootoutModelSelect")?.value || "fal:kling-v3-pro" : "";
 
-      if (sem.mode === "extend" && !sem.extendInfo?.r2Url) {
-        return showToast("续写源视频节点尚未产出 R2 MP4 成片，请先完成上游视频生成", "error");
+      if ((sem.mode === "extend" || sem.mode === "aleph") && !sem.extendInfo?.r2Url) {
+        return showToast("续写/换物源视频节点尚未产出 R2 MP4 成片，请先完成上游视频生成", "error");
       }
 
       const cost1 = estimateModelCostUsd(model, duration);
@@ -2341,17 +2426,18 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         const imageUrls = [firstUrl, ...skuRefUrls].filter(Boolean);
         const aspectRatio = activeProj.aspect_ratio || "9:16";
 
-        const submitOne = async (targetModel) => {
-          const mustUseGenerate =
-            targetModel === "fal:flux3-extend" ||
-            targetModel === "fal:veo3.1-flf" ||
-            shootout ||
-            !firstVarId;
+        const shootoutProviders = shootout && secondModel && secondModel !== model ? [model, secondModel] : undefined;
+        const mustUseGenerate =
+          model === "fal:flux3-extend" ||
+          model === "fal:veo3.1-flf" ||
+          secondModel === "fal:veo3.1-flf" ||
+          !firstVarId;
 
-          if (!mustUseGenerate) {
-            return apiCall("/video", "POST", {
+        const res = !mustUseGenerate
+          ? await apiCall("/video", "POST", {
               variant_id: firstVarId,
-              model: targetModel,
+              model,
+              shootout_providers: shootoutProviders,
               motion_prompt: prompt,
               duration,
               ratio: aspectRatio,
@@ -2361,30 +2447,37 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
               shot_id: shotId,
               project_id: activeProj.id,
               sku_ref_urls: skuRefUrls,
+            })
+          : await apiCall("/generate", "POST", {
+              provider_id: model,
+              shootout_providers: shootoutProviders,
+              project_id: activeProj.id,
+              sku_id: activeProj.sku_id || "WS-LIP-001",
+              shot_id: shotId,
+              source_variant_id: firstVarId || undefined,
+              image_urls: imageUrls,
+              end_image_url: lastUrl,
+              source_video_url: srcVideoUrl,
+              prompt,
+              duration,
+              aspect_ratio: aspectRatio,
+              seed,
             });
-          }
 
-          return apiCall("/generate", "POST", {
-            provider_id: targetModel,
-            project_id: activeProj.id,
-            sku_id: activeProj.sku_id || "WS-LIP-001",
-            shot_id: shotId,
-            source_variant_id: firstVarId || undefined,
-            image_urls: imageUrls,
-            end_image_url: lastUrl,
-            source_video_url: srcVideoUrl,
-            prompt,
-            duration,
-            aspect_ratio: aspectRatio,
-            seed,
-          });
-        };
+        const newJobIds = [
+          ...(Array.isArray(res?.job_ids) ? res.job_ids : []),
+          ...(Array.isArray(res?.jobs) ? res.jobs.map((j) => j.jobId || j.id) : []),
+          res?.job_id,
+        ].filter((id, idx, arr) => Boolean(id) && arr.indexOf(id) === idx);
 
-        const results = shootout
-          ? await Promise.all([submitOne(model), submitOne(secondModel)])
-          : [await submitOne(model)];
+        const prevJobIds = Array.isArray(node.config?.job_ids) ? node.config.job_ids : [];
+        const mergedJobIds = [...prevJobIds];
+        if (node.ref_id && !mergedJobIds.includes(node.ref_id)) mergedJobIds.push(node.ref_id);
+        for (const jid of newJobIds) {
+          if (!mergedJobIds.includes(jid)) mergedJobIds.push(jid);
+        }
 
-        const primaryJobId = results[0]?.job_id || results[0]?.job_ids?.[0] || "";
+        const primaryJobId = newJobIds[0] || "";
         if (primaryJobId) {
           node.ref_id = primaryJobId;
         }
@@ -2395,12 +2488,15 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
           duration,
           prompt,
           seed: seed ?? null,
+          shootout,
+          shootout_model: secondModel || node.config?.shootout_model || "",
           status: "QUEUED",
+          job_ids: mergedJobIds,
         };
         await persistGraph(activeProj, gs, true);
 
         showToast(
-          shootout
+          shootoutProviders
             ? `已并发提交双模型盲测（${model} vs ${secondModel}），正在后台出片`
             : `已按「${sem.modeTitle}」提交至 ${model} 队列`,
           "success"
@@ -2425,6 +2521,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
     });
     hostEl.querySelector("#ngAudioTextInput")?.addEventListener("input", (e) => {
       node.config.prompt = e.target.value;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
     });
     hostEl.querySelector("#ngAudioDurInput")?.addEventListener("change", (e) => {
       node.config.duration = Number(e.target.value) || 4;
@@ -2435,6 +2533,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         if (box) {
           box.value = btn.dataset.ngAudioSample;
           node.config.prompt = box.value;
+          gs.dirtyNodeIds.add(node.id);
+          gs.unsaved = true;
         }
       });
     });
@@ -2476,9 +2576,26 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
           prompt: text,
           duration: dur,
         });
-        const jobId = res?.job_ids?.[0] || res?.job_id || "";
+        const newJobIds = [
+          ...(Array.isArray(res?.job_ids) ? res.job_ids : []),
+          res?.job_id,
+        ].filter((id, idx, arr) => Boolean(id) && arr.indexOf(id) === idx);
+        const prevJobIds = Array.isArray(node.config?.job_ids) ? node.config.job_ids : [];
+        const mergedJobIds = [...prevJobIds];
+        if (node.ref_id && !mergedJobIds.includes(node.ref_id)) mergedJobIds.push(node.ref_id);
+        for (const jid of newJobIds) {
+          if (!mergedJobIds.includes(jid)) mergedJobIds.push(jid);
+        }
+        const jobId = newJobIds[0] || "";
         if (jobId) node.ref_id = jobId;
-        node.config = { ...node.config, engine: providerId, prompt: text, duration: dur, status: "SUCCEEDED" };
+        node.config = {
+          ...node.config,
+          engine: providerId,
+          prompt: text,
+          duration: dur,
+          status: "SUCCEEDED",
+          job_ids: mergedJobIds,
+        };
         await persistGraph(activeProj, gs, true);
         showToast("音频已生成归档 R2，并挂载至 FCP 音轨", "success");
         await refreshWorkspace(activeProj.id);
@@ -2596,7 +2713,13 @@ export function focusGraphTarget(targetId, detail = {}) {
       (n) =>
         n.id === cid ||
         n.ref_id === cid ||
-        (n.ref_id && (cid === `node_var_${n.ref_id}` || cid === `node_master_${n.ref_id}` || cid === `node_job_${n.ref_id}`))
+        (Array.isArray(n.config?.job_ids) && n.config.job_ids.includes(cid)) ||
+        (n.ref_id &&
+          (cid === `node_var_${n.ref_id}` ||
+            cid === `node_master_${n.ref_id}` ||
+            cid === `node_job_${n.ref_id}` ||
+            cid === `node_${gs.projectId}_master_${n.ref_id}` ||
+            cid === `node_${gs.projectId}_video_${n.ref_id}`))
     );
     if (foundNode) break;
   }
@@ -2641,15 +2764,37 @@ export function focusGraphTarget(targetId, detail = {}) {
 }
 
 /**
- * Live 实时同步增量合并后端最新节点与连线（保留当前视角缩放、平移与选中状态，并标记新变更节点脉冲亮起）
+ * Live 实时同步增量合并后端最新节点与连线（保留当前视角缩放、平移、选中状态，
+ * 并在拖拽期间跳过覆盖、对 dirtyNodeIds 严格保留本地位置与未保存 Prompt 草稿）
  */
-export function applyLiveGraphSnapshot(activeProj, srvNodes, srvEdges) {
+export function applyLiveGraphSnapshot(activeProj, srvNodes, srvEdges, srvRevision) {
   if (!activeProj || !Array.isArray(srvNodes) || srvNodes.length === 0) return [];
   const gs = state.graphState;
   if (!gs || gs.projectId !== activeProj.id) return [];
 
+  if (gs.draggingNodeId) {
+    gs.remoteUpdatePending = true;
+    return [];
+  }
+
+  const localById = new Map(gs.nodes.map((n) => [n.id, n]));
   const prevById = new Map(gs.nodes.map((n) => [n.id, JSON.stringify(n.config || {}) + "|" + n.label]));
-  const nextNodes = srvNodes.map((n) => normalizeServerNode(n, activeProj.id));
+  const dirtyIds = gs.dirtyNodeIds instanceof Set ? gs.dirtyNodeIds : new Set();
+
+  const nextNodes = srvNodes.map((raw) => {
+    const n = normalizeServerNode(raw, activeProj.id);
+    if (dirtyIds.has(n.id)) {
+      const local = localById.get(n.id);
+      if (local) {
+        n.pos_x = local.pos_x;
+        n.pos_y = local.pos_y;
+        if (local.config && Object.prototype.hasOwnProperty.call(local.config, "prompt")) {
+          n.config = { ...(n.config || {}), prompt: local.config.prompt };
+        }
+      }
+    }
+    return n;
+  });
   const nextEdges = (Array.isArray(srvEdges) ? srvEdges : []).map((e, i) => normalizeServerEdge(e, activeProj.id, i));
 
   const changedIds = [];
@@ -2663,6 +2808,12 @@ export function applyLiveGraphSnapshot(activeProj, srvNodes, srvEdges) {
   gs.nodes = nextNodes;
   gs.edges = nextEdges;
   gs.loaded = true;
+  gs.remoteUpdatePending = false;
+  if (srvRevision != null && Number.isFinite(Number(srvRevision))) {
+    gs.revision = Math.max(Number(gs.revision || 1), Number(srvRevision));
+    state.graphRevision = gs.revision;
+    if (activeProj) activeProj.graph_revision = gs.revision;
+  }
   if (!gs.nodes.some((n) => n.id === gs.selectedNodeId)) {
     gs.selectedNodeId = gs.nodes.find((n) => n.node_type === "video_clip")?.id || gs.nodes[0]?.id || null;
   }

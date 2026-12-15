@@ -1,12 +1,12 @@
 /**
- * 望舒 WangShu Creative OS v3.1 — 离线/静态预览完整种子数据
+ * 望舒 WangShu Creative OS v3.2 — 离线/静态预览完整种子数据
  * 当检测到 /api/health 可用时自动切换至真实 Cloudflare D1 + R2 云端数据库。
  */
 
 export const DEMO_USERS = {
-  chris: { pass: "wangshu2026", role: "主理人" },
-  director: { pass: "mila2026", role: "视觉导演" },
-  editor: { pass: "fcp2026", role: "FCP后期" },
+  chris: { pass: "demo", role: "主理人（离线演示）" },
+  director: { pass: "demo", role: "视觉导演（离线演示）" },
+  editor: { pass: "demo", role: "FCP后期（离线演示）" },
 };
 
 const R2 = "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev";

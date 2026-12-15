@@ -90,10 +90,9 @@ export function switchWorkspaceTab(tabName) {
     btn.classList.toggle("active", btn.dataset.tab === tabName);
   });
 
+  renderAll();
   if (tabName === "assets" && !state.assetsOverview) {
-    loadAssetsOverview();
-  } else {
-    renderAll();
+    loadAssetsOverview().catch(() => {});
   }
 }
 
@@ -138,7 +137,7 @@ async function handleLogin(username, password) {
 
   const matched = DEMO_USERS[uTrim];
   if (!matched || matched.pass !== password) {
-    errEl.textContent = "用户名或密码错误（默认账号：chris / wangshu2026）";
+    errEl.textContent = "用户名或密码错误，请核对账号凭据";
     errEl.classList.remove("hidden");
     return;
   }
@@ -324,9 +323,25 @@ function populateDrawer(variantId) {
 async function setVariantStatus(variantId, status) {
   const target = state.variants.find((v) => v.id === variantId);
   if (!target) return;
+
+  const payload = { variant_id: variantId, status };
+  if (status === "locked" && target.qc_status === "black_frame") {
+    const reason = window.prompt("⚠ 该素材被 QC 哨兵判定为黑帧嫌疑，若确认强制选用请输入原因：");
+    if (!reason || !reason.trim()) {
+      showToast("已取消锁定黑帧嫌疑素材（需填写强制选用原因）", "info");
+      return;
+    }
+    payload.force_override = true;
+    payload.override_reason = reason.trim();
+  }
+
   if (state.cloudMode) {
-    await apiCall("/variants/status", "POST", { variant_id: variantId, status });
-    await refreshWorkspace();
+    try {
+      await apiCall("/variants/status", "POST", payload);
+      await refreshWorkspace();
+    } catch (err) {
+      return showToast(err.message || "更新母板状态失败", "error");
+    }
   } else {
     if (status === "locked") {
       state.variants.forEach((v) => {
@@ -427,7 +442,11 @@ async function openFcpxmlModal() {
   const totalTakes = (cfg.shots || []).reduce((s, sh) => s + (sh.takes?.length || 0), 0);
   const summaryEl = document.getElementById("fcpManifestSummary");
   if (summaryEl) {
+    const demoWarnHtml = !state.cloudMode
+      ? `<div style="margin-bottom:8px;"><span class="ws-badge ws-badge-warn">⚠ 演示占位模式：请接入云端后导出真实 FCPXML</span></div>`
+      : "";
     summaryEl.innerHTML = `
+      ${demoWarnHtml}
       <div class="flex-row flex-wrap" style="gap:12px;">
         <span class="ws-badge ws-badge-gold">分镜数：${(cfg.shots || []).length}</span>
         <span class="ws-badge ws-badge-ok">入选主 Take + 试演集：${totalTakes} 段</span>
@@ -442,8 +461,31 @@ async function openFcpxmlModal() {
   document.getElementById("jsonModalDesc").textContent =
     "自动将 primary Take 置主轨、audition 编入 <audition> 试演集，挂载 ElevenLabs 俄语配音/Foley 音效 (lane=-1/-2)、俄语 Basic Title 字幕 (lane=1) 及透明 WANGSHU 金标层 (lane=2)。";
   document.getElementById("jsonModalTextarea").value = JSON.stringify(cfg, null, 2);
-  document.getElementById("fcpZipProgress")?.classList.add("hidden");
+  const progEl = document.getElementById("fcpZipProgress");
+  if (progEl) {
+    progEl.className = "hidden ws-badge ws-badge-gold";
+    progEl.style.padding = "8px 12px";
+    progEl.style.width = "100%";
+  }
   document.getElementById("jsonModal").classList.remove("hidden");
+}
+
+function downloadFcpManifestLinks(pid, manifest) {
+  const lines = [
+    `# WangShu Creative OS — FCP 媒体直链清单 (${pid})`,
+    `# 将以下文件下载至 media/ 目录即可与 ${pid}_WangShu_FCP.fcpxml 自动对齐`,
+    "",
+    ...manifest.map((item) => `${item.media_path || `media/${item.filename}`}\t${item.r2_url}`),
+  ];
+  const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+  const dlUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = dlUrl;
+  a.download = `${pid}_media_manifest_links.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(dlUrl);
 }
 
 async function downloadFcpOfflineZip() {
@@ -454,8 +496,15 @@ async function downloadFcpOfflineZip() {
   const { pid, manifest } = latestFcpExportConfig;
   const progEl = document.getElementById("fcpZipProgress");
   const btn = document.getElementById("downloadFcpZipBtn");
+  const MAX_ZIP_BYTES = 200 * 1024 * 1024;
   btn.disabled = true;
-  progEl.classList.remove("hidden");
+  progEl.className = "ws-badge ws-badge-gold";
+  progEl.style.display = "";
+  progEl.style.flexDirection = "";
+  progEl.style.alignItems = "";
+  progEl.style.gap = "";
+  progEl.style.padding = "8px 12px";
+  progEl.style.width = "100%";
 
   try {
     const zip = new window.JSZip();
@@ -477,19 +526,73 @@ async function downloadFcpOfflineZip() {
     const mediaFolder = zip.folder("media");
 
     let fetchedCount = 0;
+    let totalBytes = 0;
+    let memoryLimitConfirmed = false;
     const failedFiles = [];
     for (let i = 0; i < manifest.length; i++) {
       const item = manifest[i];
-      progEl.textContent = `2/3 正在通过同源 R2 代理拉取离线媒体 (${i + 1}/${manifest.length}): ${item.filename}`;
+      const mbStr = (totalBytes / (1024 * 1024)).toFixed(1);
+      progEl.textContent = `2/3 正在通过同源 R2 代理拉取离线媒体 (${i + 1}/${manifest.length} · 已拉取 ${mbStr} MB): ${item.filename}`;
       try {
         const res = await fetch(toCanvasSafeUrl(item.r2_url));
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
+        totalBytes += Number(blob.size || 0);
+
+        if (totalBytes > MAX_ZIP_BYTES && !memoryLimitConfirmed) {
+          const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
+          const proceed = window.confirm(
+            `⚠ 已下载媒体总体积达到 ${totalMb} MB，超过浏览器 200 MB 安全内存上限，继续在浏览器内打包 ZIP 可能导致页面崩溃。\n\n建议点击「取消」暂停打包，直接下载 .fcpxml 时间轴与 R2 媒体直链清单；若需强行继续请点击「确定」。`
+          );
+          if (!proceed) {
+            progEl.className = "ws-badge ws-badge-warn";
+            progEl.style.display = "flex";
+            progEl.style.flexDirection = "column";
+            progEl.style.alignItems = "flex-start";
+            progEl.style.gap = "8px";
+            progEl.innerHTML = `
+              <div>⚠ 媒体总体积已达 ${escHtml(totalMb)} MB（超过 200 MB 浏览器内存保护阈值），已暂停 ZIP 打包。建议直接下载 .fcpxml 与媒体直链清单：</div>
+              <div class="flex-row flex-wrap" style="gap:8px;">
+                <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" id="fcpFallbackXmlBtn">直接下载 .fcpxml</button>
+                <button type="button" class="ws-btn ws-btn-sm ws-btn-gold" id="fcpFallbackLinksBtn">下载媒体直链清单 (.txt)</button>
+              </div>
+            `;
+            progEl.querySelector("#fcpFallbackXmlBtn")?.addEventListener("click", () => {
+              document.getElementById("downloadFcpxmlBtn")?.click();
+            });
+            progEl.querySelector("#fcpFallbackLinksBtn")?.addEventListener("click", () => {
+              downloadFcpManifestLinks(pid, manifest);
+            });
+            showToast("媒体体积超过 200 MB 浏览器内存上限，已暂停 ZIP 打包", "error");
+            return;
+          }
+          memoryLimitConfirmed = true;
+        }
+
         mediaFolder.file(item.filename, blob);
         fetchedCount++;
       } catch (e) {
         failedFiles.push(`${item.filename} (${e.message})`);
       }
+    }
+
+    if (failedFiles.length > 0) {
+      progEl.className = "ws-badge ws-badge-err";
+      progEl.style.display = "flex";
+      progEl.style.flexDirection = "column";
+      progEl.style.alignItems = "flex-start";
+      progEl.style.gap = "8px";
+      progEl.innerHTML = `
+        <div>⚠ 部分媒资下载失败（${failedFiles.length}/${manifest.length}），工程包不完整：${escHtml(failedFiles.join("、"))}</div>
+        <div class="flex-row flex-wrap" style="gap:8px;">
+          <button type="button" class="ws-btn ws-btn-sm ws-btn-crimson" id="retryFcpZipBtn">重试打包</button>
+          <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" id="fcpErrManifestBtn">下载媒体直链清单</button>
+        </div>
+      `;
+      progEl.querySelector("#retryFcpZipBtn")?.addEventListener("click", () => downloadFcpOfflineZip());
+      progEl.querySelector("#fcpErrManifestBtn")?.addEventListener("click", () => downloadFcpManifestLinks(pid, manifest));
+      showToast("部分媒资下载失败，工程包不完整，请重试", "error");
+      return;
     }
 
     zip.file(
@@ -499,7 +602,7 @@ async function downloadFcpOfflineZip() {
         `项目编号: ${pid}`,
         `打包时间: ${new Date().toISOString()}`,
         `使用方法: 解压后直接双击 ${xmlFilename} 导入 Final Cut Pro，media/ 目录相对路径已严格对齐，零路径重连。`,
-        failedFiles.length ? `\n未拉取到的媒体文件:\n- ${failedFiles.join("\n- ")}` : `\n全部 ${fetchedCount} 个媒体文件已完整打包。`,
+        `\n全部 ${fetchedCount} 个媒体文件已完整打包。`,
       ].join("\n")
     );
 
@@ -514,9 +617,11 @@ async function downloadFcpOfflineZip() {
     a.remove();
     URL.revokeObjectURL(dlUrl);
 
-    progEl.textContent = `✓ 已打包完成（含 .fcpxml + ${fetchedCount} 个离线媒体文件）`;
+    progEl.className = "ws-badge ws-badge-ok";
+    progEl.textContent = `✓ 已打包完成（含 .fcpxml + ${fetchedCount} 个离线媒体文件，共 ${(totalBytes / (1024 * 1024)).toFixed(1)} MB）`;
     showToast(`FCP 离线工程包 ZIP 已就绪（含 ${fetchedCount} 个媒体文件）`, "success");
   } catch (err) {
+    progEl.className = "ws-badge ws-badge-err";
     progEl.textContent = `❌ 打包失败: ${err.message}`;
     showToast(`打包 ZIP 失败: ${err.message}`, "error");
   } finally {
@@ -537,8 +642,10 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   document.querySelectorAll(".quick-acct").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.getElementById("loginUser").value = btn.dataset.quickUser;
-      document.getElementById("loginPass").value = btn.dataset.quickPass;
+      document.getElementById("loginUser").value = btn.dataset.quickUser || "";
+      const passEl = document.getElementById("loginPass");
+      passEl.value = "";
+      passEl.focus();
     });
   });
 

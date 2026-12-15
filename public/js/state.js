@@ -22,6 +22,7 @@ export const state = {
   // 主工作台核心数据
   skus: [],
   skuAssets: [],
+  sceneAssets: [],
   projects: [],
   shots: [],
   variants: [],
@@ -235,6 +236,7 @@ export function loadLocalDemoStore() {
 
   state.skus = base.skus || INITIAL_SEED.skus;
   state.skuAssets = base.skuAssets || INITIAL_SEED.skuAssets;
+  state.sceneAssets = base.sceneAssets || INITIAL_SEED.sceneAssets || [];
   state.projects = base.projects || INITIAL_SEED.projects;
   state.shots = base.shots || INITIAL_SEED.shots;
   state.variants = base.variants || INITIAL_SEED.variants;
@@ -252,6 +254,7 @@ export function saveLocalDemoStore() {
   safeSetStorage("ws_creative_os_demo_v31", JSON.stringify({
     skus: state.skus,
     skuAssets: state.skuAssets,
+    sceneAssets: state.sceneAssets,
     projects: state.projects,
     shots: state.shots,
     variants: state.variants,
@@ -305,6 +308,7 @@ export async function refreshWorkspace(targetProjectId = "") {
     const data = await apiCall(`/bootstrap?${qs.toString()}`);
     state.skus = data.skus || [];
     state.skuAssets = data.skuAssets || [];
+    state.sceneAssets = data.sceneAssets || [];
     state.projects = data.projects || [];
     state.activeProjectId = data.activeProjectId;
     state.shots = data.shots || [];

@@ -1182,7 +1182,7 @@ export async function onRequest(context) {
       null;
     const activeId = activeProject?.id || "B02-B2_v3";
 
-    const [shots, variants, comments, jobs, models, ciReports, notionAssetCount, r2Count, presets, costSummary, activityLogs, maxSeqRow] = await Promise.all([
+    const [shots, variants, comments, jobs, models, ciReports, notionAssetCount, r2Count, presets, costSummary, activityLogs, maxSeqRow, sceneR2Rows, sceneNotionRows] = await Promise.all([
       env.DB.prepare("SELECT * FROM shots WHERE project_id=? ORDER BY sort_order ASC").bind(activeId).all().then((r) => r.results || []),
       env.DB.prepare("SELECT * FROM variants WHERE project_id=? ORDER BY version ASC").bind(activeId).all().then((r) => r.results || []),
       env.DB.prepare("SELECT * FROM comments WHERE project_id=? ORDER BY created_at ASC").bind(activeId).all().then((r) => r.results || []),
@@ -1195,7 +1195,49 @@ export async function onRequest(context) {
       computeCostSummary(env, activeId),
       env.DB.prepare("SELECT * FROM activity_logs WHERE project_id=? ORDER BY seq DESC LIMIT 60").bind(activeId).all().then((r) => r.results || []).catch(() => []),
       env.DB.prepare("SELECT COALESCE(MAX(seq), 0) AS ms FROM activity_logs WHERE project_id=?").bind(activeId).first().catch(() => ({ ms: 0 })),
+      env.DB.prepare("SELECT r2_key, r2_url, display_title, review_status, qc_status FROM r2_objects WHERE r2_key LIKE 'scenes/%' AND COALESCE(is_missing,0)=0 ORDER BY r2_key ASC").all().then((r) => r.results || []).catch(() => []),
+      env.DB.prepare("SELECT id, title, asset_type, review_status, r2_url FROM notion_assets WHERE asset_type LIKE '%场景%' AND r2_url LIKE 'http%' ORDER BY updated_at DESC").all().then((r) => r.results || []).catch(() => []),
     ]);
+
+    const seenSceneUrls = new Set();
+    const sceneAssets = [];
+    for (const row of sceneR2Rows) {
+      const k = String(row.r2_key || "");
+      const u = String(row.r2_url || "").trim();
+      if (!u || seenSceneUrls.has(u) || row.qc_status === "black_frame") continue;
+      if (!/\.(png|jpe?g|webp)$/i.test(k) || k.includes("_README") || k.includes("/trash/")) continue;
+      seenSceneUrls.add(u);
+      const segs = k.split("/");
+      const folder = segs[1] || "SCN-01";
+      const sceneCode = (folder.match(/^(SCN-\d+)/i) || [null, folder])[1].toUpperCase();
+      const baseName = (segs[segs.length - 1] || k).replace(/^\d{8}_\d{6}_/, "").replace(/\.[a-z0-9]+$/i, "");
+      sceneAssets.push({
+        id: k,
+        scene_code: sceneCode,
+        folder,
+        r2_key: k,
+        r2_url: u,
+        title: row.display_title || baseName,
+        review_status: row.review_status || "已通过",
+      });
+    }
+    for (const row of sceneNotionRows) {
+      const u = String(row.r2_url || "").trim();
+      if (!u || seenSceneUrls.has(u)) continue;
+      const st = String(row.review_status || "");
+      if (st && /淘汰|驳回|作废/.test(st)) continue;
+      seenSceneUrls.add(u);
+      const m = String(row.title || "").match(/(SCN-\d+)/i);
+      sceneAssets.push({
+        id: row.id,
+        scene_code: m ? m[1].toUpperCase() : "SCN-01",
+        folder: "notion_scenes",
+        r2_key: "",
+        r2_url: u,
+        title: row.title || "场景空间母版",
+        review_status: st || "已通过",
+      });
+    }
 
     return jResp({
       ok: true,
@@ -1204,6 +1246,7 @@ export async function onRequest(context) {
       providers: getProvidersCatalog(env),
       skus,
       skuAssets,
+      sceneAssets,
       activeSkuId,
       projects,
       activeProjectId: activeId,
@@ -2027,15 +2070,17 @@ export async function onRequest(context) {
 
     const perProviderResults = await Promise.all(
       targetProviders.map(async (provider) => {
-        // 组装该引擎参考图列表
-        const refUrls = Array.isArray(body.image_urls) ? body.image_urls.filter(Boolean) : [];
-        if (refUrls.length === 0 && baseVar?.r2_url) refUrls.push(baseVar.r2_url);
-        if (includeProduct && shotRow?.product_ref_url && !refUrls.includes(shotRow.product_ref_url) && provider.maxRefImages > 1) {
-          refUrls.push(shotRow.product_ref_url);
+        // 组装该引擎参考图列表（去重并按引擎 maxRefImages 上限安全截断）
+        const rawRefUrls = Array.isArray(body.image_urls) ? body.image_urls.filter(Boolean) : [];
+        if (rawRefUrls.length === 0 && baseVar?.r2_url) rawRefUrls.push(baseVar.r2_url);
+        if (includeProduct && shotRow?.product_ref_url && !rawRefUrls.includes(shotRow.product_ref_url) && provider.maxRefImages > 1) {
+          rawRefUrls.push(shotRow.product_ref_url);
         }
-        if (refUrls.length === 0 && proj?.model_ref_url && provider.maxRefImages > 0) {
-          refUrls.push(proj.model_ref_url);
+        if (rawRefUrls.length === 0 && proj?.model_ref_url && provider.maxRefImages > 0) {
+          rawRefUrls.push(proj.model_ref_url);
         }
+        const dedupedRefs = [...new Set(rawRefUrls.filter(Boolean))];
+        const refUrls = provider.maxRefImages > 0 ? dedupedRefs.slice(0, provider.maxRefImages) : [];
 
         let finalPrompt =
           provider.mediaOutput === "image" && body.auto_compile !== false
@@ -2330,6 +2375,9 @@ export async function onRequest(context) {
       source_video_url = "",
       end_image_url = "",
       product_ref_url = "",
+      image_urls = [],
+      sku_ref_urls = [],
+      ref_urls = [],
       generate_audio = false,
       seed = null,
       safe_rewrite = false,
@@ -2358,7 +2406,14 @@ export async function onRequest(context) {
     const modelCode = modelCheck.code;
     const skuId = baseVar?.sku_id || proj?.sku_id || "WS-LIP-001";
 
-    const eliminatedUrlHit = checkEliminatedUrls([resolvedFirstImageUrl, end_image_url, source_video_url, product_ref_url].filter(Boolean));
+    const extraMultiRefs = [
+      ...(Array.isArray(image_urls) ? image_urls : []),
+      ...(Array.isArray(sku_ref_urls) ? sku_ref_urls : []),
+      ...(Array.isArray(ref_urls) ? ref_urls : []),
+      product_ref_url,
+    ].filter(Boolean);
+
+    const eliminatedUrlHit = checkEliminatedUrls([resolvedFirstImageUrl, end_image_url, source_video_url, ...extraMultiRefs].filter(Boolean));
     if (eliminatedUrlHit) {
       return jResp({ ok: false, error: `视频输入参考包含已淘汰模特 ${eliminatedUrlHit}，望舒严禁使用` }, 400);
     }
@@ -2398,7 +2453,7 @@ export async function onRequest(context) {
     const shootoutGroupId = targetProviders.length > 1 ? `so_${crypto.randomUUID().slice(0, 10)}` : "";
     const now = new Date().toISOString();
 
-    const refImageList = [resolvedFirstImageUrl, product_ref_url].filter(Boolean);
+    const refImageList = [...new Set([resolvedFirstImageUrl, ...extraMultiRefs].filter(Boolean))];
 
     const created = await Promise.all(
       targetProviders.map(async (provider) => {
@@ -2408,11 +2463,12 @@ export async function onRequest(context) {
           estimateJobCostUsd(provider.id, { duration, count: 1, generateAudio: Boolean(generate_audio) }) || 0
         );
         const jobType = resolveJobType(provider, "video_i2v");
+        const cappedImageUrls = provider.maxRefImages > 0 ? refImageList.slice(0, provider.maxRefImages) : [];
 
         const sub = await provider.submit(env, {
           prompt: effectivePrompt,
           imageUrl: resolvedFirstImageUrl,
-          imageUrls: refImageList,
+          imageUrls: cappedImageUrls,
           endImageUrl: end_image_url,
           sourceVideoUrl: source_video_url,
           duration,
@@ -3814,10 +3870,11 @@ export async function onRequest(context) {
     });
   }
 
-  // 14C. 交互式视频/连续性节点连线画布读取与持久化 (/api/projects/:id/graph)
+  // 14C. 交互式视频/连续性节点连线画布读取与持久化 (/api/projects/:id/graph) — v3.4 横向分镜流 + 多视角图集 + 边级子图配置
   const graphMatch = route.match(/^\/projects\/([^/]+)\/graph$/);
   if (graphMatch && request.method === "GET") {
     const pid = decodeURIComponent(graphMatch[1]);
+    const forceReset = url.searchParams.get("reset_layout") === "1";
     const [proj, existingNodes, existingEdges] = await Promise.all([
       env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(pid).first().catch(() => null),
       env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=? ORDER BY pos_x ASC, pos_y ASC")
@@ -3832,22 +3889,218 @@ export async function onRequest(context) {
         .catch(() => []),
     ]);
     const graphRevision = Number(proj?.graph_revision || 1);
+    const skuId = proj?.sku_id || "WS-LIP-001";
+    const modelCode = proj?.model_id || "EU-03";
 
-    if (existingNodes.length > 0) {
+    // 实时聚合并过滤人物 / SKU / 场景多视角图集（仅允许浏览器可渲染静态图，严禁拉取已淘汰模特）
+    const isRenderableImg = (keyOrUrl) => {
+      const s = String(keyOrUrl || "");
+      if (!/\.(png|jpe?g|webp)(\?.*)?$/i.test(s)) return false;
+      if (/_README|\/trash\/|\/drafts\//i.test(s)) return false;
+      if (/(?:^|\/|_)(EU-02|AS-01|AS-02)(?:_|\/|\.|$)/i.test(s)) return false;
+      return true;
+    };
+    const stemFromKey = (k) =>
+      String(k || "")
+        .split("/")
+        .pop()
+        .replace(/^\d{8}_\d{6}_/, "")
+        .replace(/\.[a-z0-9]+$/i, "");
+
+    const [sku, modelRow, skuAssetRows, modelR2Rows, skuR2Rows, sceneR2Rows, sceneNotionRows] = await Promise.all([
+      env.DB.prepare("SELECT * FROM skus WHERE id=?").bind(skuId).first().catch(() => null),
+      env.DB.prepare("SELECT * FROM signed_models WHERE code=?").bind(modelCode).first().catch(() => null),
+      env.DB.prepare("SELECT * FROM sku_assets WHERE sku_id=? ORDER BY sort_order ASC").bind(skuId).all().then((r) => r.results || []).catch(() => []),
+      env.DB.prepare("SELECT r2_key, r2_url, display_title, qc_status FROM r2_objects WHERE r2_key LIKE ? AND COALESCE(is_missing,0)=0 ORDER BY r2_key ASC")
+        .bind(`models/signed/${modelCode}/%`)
+        .all()
+        .then((r) => r.results || [])
+        .catch(() => []),
+      env.DB.prepare("SELECT r2_key, r2_url, display_title, asset_kind, qc_status FROM r2_objects WHERE r2_key LIKE ? AND COALESCE(is_missing,0)=0 ORDER BY r2_key ASC")
+        .bind(`sku/${skuId}/%`)
+        .all()
+        .then((r) => r.results || [])
+        .catch(() => []),
+      env.DB.prepare("SELECT r2_key, r2_url, display_title, review_status, qc_status FROM r2_objects WHERE r2_key LIKE 'scenes/%' AND COALESCE(is_missing,0)=0 ORDER BY r2_key ASC")
+        .all()
+        .then((r) => r.results || [])
+        .catch(() => []),
+      env.DB.prepare("SELECT id, title, asset_type, review_status, r2_url FROM notion_assets WHERE asset_type LIKE '%场景%' AND r2_url LIKE 'http%' ORDER BY updated_at DESC")
+        .all()
+        .then((r) => r.results || [])
+        .catch(() => []),
+    ]);
+
+    // 1. 模特多视角图集
+    const modelPortfolio = [];
+    const seenModelUrls = new Set();
+    for (const r of modelR2Rows) {
+      if (!r.r2_url || r.qc_status === "black_frame" || !isRenderableImg(r.r2_key)) continue;
+      if (seenModelUrls.has(r.r2_url)) continue;
+      seenModelUrls.add(r.r2_url);
+      const code = stemFromKey(r.r2_key);
+      modelPortfolio.push({
+        url: r.r2_url,
+        key: r.r2_key,
+        code,
+        title: r.display_title || code,
+        role: "model_angle",
+      });
+    }
+    const fallbackModelUrl = modelRow?.primary_r2_url || proj?.model_ref_url || "";
+    if (fallbackModelUrl && !seenModelUrls.has(fallbackModelUrl) && isRenderableImg(fallbackModelUrl)) {
+      modelPortfolio.unshift({
+        url: fallbackModelUrl,
+        key: "",
+        code: `${modelCode}_primary`,
+        title: `${modelCode} 主基准视角`,
+        role: "model_angle",
+      });
+    }
+
+    // 2. SKU 多视角图集（优先：master-packshots 7 视角 + handheld-scale-refs 6 张手持 + 已登记 sku_assets）
+    const skuPortfolio = [];
+    const seenSkuUrls = new Set();
+    const pushSkuItem = (url, key, title, role) => {
+      if (!url || seenSkuUrls.has(url) || !isRenderableImg(key || url)) return;
+      seenSkuUrls.add(url);
+      const code = stemFromKey(key || url);
+      skuPortfolio.push({
+        url,
+        key: key || "",
+        code,
+        title: title && !/^IMG-|^B02-/.test(title) ? title : code,
+        role,
+      });
+    };
+    for (const r of skuR2Rows) {
+      if (r.qc_status === "black_frame") continue;
+      if (String(r.r2_key || "").includes("/master-packshots/")) {
+        pushSkuItem(r.r2_url, r.r2_key, r.display_title, "packshot");
+      }
+    }
+    for (const r of skuR2Rows) {
+      if (r.qc_status === "black_frame") continue;
+      if (String(r.r2_key || "").includes("/handheld-scale-refs/")) {
+        pushSkuItem(r.r2_url, r.r2_key, r.display_title, "handheld_ref");
+      }
+    }
+    for (const a of skuAssetRows) {
+      if (a.asset_role === "lineart") continue;
+      pushSkuItem(a.r2_url, "", a.title, a.asset_role || "packshot");
+    }
+    if (skuPortfolio.length === 0 && sku?.cover_r2_url) {
+      pushSkuItem(sku.cover_r2_url, "", `${sku.code} 主图`, "packshot");
+    }
+
+    // 3. 场景空间母版多视角图集（R2 scenes/ + Notion DB 4 场景空间母版）
+    const scenePortfolio = [];
+    const seenSceneUrls = new Set();
+    let primarySceneCode = "SCN-01";
+    let primarySceneLabel = "SCN-01 · 剧院暖洞石前厅场景集";
+    for (const r of sceneR2Rows) {
+      if (!r.r2_url || r.qc_status === "black_frame" || !isRenderableImg(r.r2_key)) continue;
+      if (seenSceneUrls.has(r.r2_url)) continue;
+      seenSceneUrls.add(r.r2_url);
+      const segs = String(r.r2_key).split("/");
+      const folder = segs[1] || "SCN-01";
+      const scMatch = folder.match(/^(SCN-\d+)/i);
+      const scCode = scMatch ? scMatch[1].toUpperCase() : "SCN-01";
+      if (scenePortfolio.length === 0) {
+        primarySceneCode = scCode;
+        primarySceneLabel = folder.includes("theater_travertine")
+          ? `${scCode} · 暖洞石剧院前厅场景集`
+          : `${scCode} · ${folder.replace(/^SCN-\d+_?/i, "") || "场景空间母版"}`;
+      }
+      const code = stemFromKey(r.r2_key);
+      scenePortfolio.push({
+        url: r.r2_url,
+        key: r.r2_key,
+        code,
+        title: r.display_title || code,
+        role: "scene_ref",
+        scene_code: scCode,
+      });
+    }
+    for (const r of sceneNotionRows) {
+      if (!r.r2_url || seenSceneUrls.has(r.r2_url) || !isRenderableImg(r.r2_url)) continue;
+      const st = String(r.review_status || "");
+      if (st && /淘汰|驳回|作废/.test(st)) continue;
+      seenSceneUrls.add(r.r2_url);
+      const m = String(r.title || "").match(/(SCN-\d+)/i);
+      scenePortfolio.push({
+        url: r.r2_url,
+        key: "",
+        code: r.title || "SCN_Notion",
+        title: r.title || "场景空间母版",
+        role: "scene_ref",
+        scene_code: m ? m[1].toUpperCase() : primarySceneCode,
+      });
+    }
+
+    const portfolios = {
+      model: modelPortfolio,
+      sku: skuPortfolio,
+      scene: scenePortfolio,
+    };
+
+    // 检测是否为旧版 v3.1 纵向堆叠画布（无 scene_ref 且无 shot_continuity 且 master_image 纵向一字排开 y > 1200）
+    const hasSceneNode = existingNodes.some((n) => n.node_type === "scene_ref");
+    const hasShotContinuity = existingEdges.some((e) => e.edge_type === "shot_continuity");
+    const existingMasters = existingNodes.filter((n) => n.node_type === "master_image");
+    const masterXs = existingMasters.map((n) => Number(n.pos_x || 0));
+    const masterYs = existingMasters.map((n) => Number(n.pos_y || 0));
+    const masterXSpan = masterXs.length > 0 ? Math.max(...masterXs) - Math.min(...masterXs) : 0;
+    const maxMasterY = masterYs.length > 0 ? Math.max(...masterYs) : 0;
+    const isLegacyVerticalGraph =
+      existingNodes.length > 0 && !hasSceneNode && !hasShotContinuity && existingMasters.length >= 4 && maxMasterY > 1200 && masterXSpan < 200;
+
+    if (existingNodes.length > 0 && !forceReset && !isLegacyVerticalGraph) {
+      // 为已有参考图集节点实时挂载最新 portfolio（保留用户已勾选的 selected_urls）
+      const enrichedNodes = existingNodes.map((n) => {
+        const cfg = safeJsonParse(n.config_json, {});
+        if (n.node_type === "model_ref") {
+          cfg.portfolio = modelPortfolio;
+          if (!cfg.thumb_url && !cfg.r2_url && modelPortfolio[0]?.url) cfg.thumb_url = modelPortfolio[0].url;
+          if (!Array.isArray(cfg.selected_urls) || cfg.selected_urls.length === 0) {
+            cfg.selected_urls = modelPortfolio[0]?.url ? [modelPortfolio[0].url] : [];
+          }
+          return { ...n, config_json: JSON.stringify(cfg) };
+        }
+        if (n.node_type === "sku_ref") {
+          cfg.portfolio = skuPortfolio;
+          if (!cfg.thumb_url && !cfg.r2_url && skuPortfolio[0]?.url) cfg.thumb_url = skuPortfolio[0].url;
+          if (!Array.isArray(cfg.selected_urls) || cfg.selected_urls.length === 0) {
+            cfg.selected_urls = skuPortfolio[0]?.url ? [skuPortfolio[0].url] : [];
+          }
+          return { ...n, config_json: JSON.stringify(cfg) };
+        }
+        if (n.node_type === "scene_ref") {
+          cfg.portfolio = scenePortfolio;
+          if (!cfg.thumb_url && !cfg.r2_url && scenePortfolio[0]?.url) cfg.thumb_url = scenePortfolio[0].url;
+          if (!Array.isArray(cfg.selected_urls) || cfg.selected_urls.length === 0) {
+            cfg.selected_urls = scenePortfolio[0]?.url ? [scenePortfolio[0].url] : [];
+          }
+          return { ...n, config_json: JSON.stringify(cfg) };
+        }
+        return n;
+      });
       return jResp({
         ok: true,
-        nodes: existingNodes,
+        nodes: enrichedNodes,
         edges: existingEdges,
+        portfolios,
         graph_revision: graphRevision,
         auto_generated: false,
       });
     }
 
-    // 若画布尚未保存过节点，按左->右（参考源 -> 母板图 -> 视频/音频片段 -> FCP 输出）自动合成初始拓扑（全部节点 ID 带项目前缀）
+    // 合成 v3.4 横向三轨分镜时间轴流：
+    //   Track 1 (y = 40):  model_ref / sku_ref / scene_ref 多视角图集节点
+    //   Track 2 (y = 320): 按 shots.sort_order 从左到右横向排列分镜母板 (x = 60 + idx * 340)，相邻分镜自动连 shot_continuity
+    //   Track 3 (y = 660): 各分镜下方横向排列 video_clip，最右侧放置 fcp_output 汇流节点
     const now = new Date().toISOString();
-    const skuId = proj?.sku_id || "WS-LIP-001";
-    const [sku, shots, variants, jobs] = await Promise.all([
-      env.DB.prepare("SELECT * FROM skus WHERE id=?").bind(skuId).first().catch(() => null),
+    const [shots, variants, jobs] = await Promise.all([
       env.DB.prepare("SELECT * FROM shots WHERE project_id=? ORDER BY sort_order ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
       env.DB.prepare("SELECT * FROM variants WHERE project_id=? ORDER BY shot_id ASC, version ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
       env.DB.prepare("SELECT * FROM jobs WHERE project_id=? ORDER BY created_at ASC").bind(pid).all().then((r) => r.results || []).catch(() => []),
@@ -3856,7 +4109,7 @@ export async function onRequest(context) {
     const synthNodes = [];
     const synthEdges = [];
     let edgeSeq = 1;
-    const pushEdge = (sourceId, targetId, edgeType, sortOrder = edgeSeq++) => {
+    const pushEdge = (sourceId, targetId, edgeType, sortOrder = edgeSeq++, edgeConfig = {}) => {
       if (!sourceId || !targetId) return;
       synthEdges.push({
         id: `edge_${pid}_auto_${edgeSeq}_${crypto.randomUUID().slice(0, 6)}`,
@@ -3865,99 +4118,149 @@ export async function onRequest(context) {
         target_node_id: targetId,
         edge_type: edgeType,
         sort_order: sortOrder,
+        config_json: JSON.stringify(edgeConfig || {}),
         created_at: now,
       });
     };
 
-    // Column 1 (x=40): model_ref + sku_ref
-    const modelCode = proj?.model_id || "EU-03";
+    // Track 1 (y = 40): 上方参考轨道 — model_ref, sku_ref, scene_ref
     const modelNodeId = `node_${pid}_model_${modelCode}`;
     synthNodes.push({
       id: modelNodeId,
       project_id: pid,
       node_type: "model_ref",
       ref_id: modelCode,
-      label: proj?.model_name || `${modelCode} 签约数字模特`,
-      pos_x: 40,
-      pos_y: 60,
-      config_json: JSON.stringify({ model_code: modelCode, r2_url: proj?.model_ref_url || "" }),
+      label: proj?.model_name || modelRow?.title || `${modelCode} 签约数字模特`,
+      pos_x: 60,
+      pos_y: 40,
+      config_json: JSON.stringify({
+        model_code: modelCode,
+        thumb_url: modelPortfolio[0]?.url || proj?.model_ref_url || "",
+        r2_url: modelPortfolio[0]?.url || proj?.model_ref_url || "",
+        portfolio: modelPortfolio,
+        selected_urls: modelPortfolio[0]?.url ? [modelPortfolio[0].url] : [],
+      }),
       updated_at: now,
     });
 
     const skuNodeId = `node_${pid}_sku_${skuId}`;
-    if (sku) {
+    if (sku || skuPortfolio.length > 0) {
       synthNodes.push({
         id: skuNodeId,
         project_id: pid,
         node_type: "sku_ref",
         ref_id: skuId,
-        label: `${sku.code} · ${sku.name_zh}`,
-        pos_x: 40,
-        pos_y: 320,
-        config_json: JSON.stringify({ sku_id: sku.id, r2_url: sku.cover_r2_url || "", hero_shade: sku.hero_shade || "" }),
+        label: sku ? `${sku.code} · ${sku.name_zh}` : `${skuId} 产品图集`,
+        pos_x: 400,
+        pos_y: 40,
+        config_json: JSON.stringify({
+          sku_id: skuId,
+          thumb_url: skuPortfolio[0]?.url || sku?.cover_r2_url || "",
+          r2_url: skuPortfolio[0]?.url || sku?.cover_r2_url || "",
+          hero_shade: sku?.hero_shade || "",
+          portfolio: skuPortfolio,
+          selected_urls: skuPortfolio[0]?.url ? [skuPortfolio[0].url] : [],
+        }),
         updated_at: now,
       });
     }
 
-    // Column 2 (x=360): master_image variants
-    const shotOrderMap = new Map(shots.map((s, idx) => [s.id, idx]));
-    const shotById = new Map(shots.map((s) => [s.id, s]));
-    const activeVariants = variants
-      .filter((v) => v.status !== "rejected")
-      .sort((a, b) => {
-        const oa = shotOrderMap.get(a.shot_id) ?? 999;
-        const ob = shotOrderMap.get(b.shot_id) ?? 999;
-        if (oa !== ob) return oa - ob;
-        return Number(a.version || 0) - Number(b.version || 0);
+    const sceneNodeId = `node_${pid}_scene_${primarySceneCode}`;
+    if (scenePortfolio.length > 0) {
+      synthNodes.push({
+        id: sceneNodeId,
+        project_id: pid,
+        node_type: "scene_ref",
+        ref_id: primarySceneCode,
+        label: primarySceneLabel,
+        pos_x: 740,
+        pos_y: 40,
+        config_json: JSON.stringify({
+          scene_code: primarySceneCode,
+          thumb_url: scenePortfolio[0]?.url || "",
+          r2_url: scenePortfolio[0]?.url || "",
+          portfolio: scenePortfolio,
+          selected_urls: scenePortfolio[0]?.url ? [scenePortfolio[0].url] : [],
+        }),
+        updated_at: now,
       });
+    }
 
-    const varNodeById = new Map();
-    const varNodeByR2Url = new Map();
-    activeVariants.forEach((v, idx) => {
-      const nodeId = `node_${pid}_var_${v.id}`;
+    // Track 2 (y = 320): 中间主分镜轨道 — 按 shots.sort_order 从左到右横向排列 (x = 60 + idx * 340)
+    const masterNodeByShotId = new Map();
+    const masterNodeByVarId = new Map();
+    const masterNodeByR2Url = new Map();
+    const shotIndexById = new Map();
+    const orderedMasterNodes = [];
+
+    shots.forEach((sh, idx) => {
+      shotIndexById.set(sh.id, idx);
+      const shotVars = variants.filter((v) => v.shot_id === sh.id && v.status !== "rejected");
+      const chosen =
+        shotVars.find((v) => v.status === "locked") ||
+        [...shotVars].sort((a, b) => Number(b.version || 0) - Number(a.version || 0))[0] ||
+        null;
+
+      const nodeId = chosen ? `node_${pid}_master_${chosen.id}` : `node_${pid}_shot_${sh.id}`;
       const node = {
         id: nodeId,
         project_id: pid,
         node_type: "master_image",
-        ref_id: v.id,
-        label: `${v.shot_code} v${v.version}${v.status === "locked" ? " ★" : ""}`,
-        pos_x: 360,
-        pos_y: 60 + idx * 210,
+        ref_id: chosen ? chosen.id : "",
+        label: chosen ? `${sh.code} v${chosen.version}${chosen.status === "locked" ? " ★" : ""}` : `${sh.code} · 待生成母板`,
+        pos_x: 60 + idx * 340,
+        pos_y: 320,
         config_json: JSON.stringify({
-          shot_id: v.shot_id,
-          shot_code: v.shot_code,
-          version: v.version,
-          r2_url: v.r2_url,
-          engine: v.engine,
-          status: v.status,
-          seed: v.seed ?? null,
-          qc_status: v.qc_status || "ok",
-          manual_override: Number(v.manual_override || 0),
-          created_by: v.created_by || "",
-          locked_by: v.locked_by || "",
-          prompt: v.prompt,
+          shot_id: sh.id,
+          shot_code: sh.code,
+          shot_title: sh.title || "",
+          sort_order: sh.sort_order ?? idx + 1,
+          include_product: Number(sh.include_product || 0),
+          version: chosen?.version ?? 0,
+          thumb_url: chosen?.r2_url || "",
+          r2_url: chosen?.r2_url || "",
+          engine: chosen?.engine || "fal:flux-kontext-multi",
+          status: chosen?.status || "draft",
+          seed: chosen?.seed ?? null,
+          qc_status: chosen?.qc_status || "ok",
+          manual_override: Number(chosen?.manual_override || 0),
+          created_by: chosen?.created_by || "",
+          locked_by: chosen?.locked_by || "",
+          prompt: chosen?.prompt || sh.base_prompt || sh.title || "",
         }),
-        updated_at: v.created_at || now,
+        updated_at: chosen?.created_at || now,
       };
       synthNodes.push(node);
-      varNodeById.set(v.id, nodeId);
-      if (v.r2_url) varNodeByR2Url.set(v.r2_url, nodeId);
+      orderedMasterNodes.push({ node, shot: sh, variant: chosen, idx });
+      masterNodeByShotId.set(sh.id, nodeId);
+      if (chosen) {
+        masterNodeByVarId.set(chosen.id, nodeId);
+        if (chosen.r2_url) masterNodeByR2Url.set(chosen.r2_url, nodeId);
+      }
     });
 
-    activeVariants.forEach((v) => {
-      const targetId = varNodeById.get(v.id);
-      if (v.parent_variant_id && varNodeById.has(v.parent_variant_id)) {
-        pushEdge(varNodeById.get(v.parent_variant_id), targetId, "anchor_derive");
+    // 自动串联相邻分镜 shot_continuity（M-A -> M-S2 -> M-B -> M-C -> M-D -> M-S5），并接入参考轨道
+    orderedMasterNodes.forEach(({ node, shot }, idx) => {
+      if (idx === 0) {
+        pushEdge(modelNodeId, node.id, "model_anchor", 1, {
+          selected_urls: modelPortfolio[0]?.url ? [modelPortfolio[0].url] : [],
+        });
+        if (scenePortfolio.length > 0) {
+          pushEdge(sceneNodeId, node.id, "scene_ref", 1, {
+            selected_urls: scenePortfolio[0]?.url ? [scenePortfolio[0].url] : [],
+          });
+        }
       } else {
-        pushEdge(modelNodeId, targetId, "anchor_derive");
+        pushEdge(orderedMasterNodes[idx - 1].node.id, node.id, "shot_continuity", idx);
       }
-      const sh = shotById.get(v.shot_id);
-      if (sku && sh?.include_product) {
-        pushEdge(skuNodeId, targetId, "product_ref");
+      if ((sku || skuPortfolio.length > 0) && Number(shot.include_product || 0) === 1) {
+        pushEdge(skuNodeId, node.id, "product_ref", idx + 1, {
+          selected_urls: skuPortfolio[0]?.url ? [skuPortfolio[0].url] : [],
+        });
       }
     });
 
-    // Column 3 (x=720): video_clip jobs & audio_clip jobs (bottom)
+    // Track 3 (y = 660): 下方视频与导出轨道 — 按分镜列对齐横向排列 video_clip，最右侧放置 fcp_output
     const videoJobs = jobs.filter(
       (j) =>
         j.job_type.startsWith("runway") ||
@@ -3970,8 +4273,14 @@ export async function onRequest(context) {
 
     const videoNodeByJobId = new Map();
     const videoNodeByR2Url = new Map();
+    const colStackCount = new Map();
+
     videoJobs.forEach((j, idx) => {
       const jParams = safeJsonParse(j.params_json, {});
+      const shotIdx = shotIndexById.has(j.shot_id) ? shotIndexById.get(j.shot_id) : idx;
+      const stackIdx = colStackCount.get(shotIdx) || 0;
+      colStackCount.set(shotIdx, stackIdx + 1);
+
       const nodeId = `node_${pid}_job_${j.id}`;
       synthNodes.push({
         id: nodeId,
@@ -3979,8 +4288,8 @@ export async function onRequest(context) {
         node_type: "video_clip",
         ref_id: j.id,
         label: `${j.shot_code || "CLIP"} · ${j.engine}`,
-        pos_x: 720,
-        pos_y: 60 + idx * 210,
+        pos_x: 60 + shotIdx * 340,
+        pos_y: 660 + stackIdx * 280,
         config_json: JSON.stringify({
           shot_id: j.shot_id,
           shot_code: j.shot_code,
@@ -4007,18 +4316,19 @@ export async function onRequest(context) {
     videoJobs.forEach((j) => {
       const targetId = videoNodeByJobId.get(j.id);
       const jParams = safeJsonParse(j.params_json, {});
-      if (j.source_variant_id && varNodeById.has(j.source_variant_id)) {
-        pushEdge(varNodeById.get(j.source_variant_id), targetId, "first_frame");
-      }
-      if (jParams.end_image_url && varNodeByR2Url.has(jParams.end_image_url)) {
-        pushEdge(varNodeByR2Url.get(jParams.end_image_url), targetId, "last_frame");
+      const srcMasterId =
+        (j.source_variant_id && masterNodeByVarId.get(j.source_variant_id)) ||
+        (j.shot_id && masterNodeByShotId.get(j.shot_id)) ||
+        "";
+      if (srcMasterId) pushEdge(srcMasterId, targetId, "first_frame");
+      if (jParams.end_image_url && masterNodeByR2Url.has(jParams.end_image_url)) {
+        pushEdge(masterNodeByR2Url.get(jParams.end_image_url), targetId, "last_frame");
       }
       if (jParams.source_video_url && videoNodeByR2Url.has(jParams.source_video_url)) {
         pushEdge(videoNodeByR2Url.get(jParams.source_video_url), targetId, "extend_from");
       }
     });
 
-    const audioBaseY = Math.max(60 + videoJobs.length * 210 + 40, 500);
     const audioNodeIds = [];
     audioJobs.forEach((aj, idx) => {
       const nodeId = `node_${pid}_audio_${aj.id}`;
@@ -4028,8 +4338,8 @@ export async function onRequest(context) {
         node_type: "audio_clip",
         ref_id: aj.id,
         label: `音频 · ${aj.engine}`,
-        pos_x: 720,
-        pos_y: audioBaseY + idx * 150,
+        pos_x: 60 + idx * 340,
+        pos_y: 960,
         config_json: JSON.stringify({
           engine: aj.engine,
           status: aj.status,
@@ -4041,7 +4351,8 @@ export async function onRequest(context) {
       audioNodeIds.push(nodeId);
     });
 
-    // Column 4 (x=1080): fcp_output
+    // FCP 汇流节点放在下方轨道最右侧
+    const fcpCol = Math.max(orderedMasterNodes.length, 1);
     const fcpNodeId = `node_${pid}_fcp`;
     synthNodes.push({
       id: fcpNodeId,
@@ -4049,13 +4360,12 @@ export async function onRequest(context) {
       node_type: "fcp_output",
       ref_id: "fcp",
       label: `FCPXML 成片时间轴 · ${pid}`,
-      pos_x: 1080,
-      pos_y: 220,
+      pos_x: 60 + fcpCol * 340,
+      pos_y: 660,
       config_json: JSON.stringify({ project_id: pid, fps: 24 }),
       updated_at: now,
     });
 
-    // 按分镜顺序将各镜主选/最新视频片段连向 fcp_output
     shots.forEach((s, idx) => {
       const sVideos = videoJobs.filter((j) => j.shot_id === s.id && j.status === "SUCCEEDED" && j.qc_status !== "black_frame");
       const chosen =
@@ -4069,26 +4379,47 @@ export async function onRequest(context) {
       pushEdge(aNodeId, fcpNodeId, "audio_track", idx + 1);
     });
 
-    // 首次合成后原子落库，保证 Live 轮询与后续乐观锁保存一致性
+    // 首次合成或旧版纵向画布升级时原子落库，确保多端刷新与乐观锁一致
+    let effectiveRevision = graphRevision;
     if (proj && synthNodes.length > 0) {
       const initStmts = [
+        ...(isLegacyVerticalGraph || forceReset
+          ? [
+              env.DB.prepare("DELETE FROM canvas_edges WHERE project_id=?").bind(pid),
+              env.DB.prepare("DELETE FROM canvas_nodes WHERE project_id=?").bind(pid),
+            ]
+          : []),
         ...synthNodes.map((n) =>
           env.DB.prepare(
-            `INSERT OR IGNORE INTO canvas_nodes (id, project_id, node_type, ref_id, label, pos_x, pos_y, config_json, updated_at)
+            `INSERT OR REPLACE INTO canvas_nodes (id, project_id, node_type, ref_id, label, pos_x, pos_y, config_json, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).bind(n.id, pid, n.node_type, n.ref_id, n.label, n.pos_x, n.pos_y, n.config_json, n.updated_at)
         ),
         ...synthEdges.map((e) =>
           env.DB.prepare(
-            `INSERT OR IGNORE INTO canvas_edges (id, project_id, source_node_id, target_node_id, edge_type, sort_order, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
-          ).bind(e.id, pid, e.source_node_id, e.target_node_id, e.edge_type, e.sort_order, e.created_at)
+            `INSERT OR REPLACE INTO canvas_edges (id, project_id, source_node_id, target_node_id, edge_type, sort_order, config_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(e.id, pid, e.source_node_id, e.target_node_id, e.edge_type, e.sort_order, e.config_json || "{}", e.created_at)
         ),
       ];
+      if (isLegacyVerticalGraph || forceReset) {
+        effectiveRevision = graphRevision + 1;
+        initStmts.push(
+          env.DB.prepare("UPDATE projects SET graph_revision = COALESCE(graph_revision, 1) + 1, updated_at=? WHERE id=?").bind(now, pid)
+        );
+      }
       await runD1Batch(env, initStmts).catch(() => {});
     }
 
-    return jResp({ ok: true, nodes: synthNodes, edges: synthEdges, graph_revision: graphRevision, auto_generated: true });
+    return jResp({
+      ok: true,
+      nodes: synthNodes,
+      edges: synthEdges,
+      portfolios,
+      graph_revision: effectiveRevision,
+      auto_generated: true,
+      upgraded_from_legacy: isLegacyVerticalGraph,
+    });
   }
 
   if (graphMatch && request.method === "POST") {
@@ -4155,7 +4486,13 @@ export async function onRequest(context) {
       if (seenNodeIds.has(nid)) continue;
       seenNodeIds.add(nid);
       nodeLabelMap.set(nid, String(n.label || nid));
-      const cfgStr = typeof n.config_json === "string" ? n.config_json : JSON.stringify(n.config_json || n.config || {});
+      const cfgObj = typeof n.config_json === "string" ? safeJsonParse(n.config_json, {}) : (n.config_json || n.config || {});
+      // 不把体积大的只读 portfolio 重复膨胀写入 D1（保留 selected_urls 等核心配置，读取时自动实时挂载最新图集）
+      const persistedCfg = { ...cfgObj };
+      if (Array.isArray(persistedCfg.portfolio) && persistedCfg.portfolio.length > 30) {
+        persistedCfg.portfolio = persistedCfg.portfolio.slice(0, 30);
+      }
+      const cfgStr = JSON.stringify(persistedCfg);
       batchStmts.push(
         env.DB.prepare(
           `INSERT INTO canvas_nodes (id, project_id, node_type, ref_id, label, pos_x, pos_y, config_json, updated_at)
@@ -4182,10 +4519,12 @@ export async function onRequest(context) {
       let edgeId = String(e.id || `edge_${pid}_${crypto.randomUUID().slice(0, 10)}`);
       if (seenEdgeIds.has(edgeId)) edgeId = `edge_${pid}_${crypto.randomUUID().slice(0, 10)}`;
       seenEdgeIds.add(edgeId);
+      const edgeCfgStr =
+        typeof e.config_json === "string" ? e.config_json : JSON.stringify(e.config_json || e.config || {});
       batchStmts.push(
         env.DB.prepare(
-          `INSERT INTO canvas_edges (id, project_id, source_node_id, target_node_id, edge_type, sort_order, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO canvas_edges (id, project_id, source_node_id, target_node_id, edge_type, sort_order, config_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(
           edgeId,
           pid,
@@ -4193,6 +4532,7 @@ export async function onRequest(context) {
           String(e.target_node_id),
           String(e.edge_type),
           Number(e.sort_order ?? i + 1),
+          edgeCfgStr,
           e.created_at || now
         )
       );
@@ -4215,11 +4555,14 @@ export async function onRequest(context) {
     await runD1Batch(env, batchStmts);
 
     const edgeTypeLabel = {
+      model_anchor: "人物锚定",
+      product_ref: "SKU产品参考",
+      scene_ref: "场景参考",
+      shot_continuity: "分镜连贯",
       anchor_derive: "母板锚定",
       first_frame: "首帧",
       last_frame: "尾帧",
       extend_from: "尾帧续写",
-      product_ref: "SKU参考",
       audio_track: "音轨挂载",
       sequence_next: "FCP主轨入列",
     };

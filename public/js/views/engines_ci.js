@@ -10,6 +10,8 @@ import {
   showToast,
   refreshWorkspace,
   saveLocalDemoStore,
+  openStudioConfirm,
+  openStudioForm,
 } from "../state.js";
 
 export function renderEnginesAndCi() {
@@ -309,12 +311,57 @@ function bindEnginesAndCiEvents() {
   });
 
   document.getElementById("addPromptPresetBtn")?.addEventListener("click", async () => {
-    const title = window.prompt("输入新预设标题（例如：暗胡桃木推门侧逆光）：", "");
-    if (!title || !title.trim()) return;
-    const category = window.prompt("输入分类（光影场景 / 镜头构图 / 锁脸护栏 / SKU规格 / 唇妆质感 / 电影运镜）：", "光影场景") || "光影场景";
-    const scope = window.prompt("适用范围（global / image / video）：", "global") || "global";
-    const prompt_text = window.prompt("输入英文或中文高定提示词内容：", "");
-    if (!prompt_text || !prompt_text.trim()) return;
+    const form = await openStudioForm({
+      title: "新增望舒高频 Prompt 预设词",
+      description: "保存后全团队云端共享，可在平面工坊、微调抽屉、视频工坊与节点画布一键插入。",
+      submitText: "保存预设词",
+      fields: [
+        {
+          name: "category",
+          label: "预设分类",
+          type: "select",
+          value: "光影场景",
+          required: true,
+          options: [
+            { value: "光影场景", label: "光影场景" },
+            { value: "镜头构图", label: "镜头构图" },
+            { value: "锁脸护栏", label: "锁脸护栏" },
+            { value: "SKU规格", label: "SKU规格" },
+            { value: "唇妆质感", label: "唇妆质感" },
+            { value: "电影运镜", label: "电影运镜" },
+          ],
+        },
+        {
+          name: "title",
+          label: "预设标题",
+          type: "text",
+          placeholder: "例如：暗胡桃木推门侧逆光",
+          required: true,
+        },
+        {
+          name: "scope",
+          label: "适用范围",
+          type: "select",
+          value: "global",
+          required: true,
+          options: [
+            { value: "global", label: "全局通用 (global)" },
+            { value: "image", label: "平面工坊 (image)" },
+            { value: "video", label: "视频工坊 (video)" },
+          ],
+        },
+        {
+          name: "prompt_text",
+          label: "英文或中文高定提示词内容",
+          type: "textarea",
+          rows: 4,
+          placeholder: "输入摄影级光影、构图、运镜或锁脸提示词...",
+          required: true,
+        },
+      ],
+    });
+    if (!form) return;
+    const { title, category, scope, prompt_text } = form;
 
     try {
       if (state.cloudMode) {
@@ -334,7 +381,14 @@ function bindEnginesAndCiEvents() {
   document.querySelectorAll("[data-del-preset]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.delPreset;
-      if (!window.confirm("确定删除该 Prompt 预设词？")) return;
+      const target = (state.presets || []).find((p) => String(p.id) === String(id));
+      const confirmed = await openStudioConfirm({
+        title: "确认删除 Prompt 预设词",
+        message: `确定删除预设词「${target?.title || id}」吗？删除后将无法在提示词下拉中一键插入。`,
+        confirmText: "确认删除",
+        tone: "crimson",
+      });
+      if (!confirmed) return;
       try {
         if (state.cloudMode) {
           await apiCall(`/presets?id=${encodeURIComponent(id)}`, "DELETE");

@@ -1,6 +1,6 @@
 /**
- * 望舒 WangShu Creative OS v3.1 — 前端主控制器
- * 连接五大工作区、视频节点画布、全局 SKU 选择器、统一微调/多引擎首尾帧与盲测抽屉、FCP 离线 ZIP 打包器
+ * 望舒 WangShu Creative OS v3.3 — 前端主控制器
+ * 集成五大工作区、URL Hash 路由、全局任务中心、流程化检视抽屉与 FCP 导出前检视清单
  */
 
 import { DEMO_USERS } from "./demo_seed.js";
@@ -23,6 +23,9 @@ import {
   refreshWorkspace,
   loadAssetsOverview,
   toCanvasSafeUrl,
+  openStudioConfirm,
+  openStudioForm,
+  closeStudioDialog,
 } from "./state.js";
 import { renderSkuHub } from "./views/sku_hub.js";
 import { renderImageStudio } from "./views/image_studio.js";
@@ -31,6 +34,75 @@ import { renderAssetExplorer } from "./views/asset_explorer.js";
 import { renderEnginesAndCi } from "./views/engines_ci.js";
 
 let latestFcpExportConfig = null;
+let suppressHashSync = false;
+
+export function syncUrlHash() {
+  if (suppressHashSync) return;
+  const tab = state.activeTab || "sku";
+  let nextHash = `#/${tab}`;
+  if (tab === "video") {
+    const pid = state.activeVideoProjectId || state.activeProjectId || "";
+    const vm = state.videoViewMode || "cards";
+    nextHash = pid ? `#/video/${encodeURIComponent(pid)}/${encodeURIComponent(vm)}` : `#/video`;
+  } else if (tab === "image") {
+    const pid = state.activeImageProjectId || state.activeProjectId || "";
+    nextHash = pid ? `#/image/${encodeURIComponent(pid)}` : `#/image`;
+  } else if (tab === "assets") {
+    const sub = state.assetSubView || "r2";
+    nextHash = `#/assets/${encodeURIComponent(sub)}`;
+  }
+  if (window.location.hash !== nextHash) {
+    try {
+      window.history.replaceState(null, "", nextHash);
+    } catch {
+      window.location.hash = nextHash;
+    }
+  }
+}
+
+async function applyHashRoute(hashStr = window.location.hash) {
+  const clean = String(hashStr || "").replace(/^#\/?/, "").trim();
+  if (!clean) return;
+  const parts = clean.split("/").map((p) => {
+    try { return decodeURIComponent(p); } catch { return p; }
+  });
+  const validTabs = ["sku", "image", "video", "assets", "engines"];
+  const tab = validTabs.includes(parts[0]) ? parts[0] : "sku";
+  let targetPid = "";
+
+  if (tab === "video") {
+    if (parts[1]) {
+      const matched = state.projects.find((p) => p.id === parts[1]);
+      if (matched) {
+        state.activeVideoProjectId = matched.id;
+        state.activeProjectId = matched.id;
+        targetPid = matched.id;
+      }
+    }
+    if (parts[2] && ["cards", "filmstrip", "graph"].includes(parts[2])) {
+      state.videoViewMode = parts[2];
+    }
+  } else if (tab === "image" && parts[1]) {
+    const matched = state.projects.find((p) => p.id === parts[1]);
+    if (matched) {
+      state.activeImageProjectId = matched.id;
+      state.activeProjectId = matched.id;
+      targetPid = matched.id;
+    }
+  } else if (tab === "assets" && parts[1] && ["r2", "notion"].includes(parts[1])) {
+    state.assetSubView = parts[1];
+  }
+
+  suppressHashSync = true;
+  try {
+    if (targetPid && state.cloudMode && state.activeProjectId === targetPid) {
+      await refreshWorkspace(targetPid);
+    }
+    switchWorkspaceTab(tab, { skipHash: true });
+  } finally {
+    suppressHashSync = false;
+  }
+}
 
 function renderTopBar() {
   const skuSel = document.getElementById("globalSkuSelect");
@@ -39,30 +111,34 @@ function renderTopBar() {
       state.skus
         .map(
           (s) =>
-            `<option value="${escHtml(s.id)}" ${s.id === state.activeSkuId ? "selected" : ""}>SKU: ${escHtml(s.code)} · ${escHtml(s.name_zh)}</option>`
+            `<option value="${escHtml(s.id)}" ${s.id === state.activeSkuId ? "selected" : ""}>${escHtml(s.code)} · ${escHtml(s.name_zh)}</option>`
         )
-        .join("") + `<option value="ALL" ${state.activeSkuId === "ALL" ? "selected" : ""}>全部 SKU 全局视图 (${state.skus.length})</option>`;
+        .join("") + `<option value="ALL" ${state.activeSkuId === "ALL" ? "selected" : ""}>全部 SKU (${state.skus.length})</option>`;
   }
 
   const badge = document.getElementById("backendModeBadge");
   if (badge) {
     if (state.cloudMode) {
-      badge.textContent = "Cloudflare D1 + R2 云端实时协同";
-      badge.className = "ws-badge ws-badge-ok";
+      badge.textContent = "云端实时";
+      badge.title = "Cloudflare D1 + R2 云端实时协同已连接";
+      badge.className = "ws-badge ws-badge-ok topbar-mode-badge";
     } else {
-      badge.textContent = "本地演示模式（启动 Functions 后自动接通云端）";
-      badge.className = "ws-badge ws-badge-gold";
+      badge.textContent = "演示模式";
+      badge.title = "本地演示模式（启动 Cloudflare Functions 后自动接通云端）";
+      badge.className = "ws-badge ws-badge-gold topbar-mode-badge";
     }
   }
 
   const uBadge = document.getElementById("currentUserBadge");
   if (uBadge && state.user) {
-    uBadge.textContent = `${state.user.username} · ${state.user.role}`;
+    uBadge.textContent = state.user.username;
+    uBadge.title = `${state.user.username} · ${state.user.role}`;
   }
 
   const imgCount = getSkuProjects("image").length;
   const vidCount = getSkuProjects("video").length;
   const activeJobs = state.jobs.filter((j) => j.status === "QUEUED" || j.status === "RUNNING" || j.status === "WAITING_ANCHOR").length;
+  const failedJobs = state.jobs.filter((j) => j.status === "FAILED").length;
 
   const setBadge = (id, txt) => {
     const el = document.getElementById(id);
@@ -72,9 +148,90 @@ function renderTopBar() {
   setBadge("navVidCount", vidCount);
   setBadge("navAssetCount", state.counts.r2Objects || state.skuAssets.length);
   setBadge("navJobCount", activeJobs || state.jobs.length);
+
+  const taskBtn = document.getElementById("openTaskCenterBtn");
+  const taskBadge = document.getElementById("taskCenterBadge");
+  if (taskBadge && taskBtn) {
+    if (activeJobs > 0) {
+      taskBadge.textContent = `${activeJobs} 运行`;
+      taskBtn.classList.add("has-running");
+      taskBtn.classList.remove("has-failed");
+    } else if (failedJobs > 0) {
+      taskBadge.textContent = `${failedJobs} 异常`;
+      taskBtn.classList.add("has-failed");
+      taskBtn.classList.remove("has-running");
+    } else {
+      taskBadge.textContent = String(state.jobs.length);
+      taskBtn.classList.remove("has-running", "has-failed");
+    }
+  }
 }
 
-export function switchWorkspaceTab(tabName) {
+function renderTaskCenterModal() {
+  const body = document.getElementById("taskCenterBody");
+  const sub = document.getElementById("taskCenterSubtitle");
+  if (!body) return;
+
+  const jobs = [...(state.jobs || [])].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+  const running = jobs.filter((j) => j.status === "QUEUED" || j.status === "RUNNING" || j.status === "WAITING_ANCHOR");
+  const failed = jobs.filter((j) => j.status === "FAILED");
+  const done = jobs.filter((j) => j.status === "SUCCEEDED");
+
+  if (sub) {
+    sub.textContent = `运行/排队中 ${running.length} · 失败异常 ${failed.length} · 已归档完成 ${done.length}`;
+  }
+
+  if (jobs.length === 0) {
+    body.innerHTML = `<div class="ws-panel-subtle text-xs text-muted" style="text-align:center;padding:24px;">当前暂无 AI 生成任务。在平面工坊或视频工坊发起生图/视频生成后，这里会实时追踪全部进度与费用。</div>`;
+    return;
+  }
+
+  const badgeOf = (st) => {
+    if (st === "SUCCEEDED") return { cls: "ws-badge-ok", txt: "已完成" };
+    if (st === "FAILED") return { cls: "ws-badge-err", txt: "生成失败" };
+    if (st === "RUNNING") return { cls: "ws-badge-gold", txt: "生成中…" };
+    if (st === "WAITING_ANCHOR") return { cls: "ws-badge-warn", txt: "等待锚点" };
+    return { cls: "ws-badge-warn", txt: "排队中…" };
+  };
+
+  body.innerHTML = jobs
+    .slice(0, 30)
+    .map((j) => {
+      const b = badgeOf(j.status);
+      const proj = state.projects.find((p) => p.id === j.project_id);
+      const ctype = proj?.campaign_type || "video";
+      const costTxt = Number(j.estimated_cost_usd || 0) > 0 ? formatUsd(j.estimated_cost_usd) : "";
+      return `
+        <div class="ws-panel-subtle flex-row justify-between flex-wrap" style="gap:10px;padding:10px 12px;">
+          <div style="min-width:220px;flex:1;">
+            <div class="flex-row flex-wrap" style="gap:6px;">
+              <span class="ws-badge ${b.cls}">${b.txt}</span>
+              <span class="text-xs text-ivory" style="font-weight:600;">${escHtml(j.project_id || "-")} · ${escHtml(j.shot_code || j.job_type)}</span>
+              <span class="ws-badge">${escHtml(j.engine || "-")}</span>
+              ${costTxt ? `<span class="text-xxs text-gold mono">${costTxt}</span>` : ""}
+            </div>
+            <div class="text-xxs text-muted" style="margin-top:4px;">
+              ${escHtml(j.error_msg || j.prompt || j.job_type || "").slice(0, 140)}
+            </div>
+            <div class="text-xxs text-muted" style="margin-top:2px;opacity:0.75;">
+              提交人：${escHtml(j.created_by || "-")} · ${escHtml((j.created_at || "").slice(0, 16).replace("T", " "))}
+            </div>
+          </div>
+          <div class="flex-row" style="gap:6px;">
+            ${j.output_r2_url ? `<a href="${escHtml(j.output_r2_url)}" target="_blank" rel="noopener" class="ws-btn ws-btn-sm ws-btn-ghost">查看成片 ↗</a>` : ""}
+            ${
+              j.project_id
+                ? `<button type="button" class="ws-btn ws-btn-sm ws-btn-surface" data-task-jump-project="${escHtml(j.project_id)}" data-task-jump-type="${escHtml(ctype)}">前往项目</button>`
+                : ""
+            }
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+export function switchWorkspaceTab(tabName, { skipHash = false } = {}) {
   state.activeTab = tabName;
   const views = {
     sku: "viewSkuHub",
@@ -90,6 +247,7 @@ export function switchWorkspaceTab(tabName) {
     btn.classList.toggle("active", btn.dataset.tab === tabName);
   });
 
+  if (!skipHash) syncUrlHash();
   renderAll();
   if (tabName === "assets" && !state.assetsOverview) {
     loadAssetsOverview().catch(() => {});
@@ -105,9 +263,12 @@ export function renderAll() {
   else if (state.activeTab === "engines") renderEnginesAndCi();
 
   if (state.drawerVariantId) populateDrawer(state.drawerVariantId);
+  const taskModal = document.getElementById("taskCenterModal");
+  if (taskModal && !taskModal.classList.contains("hidden")) renderTaskCenterModal();
 }
 
 state.renderCallback = renderAll;
+state.syncUrlHash = syncUrlHash;
 
 // ==================== 登录与会话生命周期 ====================
 async function handleLogin(username, password) {
@@ -126,7 +287,7 @@ async function handleLogin(username, password) {
       safeSetStorage("ws_studio_token", res.token);
       safeSetStorage("ws_studio_user", JSON.stringify(res.user));
       await refreshWorkspace();
-      enterStudio();
+      await enterStudio();
       return;
     } catch (err) {
       errEl.textContent = err.message || "登录验证失败";
@@ -146,13 +307,18 @@ async function handleLogin(username, password) {
   state.user = { username: uTrim, role: matched.role };
   safeSetStorage("ws_studio_user", JSON.stringify(state.user));
   loadLocalDemoStore();
-  enterStudio();
+  await enterStudio();
 }
 
-function enterStudio() {
+async function enterStudio() {
   document.getElementById("loginView").classList.add("hidden");
   document.getElementById("studioView").classList.remove("hidden");
-  renderAll();
+  if (window.location.hash && window.location.hash.startsWith("#/")) {
+    await applyHashRoute(window.location.hash);
+  } else {
+    syncUrlHash();
+    renderAll();
+  }
 
   if (state.pollTimer) clearInterval(state.pollTimer);
   state.pollTimer = setInterval(async () => {
@@ -190,8 +356,42 @@ function updateDrawerVideoControls() {
   if (badge) badge.textContent = `预估 ${formatUsd(est)}${isShootout ? " (双模型)" : ""}`;
 }
 
-function openDrawer(variantId) {
+function setDrawerSubTab(tabKey = "tweak") {
+  const valid = ["tweak", "video", "comments"].includes(tabKey) ? tabKey : "tweak";
+  state.uiPrefs.drawerSubTab = valid;
+  document.querySelectorAll(".ws-drawer-tab").forEach((btn) => {
+    const isAct = btn.dataset.drawerTab === valid;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", isAct ? "true" : "false");
+  });
+  document.getElementById("drawerTabTweak")?.classList.toggle("hidden", valid !== "tweak");
+  document.getElementById("drawerTabVideo")?.classList.toggle("hidden", valid !== "video");
+  document.getElementById("drawerTabComments")?.classList.toggle("hidden", valid !== "comments");
+}
+
+function getShotSiblingVariants(variantId) {
+  const v = state.variants.find((x) => x.id === variantId);
+  if (!v) return [];
+  return state.variants
+    .filter((x) => x.shot_id === v.shot_id)
+    .sort((a, b) => Number(a.version || 0) - Number(b.version || 0));
+}
+
+function navigateDrawerVersion(delta) {
+  if (!state.drawerVariantId) return;
+  const siblings = getShotSiblingVariants(state.drawerVariantId);
+  if (siblings.length <= 1) return;
+  const curIdx = siblings.findIndex((x) => x.id === state.drawerVariantId);
+  if (curIdx < 0) return;
+  const nextIdx = (curIdx + delta + siblings.length) % siblings.length;
+  state.drawerVariantId = siblings[nextIdx].id;
+  populateDrawer(state.drawerVariantId);
+}
+
+function openDrawer(variantId, initialTab = "") {
   state.drawerVariantId = variantId;
+  if (initialTab) setDrawerSubTab(initialTab);
+  else setDrawerSubTab(state.uiPrefs.drawerSubTab || "tweak");
   populateDrawer(variantId);
   document.getElementById("drawerBackdrop").classList.remove("hidden");
 }
@@ -208,24 +408,34 @@ function populateDrawer(variantId) {
   const proj = state.projects.find((p) => p.id === v.project_id);
   const st = statusMeta(v.status);
 
+  // 同镜版本切换器
+  const siblings = getShotSiblingVariants(variantId);
+  const curIdx = Math.max(0, siblings.findIndex((x) => x.id === variantId));
+  const prevBtn = document.getElementById("drawerPrevVerBtn");
+  const nextBtn = document.getElementById("drawerNextVerBtn");
+  const pagerEl = document.getElementById("drawerVerPager");
+  if (pagerEl) pagerEl.textContent = `${curIdx + 1}/${Math.max(1, siblings.length)}`;
+  if (prevBtn) prevBtn.disabled = siblings.length <= 1;
+  if (nextBtn) nextBtn.disabled = siblings.length <= 1;
+
   document.getElementById("drawerShotTag").textContent = `[${v.sku_id || proj?.sku_id || "WS-LIP-001"}] ${v.project_id} · ${v.shot_code} · v${v.version} (${st.label})`;
   document.getElementById("drawerTitle").textContent = shot ? shot.title : v.shot_code;
   document.getElementById("drawerImg").src = v.r2_url;
   document.getElementById("drawerR2Link").href = v.r2_url;
   document.getElementById("drawerVersionMeta").textContent =
-    `引擎: ${v.engine}${v.seed ? ` · Seed:${v.seed}` : ""} · 创建: ${v.created_by}${v.locked_by ? ` · 锁定: ${v.locked_by}` : ""}`;
+    `引擎: ${v.engine}${v.seed ? ` · 随机种子:${v.seed}` : ""} · 创建: ${v.created_by}${v.locked_by ? ` · 定稿: ${v.locked_by}` : ""}`;
   document.getElementById("drawerPromptText").textContent = v.prompt;
 
-  // 废片黑帧哨兵警示条
+  // 质检黑帧哨兵警示条
   const qcBanner = document.getElementById("drawerQcBanner");
   const isQcBad = v.qc_status === "black_frame" || v.qc_status === "warning";
   qcBanner?.classList.toggle("hidden", !isQcBad);
   if (isQcBad) {
     const qcMsg = document.getElementById("drawerQcMsg");
-    if (qcMsg) qcMsg.textContent = v.qc_status === "black_frame" ? "⚠ 废片哨兵检测到疑似黑帧（安全过滤误杀），建议点击右侧一键安全化改写重绘" : "⚠ 画面体积偏小，建议复核或重新生成";
+    if (qcMsg) qcMsg.textContent = v.qc_status === "black_frame" ? "⚠ 质检哨兵检测到疑似黑帧（安全过滤误杀），建议点击右侧一键安全化改写重绘" : "⚠ 画面体积偏小，建议复核或重新生成";
   }
 
-  // 望舒高频 Prompt 预设词下拉（微调 + 视频运镜）
+  // 望舒高频提示词预设下拉（微调 + 视频运镜）
   const tweakPresetSel = document.getElementById("drawerTweakPresetSelect");
   if (tweakPresetSel) {
     tweakPresetSel.innerHTML =
@@ -255,7 +465,7 @@ function populateDrawer(variantId) {
       skuRefs.map((a) => `<option value="${escHtml(a.r2_url)}">+ 融合 SKU 参考：${escHtml(a.title)}</option>`).join("");
   }
 
-  // 视频引擎下拉（含 FLF 首尾帧与 Flux 3 Extend 续写）
+  // 视频引擎下拉（含首尾帧衔接与尾帧续写）
   const vidProviders = state.providers.filter((p) => p.capability.startsWith("video."));
   const vidEngineSel = document.getElementById("drawerVideoEngineSelect");
   const secEngineSel = document.getElementById("drawerSecondVideoEngineSelect");
@@ -266,7 +476,7 @@ function populateDrawer(variantId) {
   if (secEngineSel && secEngineSel.dataset.loaded !== "1") {
     secEngineSel.innerHTML = vidProviders
       .filter((p) => p.capability === "video.i2v" || p.capability === "video.flf")
-      .map((p, idx) => `<option value="${escHtml(p.id)}" ${idx === 2 ? "selected" : ""}>盲测对比模型: ${escHtml(p.name)}</option>`)
+      .map((p, idx) => `<option value="${escHtml(p.id)}" ${idx === 2 ? "selected" : ""}>盲测对比引擎: ${escHtml(p.name)}</option>`)
       .join("");
     secEngineSel.dataset.loaded = "1";
   }
@@ -276,17 +486,17 @@ function populateDrawer(variantId) {
   if (endFrameSel) {
     const otherVars = state.variants.filter((x) => x.project_id === v.project_id && x.id !== v.id);
     endFrameSel.innerHTML =
-      `<option value="">不指定尾帧（单首帧 I2V）</option>` +
-      otherVars.map((ov) => `<option value="${escHtml(ov.r2_url)}">尾帧衔接至 -> ${escHtml(ov.shot_code)} v${ov.version} (${escHtml(ov.status)})</option>`).join("");
+      `<option value="">不指定尾帧（单首帧图生视频）</option>` +
+      otherVars.map((ov) => `<option value="${escHtml(ov.r2_url)}">尾帧衔接至 → ${escHtml(ov.shot_code)} v${ov.version} (${escHtml(statusMeta(ov.status).label)})</option>`).join("");
   }
 
-  // 已有 R2 视频源选择器（用于 Flux 3 Extend 尾帧续写 & Aleph 2.0 换物，零手动贴 URL）
+  // 已有 R2 视频源选择器（用于续写与换产品，零手动贴 URL）
   const srcVidSel = document.getElementById("drawerSourceVideoSelect");
   if (srcVidSel) {
     const existingVideos = state.jobs.filter((j) => j.status === "SUCCEEDED" && j.output_r2_url && j.output_r2_url.endsWith(".mp4"));
     srcVidSel.innerHTML =
       existingVideos.length === 0
-        ? `<option value="">当前尚无已归档 R2 视频片段（请先生成任意一段 I2V 视频）</option>`
+        ? `<option value="">当前尚无已归档 R2 视频片段（请先生成任意一段视频）</option>`
         : existingVideos
             .map((j) => `<option value="${escHtml(j.output_r2_url)}">${escHtml(j.project_id)} · ${escHtml(j.shot_code)} (${escHtml(j.engine)})</option>`)
             .join("");
@@ -298,9 +508,12 @@ function populateDrawer(variantId) {
     motionEl.dataset.boundVid = v.id;
   }
 
-  // 批注列表
+  // 批注列表与子标签计数
   const cList = document.getElementById("drawerCommentsList");
   const cmts = state.comments.filter((c) => c.variant_id === v.id);
+  const cCountEl = document.getElementById("drawerCommentTabCount");
+  if (cCountEl) cCountEl.textContent = String(cmts.length);
+
   cList.innerHTML =
     cmts.length === 0
       ? `<div class="text-xxs text-muted">暂无团队审片批注。</div>`
@@ -317,6 +530,7 @@ function populateDrawer(variantId) {
           )
           .join("");
 
+  setDrawerSubTab(state.uiPrefs.drawerSubTab || "tweak");
   updateDrawerVideoControls();
 }
 
@@ -326,13 +540,21 @@ async function setVariantStatus(variantId, status) {
 
   const payload = { variant_id: variantId, status };
   if (status === "locked" && target.qc_status === "black_frame") {
-    const reason = window.prompt("⚠ 该素材被 QC 哨兵判定为黑帧嫌疑，若确认强制选用请输入原因：");
-    if (!reason || !reason.trim()) {
-      showToast("已取消锁定黑帧嫌疑素材（需填写强制选用原因）", "info");
+    const form = await openStudioForm({
+      title: "强制锁定质检黑帧嫌疑素材",
+      description: "该素材被质检哨兵判定为黑帧嫌疑。若你已人工确认画面正常，请填写强制选用的原因后继续锁定。",
+      submitText: "确认强制定稿",
+      tone: "crimson",
+      fields: [
+        { name: "reason", label: "强制选用原因", type: "textarea", rows: 2, required: true, placeholder: "例如：暗调艺术光影构图，人工复核无黑屏" },
+      ],
+    });
+    if (!form || !form.reason) {
+      showToast("已取消锁定黑帧嫌疑素材", "info");
       return;
     }
     payload.force_override = true;
-    payload.override_reason = reason.trim();
+    payload.override_reason = form.reason;
   }
 
   if (state.cloudMode) {
@@ -362,7 +584,7 @@ async function setVariantStatus(variantId, status) {
   showToast(`已将 ${target.shot_code} v${target.version} 设为「${statusMeta(status).label}」`, "success");
 }
 
-// ==================== 弹窗控制（新建/编辑 SKU、新建企划、FCPXML + 离线 ZIP） ====================
+// ==================== 弹窗控制（新建/编辑 SKU、新建企划、FCPXML 导出前检视清单 + 离线 ZIP） ====================
 function openSkuModal(editSkuId = "") {
   const existing = editSkuId ? state.skus.find((s) => s.id === editSkuId) : null;
   document.getElementById("skuModalTitle").textContent = existing ? `编辑 SKU 档案 · ${existing.code}` : "新建望舒 SKU 数字孪生档案";
@@ -426,40 +648,99 @@ async function openFcpxmlModal() {
       fps: 24,
       vi_layers: viRow ? [{ key: viRow.sub_key, name: viRow.title, r2_url: viRow.r2_url, path: `media/${viRow.sub_key}.png`, scale: 0.36, pos_y: 30 }] : [],
       audio_clips: [],
-      shots: projShots.map((s) => ({
-        shot_code: s.code,
-        title: s.title,
-        ru_subtitle: s.ru_subtitle || "",
-        edit_duration: s.edit_duration || 3.2,
-        trim_in: 0.45,
-        takes: [],
-      })),
+      shots: projShots.map((s) => {
+        const shotTakes = state.jobs.filter(
+          (j) =>
+            j.project_id === pid &&
+            j.shot_code === s.code &&
+            j.status === "SUCCEEDED" &&
+            j.output_r2_url &&
+            j.output_r2_url.endsWith(".mp4") &&
+            j.qc_status !== "black_frame"
+        );
+        return {
+          shot_code: s.code,
+          title: s.title,
+          ru_subtitle: s.ru_subtitle || "",
+          edit_duration: s.edit_duration || 3.2,
+          trim_in: 0.45,
+          takes: shotTakes.map((t) => ({ job_id: t.id, role: t.take_role || "candidate", r2_url: t.output_r2_url, engine: t.engine })),
+        };
+      }),
     };
     if (viRow) manifest = [{ filename: `${viRow.sub_key}.png`, media_path: `media/${viRow.sub_key}.png`, r2_url: viRow.r2_url, kind: "image" }];
   }
 
-  latestFcpExportConfig = { pid, cfg, manifest };
-  const totalTakes = (cfg.shots || []).reduce((s, sh) => s + (sh.takes?.length || 0), 0);
+  const shotsList = cfg.shots || [];
+  const totalTakes = shotsList.reduce((s, sh) => s + (sh.takes?.length || 0), 0);
+  const readyShots = shotsList.filter((sh) => (sh.takes?.length || 0) > 0).length;
+  latestFcpExportConfig = { pid, cfg, manifest, totalTakes };
+
   const summaryEl = document.getElementById("fcpManifestSummary");
   if (summaryEl) {
     const demoWarnHtml = !state.cloudMode
-      ? `<div style="margin-bottom:8px;"><span class="ws-badge ws-badge-warn">⚠ 演示占位模式：请接入云端后导出真实 FCPXML</span></div>`
+      ? `<div style="margin-bottom:8px;"><span class="ws-badge ws-badge-warn">⚠ 演示模式：请接入云端后导出真实多轨工程</span></div>`
       : "";
     summaryEl.innerHTML = `
       ${demoWarnHtml}
-      <div class="flex-row flex-wrap" style="gap:12px;">
-        <span class="ws-badge ws-badge-gold">分镜数：${(cfg.shots || []).length}</span>
-        <span class="ws-badge ws-badge-ok">入选主 Take + 试演集：${totalTakes} 段</span>
+      <div class="flex-row flex-wrap" style="gap:10px;">
+        <span class="ws-badge ws-badge-gold">就绪分镜：${readyShots}/${shotsList.length}</span>
+        <span class="ws-badge ${totalTakes > 0 ? "ws-badge-ok" : "ws-badge-err"}">可打包视频片段：${totalTakes} 段</span>
         <span class="ws-badge">俄语旁白 / 音效：${(cfg.audio_clips || []).length} 条</span>
-        <span class="ws-badge">透明 VI 金标层：${(cfg.vi_layers || []).length} 个</span>
-        <span class="ws-badge ws-badge-crimson">离线 ZIP 待打包媒体：${manifest.length} 个文件</span>
+        <span class="ws-badge">透明金标层：${(cfg.vi_layers || []).length} 个</span>
+        <span class="ws-badge ws-badge-crimson">离线包待下载媒体：${manifest.length} 个文件</span>
       </div>
     `;
   }
 
+  // 分镜级导出前检视清单
+  const checklistHost = document.getElementById("fcpChecklistHost");
+  if (checklistHost) {
+    const blackFrameJobs = state.jobs.filter((j) => j.project_id === pid && j.qc_status === "black_frame");
+    checklistHost.innerHTML = `
+      <div class="ws-panel-subtle stack-sm" style="max-height:220px;overflow-y:auto;">
+        <div class="flex-row justify-between">
+          <span class="text-xs text-ivory" style="font-weight:600;">导出前逐镜检视清单</span>
+          <span class="text-xxs text-muted">自动跳过前 0.45 秒解冻帧与黑帧异常片段</span>
+        </div>
+        ${
+          shotsList.length === 0
+            ? `<div class="text-xs text-muted">当前项目暂无分镜。</div>`
+            : shotsList
+                .map((sh) => {
+                  const cnt = sh.takes?.length || 0;
+                  const hasPrimary = (sh.takes || []).some((t) => t.role === "primary" || t.take_role === "primary");
+                  const badCnt = blackFrameJobs.filter((j) => j.shot_code === sh.shot_code).length;
+                  return `
+                    <div class="ws-fcp-check-row">
+                      <div class="flex-row flex-wrap" style="gap:6px;">
+                        <span class="ws-badge ${cnt > 0 ? "ws-badge-ok" : "ws-badge-err"}">${cnt > 0 ? (hasPrimary ? "✓ 主选就绪" : "◎ 暂用候选") : "✕ 缺视频"}</span>
+                        <span class="text-xs text-ivory" style="font-weight:600;">${escHtml(sh.shot_code)} · ${escHtml(sh.title || "")}</span>
+                        <span class="text-xxs text-muted mono">${Number(sh.edit_duration || 3.2).toFixed(1)}s</span>
+                        ${badCnt > 0 ? `<span class="ws-badge ws-badge-warn">已拦截 ${badCnt} 条黑帧</span>` : ""}
+                      </div>
+                      <div class="text-xxs text-muted">${cnt > 0 ? `${cnt} 段视频入轨` : "未生成视频，导出时将跳过"}${sh.ru_subtitle ? ` · 字幕: ${escHtml(sh.ru_subtitle)}` : ""}</div>
+                    </div>
+                  `;
+                })
+                .join("")
+        }
+      </div>
+    `;
+  }
+
+  const zeroAlert = document.getElementById("fcpZeroTakesAlert");
+  const zipBtn = document.getElementById("downloadFcpZipBtn");
+  const hasPlayableTakes = totalTakes > 0;
+  zeroAlert?.classList.toggle("hidden", hasPlayableTakes);
+  if (zipBtn) {
+    zipBtn.disabled = !hasPlayableTakes;
+    zipBtn.title = hasPlayableTakes ? "一键打包 .fcpxml 与全部离线视频/音频/金标媒体" : "尚无已生成的视频片段，无法打包有效离线工程";
+  }
+
   document.getElementById("jsonModalTitle").textContent = `导出 Final Cut Pro v1.10 多轨工程 (${pid})`;
   document.getElementById("jsonModalDesc").textContent =
-    "自动将 primary Take 置主轨、audition 编入 <audition> 试演集，挂载 ElevenLabs 俄语配音/Foley 音效 (lane=-1/-2)、俄语 Basic Title 字幕 (lane=1) 及透明 WANGSHU 金标层 (lane=2)。";
+    "自动将主选片段放入主轨、试演片段编入试演集，挂载俄语配音/音效、俄语字幕及透明 WANGSHU 金标层。";
   document.getElementById("jsonModalTextarea").value = JSON.stringify(cfg, null, 2);
   const progEl = document.getElementById("fcpZipProgress");
   if (progEl) {
@@ -490,6 +771,9 @@ function downloadFcpManifestLinks(pid, manifest) {
 
 async function downloadFcpOfflineZip() {
   if (!latestFcpExportConfig) return;
+  if (!latestFcpExportConfig.totalTakes) {
+    return showToast("当前项目尚无任何可打包的视频片段，请先生成视频后再导出 ZIP", "error");
+  }
   if (!window.JSZip) {
     return showToast("JSZip 库尚未加载完成，请稍后重试", "error");
   }
@@ -541,9 +825,13 @@ async function downloadFcpOfflineZip() {
 
         if (totalBytes > MAX_ZIP_BYTES && !memoryLimitConfirmed) {
           const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
-          const proceed = window.confirm(
-            `⚠ 已下载媒体总体积达到 ${totalMb} MB，超过浏览器 200 MB 安全内存上限，继续在浏览器内打包 ZIP 可能导致页面崩溃。\n\n建议点击「取消」暂停打包，直接下载 .fcpxml 时间轴与 R2 媒体直链清单；若需强行继续请点击「确定」。`
-          );
+          const proceed = await openStudioConfirm({
+            title: "离线工程包体积超过浏览器安全上限",
+            message: `已下载媒体总体积达到 ${totalMb} MB（超过 200 MB 浏览器内存保护阈值），继续打包可能导致页面卡顿。\n\n建议点击「暂停打包」改用 .fcpxml + 媒体直链清单；若需强行继续请点击「继续打包」。`,
+            confirmText: "继续打包",
+            cancelText: "暂停打包",
+            tone: "crimson",
+          });
           if (!proceed) {
             progEl.className = "ws-badge ws-badge-warn";
             progEl.style.display = "flex";
@@ -598,7 +886,7 @@ async function downloadFcpOfflineZip() {
     zip.file(
       "README_FCP_IMPORT.txt",
       [
-        `WangShu Creative OS v3.1 — Final Cut Pro 离线工程包`,
+        `WangShu Creative OS v3.3 — Final Cut Pro 离线工程包`,
         `项目编号: ${pid}`,
         `打包时间: ${new Date().toISOString()}`,
         `使用方法: 解压后直接双击 ${xmlFilename} 导入 Final Cut Pro，media/ 目录相对路径已严格对齐，零路径重连。`,
@@ -625,7 +913,7 @@ async function downloadFcpOfflineZip() {
     progEl.textContent = `❌ 打包失败: ${err.message}`;
     showToast(`打包 ZIP 失败: ${err.message}`, "error");
   } finally {
-    btn.disabled = false;
+    btn.disabled = !latestFcpExportConfig?.totalTakes;
   }
 }
 
@@ -638,15 +926,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("loginForm").addEventListener("submit", (e) => {
     e.preventDefault();
     handleLogin(document.getElementById("loginUser").value, document.getElementById("loginPass").value);
-  });
-
-  document.querySelectorAll(".quick-acct").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.getElementById("loginUser").value = btn.dataset.quickUser || "";
-      const passEl = document.getElementById("loginPass");
-      passEl.value = "";
-      passEl.focus();
-    });
   });
 
   document.getElementById("logoutBtn").addEventListener("click", () => {
@@ -665,14 +944,43 @@ window.addEventListener("DOMContentLoaded", async () => {
     const skuProjs = getSkuProjects();
     if (skuProjs[0]) state.activeProjectId = skuProjs[0].id;
     await refreshWorkspace();
+    syncUrlHash();
   });
 
   document.getElementById("openNewSkuModalBtn").addEventListener("click", () => openSkuModal(""));
   document.getElementById("globalRefreshBtn").addEventListener("click", async () => {
     state.graphState = null;
+    state.uiPrefs.pendingLiveUpdate = false;
     await refreshWorkspace();
     if (state.activeTab === "assets") await loadAssetsOverview();
     showToast("已同步最新工作台数据", "success");
+  });
+
+  // 全局任务中心
+  document.getElementById("openTaskCenterBtn")?.addEventListener("click", () => {
+    renderTaskCenterModal();
+    document.getElementById("taskCenterModal")?.classList.remove("hidden");
+  });
+  document.getElementById("closeTaskCenterBtn")?.addEventListener("click", () => {
+    document.getElementById("taskCenterModal")?.classList.add("hidden");
+  });
+  document.getElementById("taskCenterModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "taskCenterModal") document.getElementById("taskCenterModal")?.classList.add("hidden");
+  });
+  document.getElementById("taskCenterPollBtn")?.addEventListener("click", async () => {
+    if (state.cloudMode) {
+      try {
+        await apiCall("/jobs/poll", "POST", {});
+        await refreshWorkspace();
+        renderTaskCenterModal();
+        showToast("已刷新全部 AI 任务状态", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    } else {
+      renderTaskCenterModal();
+      showToast("演示模式下已刷新本地任务列表", "info");
+    }
   });
 
   document.querySelectorAll(".nav-tab-btn").forEach((btn) => {
@@ -681,10 +989,63 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
+  // URL Hash 浏览器前进/后退响应
+  window.addEventListener("hashchange", () => {
+    if (!state.user) return;
+    applyHashRoute(window.location.hash).catch(() => {});
+  });
+
+  // 全局键盘快捷键：Escape 关闭最上层弹窗 / 抽屉内支持 L、T、←、→
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      const dialogModal = document.getElementById("studioDialogModal");
+      if (dialogModal && !dialogModal.classList.contains("hidden")) {
+        e.preventDefault();
+        closeStudioDialog(null);
+        return;
+      }
+      const closeOrder = ["taskCenterModal", "jsonModal", "campaignModal", "skuModal"];
+      for (const id of closeOrder) {
+        const el = document.getElementById(id);
+        if (el && !el.classList.contains("hidden")) {
+          e.preventDefault();
+          el.classList.add("hidden");
+          return;
+        }
+      }
+      if (state.drawerVariantId) {
+        e.preventDefault();
+        closeDrawer();
+      }
+      return;
+    }
+
+    // 审片抽屉快捷操作（输入框聚焦时不拦截）
+    if (state.drawerVariantId) {
+      const dialogOpen = !document.getElementById("studioDialogModal")?.classList.contains("hidden");
+      if (dialogOpen) return;
+      const tag = (document.activeElement?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        navigateDrawerVersion(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        navigateDrawerVersion(1);
+      } else if (e.key === "l" || e.key === "L") {
+        e.preventDefault();
+        setVariantStatus(state.drawerVariantId, "locked");
+      } else if (e.key === "t" || e.key === "T") {
+        e.preventDefault();
+        setVariantStatus(state.drawerVariantId, "needs_tweak");
+      }
+    }
+  });
+
   // 全局事件委托
   document.body.addEventListener("click", async (e) => {
     const openDrw = e.target.closest("[data-open-drawer]");
-    if (openDrw) return openDrawer(openDrw.dataset.openDrawer);
+    if (openDrw) return openDrawer(openDrw.dataset.openDrawer, openDrw.dataset.drawerTab || "");
 
     const quickLock = e.target.closest("[data-quick-lock]");
     if (quickLock) return setVariantStatus(quickLock.dataset.quickLock, "locked");
@@ -712,6 +1073,19 @@ window.addEventListener("DOMContentLoaded", async () => {
     const jumpTabBtn = e.target.closest("[data-jump-tab]");
     if (jumpTabBtn) return switchWorkspaceTab(jumpTabBtn.dataset.jumpTab);
 
+    const taskJumpBtn = e.target.closest("[data-task-jump-project]");
+    if (taskJumpBtn) {
+      document.getElementById("taskCenterModal")?.classList.add("hidden");
+      const pid = taskJumpBtn.dataset.taskJumpProject;
+      const ctype = taskJumpBtn.dataset.taskJumpType || "video";
+      if (ctype === "image") state.activeImageProjectId = pid;
+      else state.activeVideoProjectId = pid;
+      state.graphState = null;
+      await refreshWorkspace(pid);
+      switchWorkspaceTab(ctype === "image" ? "image" : "video");
+      return;
+    }
+
     const jumpCampBtn = e.target.closest("[data-jump-campaign]");
     if (jumpCampBtn) {
       const pid = jumpCampBtn.dataset.jumpCampaign;
@@ -734,13 +1108,14 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     const useRefBtn = e.target.closest("[data-use-ref-in-image]");
     if (useRefBtn) {
+      if (useRefBtn.disabled) return;
       const u = useRefBtn.dataset.useRefInImage;
       if (!state.selectedRefUrls.includes(u)) {
         if (state.selectedRefUrls.length >= 4) state.selectedRefUrls.shift();
         state.selectedRefUrls.push(u);
       }
       switchWorkspaceTab("image");
-      showToast("已将该参考图加入平面广告多图融合工作台", "success");
+      showToast("已将该参考图加入平面工坊多图融合面板", "success");
       return;
     }
 
@@ -752,13 +1127,21 @@ window.addEventListener("DOMContentLoaded", async () => {
       return;
     }
 
-    if (e.target.id === "openFcpExportBtn") return openFcpxmlModal();
+    if (e.target.id === "openFcpExportBtn" || e.target.closest("[data-open-fcp-export]")) {
+      return openFcpxmlModal();
+    }
   });
 
   // ==================== 抽屉内部事件 ====================
   document.getElementById("closeDrawerBtn").addEventListener("click", closeDrawer);
+  document.getElementById("drawerPrevVerBtn")?.addEventListener("click", () => navigateDrawerVersion(-1));
+  document.getElementById("drawerNextVerBtn")?.addEventListener("click", () => navigateDrawerVersion(1));
   document.getElementById("drawerBackdrop").addEventListener("click", (e) => {
     if (e.target.id === "drawerBackdrop") closeDrawer();
+  });
+
+  document.querySelectorAll(".ws-drawer-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setDrawerSubTab(btn.dataset.drawerTab));
   });
 
   document.querySelectorAll(".drawer-status-btn").forEach((btn) => {
@@ -787,9 +1170,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     const v = state.variants.find((x) => x.id === state.drawerVariantId);
     if (v?.seed) {
       document.getElementById("drawerTweakSeedInput").value = String(v.seed);
-      showToast(`已填入当前版本 Seed: ${v.seed}`, "info");
+      showToast(`已填入当前版本随机种子: ${v.seed}`, "info");
     } else {
-      showToast("当前版本未记录固定 Seed（新生成版本将自动记录）", "info");
+      showToast("当前版本未记录固定随机种子（新生成版本将自动记录）", "info");
     }
   });
 
@@ -820,8 +1203,14 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (!state.cloudMode) return showToast("云端模式下可提交真实 Flux Kontext 微调队列", "info");
 
     const estCost = estimateClientCostUsd(extraRef ? "fal:flux-kontext-multi" : "fal:flux-kontext", { count });
-    if (count > 1 && !window.confirm(`本次衍生 ${count} 张微调候选，预估消耗 ${formatUsd(estCost)}，确认提交？`)) {
-      return;
+    if (count > 1) {
+      const ok = await openStudioConfirm({
+        title: "确认提交多张微调衍生",
+        message: `本次将衍生 ${count} 张微调候选图，预估消耗 ${formatUsd(estCost)}。\n成片完成后将自动归档至 R2 与当前分镜。`,
+        confirmText: `确认提交 (${formatUsd(estCost)})`,
+        tone: "gold",
+      });
+      if (!ok) return;
     }
 
     try {
@@ -833,7 +1222,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         extra_ref_urls: extraRef ? [extraRef] : [],
       });
       document.getElementById("drawerTweakInput").value = "";
-      showToast(`已提交 ${count} 张微调任务（预估 ${formatUsd(estCost)}），Webhook 将自动归档`, "success");
+      showToast(`已提交 ${count} 张微调任务（预估 ${formatUsd(estCost)}），成片将自动归档`, "success");
       await refreshWorkspace();
     } catch (err) {
       showToast(err.message, "error");
@@ -864,8 +1253,14 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     const shootoutList = isShootout && secondModel && secondModel !== model ? [model, secondModel] : undefined;
     const estCost = (shootoutList || [model]).reduce((s, pid) => s + estimateClientCostUsd(pid, { duration, count: 1 }), 0);
-    if (shootoutList && !window.confirm(`双模型并发盲测 (${shootoutList.join(" + ")}) ${duration}s，本次预估消耗 ${formatUsd(estCost)}，确认提交？`)) {
-      return;
+    if (shootoutList) {
+      const ok = await openStudioConfirm({
+        title: "确认提交双引擎盲测对比",
+        message: `将并发调用 ${shootoutList.join(" + ")} 生成 ${duration} 秒视频片段进行盲测对比。\n本次预估消耗 ${formatUsd(estCost)}。`,
+        confirmText: `确认并发生成 (${formatUsd(estCost)})`,
+        tone: "crimson",
+      });
+      if (!ok) return;
     }
 
     try {
@@ -906,6 +1301,9 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   // ==================== SKU 保存表单 ====================
   document.getElementById("closeSkuModalBtn").addEventListener("click", () => document.getElementById("skuModal").classList.add("hidden"));
+  document.getElementById("skuModal").addEventListener("click", (e) => {
+    if (e.target.id === "skuModal") document.getElementById("skuModal").classList.add("hidden");
+  });
   document.getElementById("skuForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const payload = {
@@ -939,6 +1337,9 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   // ==================== 新建平面/视频企划表单 ====================
   document.getElementById("closeCampaignModalBtn").addEventListener("click", () => document.getElementById("campaignModal").classList.add("hidden"));
+  document.getElementById("campaignModal").addEventListener("click", (e) => {
+    if (e.target.id === "campaignModal") document.getElementById("campaignModal").classList.add("hidden");
+  });
   document.getElementById("campTypeSelect").addEventListener("change", (e) => {
     const isImg = e.target.value === "image";
     document.getElementById("campRatioSelect").value = isImg ? "4:5" : "9:16";
@@ -981,6 +1382,9 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   // ==================== FCPXML & 一键打包离线 ZIP 工程包弹窗 ====================
   document.getElementById("closeJsonModalBtn").addEventListener("click", () => document.getElementById("jsonModal").classList.add("hidden"));
+  document.getElementById("jsonModal").addEventListener("click", (e) => {
+    if (e.target.id === "jsonModal") document.getElementById("jsonModal").classList.add("hidden");
+  });
   document.getElementById("downloadFcpZipBtn").addEventListener("click", downloadFcpOfflineZip);
 
   document.getElementById("downloadFcpxmlBtn").addEventListener("click", async () => {
@@ -1017,7 +1421,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       state.token = savedToken;
       state.user = JSON.parse(savedUser);
       await refreshWorkspace();
-      enterStudio();
+      await enterStudio();
     } catch {
       safeRemoveStorage("ws_studio_token");
     }

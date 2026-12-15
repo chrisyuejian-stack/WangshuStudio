@@ -1,12 +1,11 @@
 /**
- * 望舒 WangShu Creative OS v3.1 — 工作区 3：商业视频广告工坊 (Ad Video Studio)
- * 新增 v3.1 核心能力：
- *  1. 「镜头卡片视图」 ⇄ 「节点连线画布」双视图一键切换（共用同一份 D1 数据）
- *  2. 单片与团队预估成本仪表盘 + 批量提交费用确认弹窗
- *  3. 视频任意帧一键截取回流为新母板（零手动下载/上传，Canvas -> R2 -> D1 variants + 节点画布血缘连线）
- *  4. 双模型并发盲测 (Shootout) 并排静音循环对比 + 三态 Take 角色切换（主 Take / 试演集 / 候选）
- *  5. 自动废片哨兵黑帧标红 + 「一键安全化改写重绘」
- *  6. 底部「全片顺序连播预览条」（自动跳过 0.45s 解冻帧 + 叠加试听 ElevenLabs 俄语旁白/Foley 音效）
+ * 望舒 WangShu Creative OS v3.3 — 工作区 3：商业视频广告工坊 (Ad Video Studio)
+ * 核心能力：
+ *  1. 顶部 5 步制作流程条 + 动态「下一步」主引导按钮
+ *  2. 「卡片视图」⇄「胶片横排」⇄「节点画布」三视图切换（节点画布自动隐藏卡片专属控件并收起过程流）
+ *  3. Live 实时同步零打断护栏（编辑/弹窗/折叠面板展开时不强制重绘，顶部柔和提示条一键同步）
+ *  4. 站内高定弹窗全面替代原生 prompt/confirm + 支持删除分镜 + 生成中动态占位卡片
+ *  5. 人类可读中文导演过程流 + 粗剪连播主选/候选来源徽章 + 前端纯黑图/破图哨兵
  */
 
 import {
@@ -26,8 +25,34 @@ import {
   toCanvasSafeUrl,
   toThumbUrl,
   toPlayableVideoUrl,
+  openStudioConfirm,
+  openStudioForm,
+  isUserEditingOrModalOpen,
+  attachMediaHealthProbes,
 } from "../state.js";
 import { renderVideoNodeGraph, focusGraphTarget, applyLiveGraphSnapshot } from "./video_node_graph.js";
+
+const ACTION_TYPE_LABELS = {
+  storyboard_publish: "发布分镜",
+  edge_connect: "连线衔接",
+  edge_disconnect: "断开连线",
+  batch_submit: "批量生成",
+  image_ready: "母板就绪",
+  tweak_submit: "微调母板",
+  video_submit: "提交视频",
+  video_ready: "视频就绪",
+  audio_ready: "音频就绪",
+  take_selected: "选定主片",
+  take_role_update: "切换片段角色",
+  variant_locked: "定稿母板",
+  variant_status: "更新审片状态",
+  human_override: "人工接管",
+  ai_paused: "暂停/恢复 AI",
+  graph_update: "更新节点图",
+  shot_upsert: "更新分镜",
+  shot_delete: "删除分镜",
+  frame_extract: "截帧回流母板",
+};
 
 function parseLogDetail(raw) {
   if (!raw) return {};
@@ -44,6 +69,261 @@ function formatClockTime(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso).slice(11, 19) || "--:--:--";
   return d.toTimeString().slice(0, 8);
+}
+
+function formatActionTypeLabel(actionType) {
+  const key = String(actionType || "").trim();
+  return ACTION_TYPE_LABELS[key] || (key ? "协同动态" : "系统动态");
+}
+
+function isActiveJobStatus(status) {
+  return status === "QUEUED" || status === "RUNNING" || status === "WAITING_ANCHOR";
+}
+
+function isVideoJob(job) {
+  const jt = String(job?.job_type || "");
+  const eng = String(job?.engine || "");
+  return (
+    jt.startsWith("runway") ||
+    jt === "video_i2v" ||
+    jt === "video_flf" ||
+    jt === "video_extend" ||
+    eng.startsWith("runway:") ||
+    eng.includes("kling") ||
+    eng.includes("veo") ||
+    eng.includes("extend")
+  );
+}
+
+function isAudioJob(job) {
+  const jt = String(job?.job_type || "");
+  const eng = String(job?.engine || "");
+  const out = String(job?.output_r2_url || "");
+  return jt === "audio_gen" || eng.startsWith("elevenlabs:") || /\.(mp3|wav|m4a)(\?|$)/i.test(out);
+}
+
+function isSucceededVideoTake(job) {
+  return (
+    job?.status === "SUCCEEDED" &&
+    Boolean(job?.output_r2_url) &&
+    /\.(mp4|mov|webm)(\?|$)/i.test(String(job.output_r2_url))
+  );
+}
+
+function jobStatusText(status) {
+  switch (status) {
+    case "QUEUED":
+      return "排队中…";
+    case "RUNNING":
+      return "生成中…";
+    case "WAITING_ANCHOR":
+      return "等待首镜锚点…";
+    case "SUCCEEDED":
+      return "已完成";
+    case "FAILED":
+      return "生成失败";
+    default:
+      return String(status || "处理中…");
+  }
+}
+
+function resolveHumanNodeLabel(rawId) {
+  const id = String(rawId || "").trim();
+  if (!id) return "";
+  const nodes = state.graphState?.nodes || [];
+  const matchedNode = nodes.find((n) => n.id === id || n.ref_id === id);
+  if (matchedNode?.label) return matchedNode.label;
+
+  // 兜底：从全局 variants / jobs / shots 反查可读标题
+  const matchedVar = (state.variants || []).find(
+    (v) => id === v.id || id.endsWith(`_${v.id}`) || id === `node_var_${v.id}` || id === `node_master_${v.id}`
+  );
+  if (matchedVar) return `${matchedVar.shot_code || "母板"} v${matchedVar.version}`;
+
+  const matchedJob = (state.jobs || []).find(
+    (j) => id === j.id || id.endsWith(`_${j.id}`) || id === `node_job_${j.id}`
+  );
+  if (matchedJob) return `${matchedJob.shot_code || "视频"} (${matchedJob.engine || "视频节点"})`;
+
+  if (id.includes("_fcp")) return "FCP 导出节点";
+  if (id.includes("_model_")) return `模特节点 (${id.split("_model_")[1] || "签约模特"})`;
+  if (id.includes("_sku_")) return "产品参考节点";
+  if (id.includes("_audio_")) return "音频轨节点";
+  if (id.includes("_video_") || id.includes("_vid_")) return "视频衔接节点";
+  if (id.includes("_master_")) return "视觉母板节点";
+  if (id.startsWith("node_")) return "画布节点";
+  return id;
+}
+
+function humanizeActivitySummary(summary) {
+  const txt = String(summary || "");
+  if (!txt) return "";
+  return txt.replace(/\bnode_[A-Za-z0-9_-]+\b/g, (token) => `「${resolveHumanNodeLabel(token)}」`);
+}
+
+function rerenderPreservingScroll() {
+  const y = window.scrollY || 0;
+  renderVideoStudio();
+  try {
+    window.scrollTo({ top: y, behavior: "instant" });
+  } catch {
+    window.scrollTo(0, y);
+  }
+}
+
+function renderLivePendingBannerHtml() {
+  if (!state.uiPrefs?.pendingLiveUpdate) return "";
+  const msg = state.uiPrefs.pendingLiveSummary || "远端有新进展 · 点击同步最新画面";
+  return `
+    <div class="ws-live-pending-banner" id="videoLivePendingBanner">
+      <span>✦ ${escHtml(msg)}</span>
+      <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="applyPendingLiveBtn">同步最新画面</button>
+    </div>
+  `;
+}
+
+function mountLivePendingBannerInPlace() {
+  const host = document.getElementById("videoLivePendingHost");
+  if (!host) return;
+  host.innerHTML = renderLivePendingBannerHtml();
+  host.querySelector("#applyPendingLiveBtn")?.addEventListener("click", () => {
+    state.uiPrefs.pendingLiveUpdate = false;
+    state.uiPrefs.pendingLiveSummary = "";
+    rerenderPreservingScroll();
+  });
+}
+
+function renderGeneratingCardHtml(job, compact = false) {
+  const stTxt = jobStatusText(job.status);
+  const kindLabel = isVideoJob(job) ? "🎬 视频生成中" : "✦ 母板生成中";
+  const promptSnippet = String(job.prompt || "云端正在渲染中，完成后自动入库并刷新画面…");
+  if (compact) {
+    return `
+      <div class="ws-generating-card" style="flex:0 0 156px;min-height:190px;padding:10px;">
+        <div class="flex-row justify-between" style="gap:4px;">
+          <span class="ws-badge ws-badge-gold" style="font-size:10px;padding:1px 6px;">${escHtml(stTxt)}</span>
+        </div>
+        <div class="text-xxs text-ivory" style="font-weight:600;">${kindLabel}</div>
+        <div class="text-xxs text-muted mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(job.engine || "云端引擎")}</div>
+        <div class="ws-generating-bar"></div>
+        <div class="text-xxs text-muted line-clamp-2">${escHtml(promptSnippet)}</div>
+      </div>`;
+  }
+  return `
+    <div class="ws-generating-card">
+      <div class="flex-row justify-between flex-wrap" style="gap:6px;">
+        <span class="ws-badge ws-badge-gold">${kindLabel}</span>
+        <span class="ws-badge ws-badge-warn">${escHtml(stTxt)}</span>
+      </div>
+      <div class="text-xs text-ivory" style="font-weight:600;">引擎：${escHtml(job.engine || "云端 AI 引擎")}</div>
+      <div class="ws-generating-bar"></div>
+      <div class="text-xxs text-muted line-clamp-2">${escHtml(promptSnippet)}</div>
+    </div>`;
+}
+
+function computeWorkflowProgress(projShots, projVars, projJobs) {
+  const totalShots = projShots.length;
+  const shotsWithVariants = projShots.filter((s) => projVars.some((v) => v.shot_id === s.id)).length;
+  const lockedShots = projShots.filter((s) => projVars.some((v) => v.shot_id === s.id && v.status === "locked")).length;
+  const shotsWithVideo = projShots.filter((s) =>
+    projJobs.some((j) => j.shot_id === s.id && isSucceededVideoTake(j))
+  ).length;
+  const readyPrimaryTakes = projShots.filter((s) =>
+    projJobs.some(
+      (j) =>
+        j.shot_id === s.id &&
+        isSucceededVideoTake(j) &&
+        (j.take_role === "primary" || j.id === s.locked_video_job_id)
+    )
+  ).length;
+
+  const steps = [
+    {
+      key: "script",
+      title: "1. 分镜脚本",
+      countText: `${totalShots} 镜`,
+      done: totalShots > 0,
+    },
+    {
+      key: "masters",
+      title: "2. 母板生成",
+      countText: `${shotsWithVariants}/${totalShots}`,
+      done: totalShots > 0 && shotsWithVariants >= totalShots,
+    },
+    {
+      key: "review",
+      title: "3. 审片定稿",
+      countText: `${lockedShots}/${totalShots}`,
+      done: totalShots > 0 && lockedShots >= totalShots,
+    },
+    {
+      key: "video",
+      title: "4. 视频制作",
+      countText: `${shotsWithVideo}/${totalShots}`,
+      done: totalShots > 0 && shotsWithVideo >= totalShots,
+    },
+    {
+      key: "export",
+      title: "5. 粗剪与导出",
+      countText: `${readyPrimaryTakes}/${totalShots}`,
+      done: totalShots > 0 && readyPrimaryTakes >= totalShots,
+    },
+  ];
+
+  let activeIdx = steps.findIndex((st) => !st.done);
+  if (activeIdx < 0) activeIdx = steps.length - 1;
+
+  let cta = { label: "下一步：导出 Final Cut Pro 工程", action: "export-fcp", isFcpExport: true };
+  if (totalShots === 0) {
+    cta = { label: "下一步：新增第 1 个分镜", action: "add-shot", isFcpExport: false };
+  } else if (shotsWithVariants < totalShots) {
+    cta = { label: "下一步：批量生成母板", action: "batch-master", isFcpExport: false };
+  } else if (lockedShots < totalShots) {
+    cta = { label: "下一步：去审片定稿", action: "review-lock", isFcpExport: false };
+  } else if (shotsWithVideo < totalShots) {
+    cta = { label: "下一步：一键为已定稿分镜生成视频", action: "batch-video", isFcpExport: false };
+  }
+
+  return {
+    totalShots,
+    shotsWithVariants,
+    lockedShots,
+    shotsWithVideo,
+    readyPrimaryTakes,
+    steps,
+    activeIdx,
+    cta,
+  };
+}
+
+function renderWorkflowStepperHtml(progress) {
+  return `
+    <div class="ws-workflow-stepper" id="videoWorkflowStepper">
+      <div class="ws-stepper-steps">
+        ${progress.steps
+          .map((st, idx) => {
+            const cls = st.done ? "is-done" : idx === progress.activeIdx ? "is-active" : "";
+            const prefix = st.done ? "✓" : `${idx + 1}`;
+            const sep = idx < progress.steps.length - 1 ? `<span class="ws-step-sep">→</span>` : "";
+            return `
+              <span class="ws-step-pill ${cls}">
+                <span>${prefix}</span>
+                <span>${escHtml(st.title.replace(/^\d+\.\s*/, ""))}</span>
+                <span class="mono" style="opacity:0.85;">${escHtml(st.countText)}</span>
+              </span>
+              ${sep}`;
+          })
+          .join("")}
+      </div>
+      <div>
+        ${
+          progress.cta.isFcpExport
+            ? `<button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="stepperPrimaryCtaBtn" data-open-fcp-export="1">${escHtml(progress.cta.label)}</button>`
+            : `<button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="stepperPrimaryCtaBtn" data-stepper-action="${escHtml(progress.cta.action)}">${escHtml(progress.cta.label)}</button>`
+        }
+      </div>
+    </div>
+  `;
 }
 
 function renderDirectorActivityFeedHtml(activeProj) {
@@ -89,7 +369,7 @@ function renderDirectorActivityFeedHtml(activeProj) {
         ${
           filtered.length === 0
             ? `<div class="text-xs text-muted" style="text-align:center;padding:28px 12px;">
-                暂无制作过程记录。<br/>当 AI 导演推送分镜、连线或主理人锁片/改词时，每一步将在此实时滚动呈现。
+                暂无制作过程记录。<br/>当 AI 导演推送分镜、连线或主理人定稿/改词时，每一步将在此实时滚动呈现。
               </div>`
             : filtered
                 .map((log) => {
@@ -102,24 +382,35 @@ function renderDirectorActivityFeedHtml(activeProj) {
                   const badgeHtml = isAi
                     ? `<span class="ws-badge badge-ai-actor" style="font-size:10px;padding:1px 6px;">🤖 AI 导演</span>`
                     : isHumanOverride
-                    ? `<span class="ws-badge badge-human-override" style="font-size:10px;padding:1px 6px;">✋ 主理人已接管（锁定保护）</span>`
+                    ? `<span class="ws-badge badge-human-override" style="font-size:10px;padding:1px 6px;">✋ 主理人已接管</span>`
                     : `<span class="ws-badge ws-badge-gold" style="font-size:10px;padding:1px 6px;">👤 ${escHtml(log.actor || "主理人")}</span>`;
 
                   const canLocate = Boolean(
-                    detail.node_id || detail.target_node_id || detail.variant_id || detail.job_id || detail.edge_id || (log.target_type && log.target_type !== "project" && log.target_id)
+                    detail.node_id ||
+                      detail.target_node_id ||
+                      detail.variant_id ||
+                      detail.job_id ||
+                      detail.edge_id ||
+                      (log.target_type && log.target_type !== "project" && log.target_id)
                   );
+                  const actionLabel = formatActionTypeLabel(log.action_type);
                   const metaBits = [
+                    actionLabel,
                     detail.model ? `模型: ${detail.model}` : "",
                     detail.seed !== undefined && detail.seed !== null ? `Seed: ${detail.seed}` : "",
                     detail.duration_sec ? `耗时: ${detail.duration_sec}s` : "",
                     detail.estimated_cost_usd ? `预估: ${formatUsd(detail.estimated_cost_usd)}` : "",
                   ].filter(Boolean);
                   const nodeRefs = [
-                    detail.source_node_id ? `源节点: ${detail.source_node_id}` : "",
-                    detail.target_node_id ? `目标节点: ${detail.target_node_id}` : "",
-                    detail.node_id && detail.node_id !== detail.target_node_id ? `节点: ${detail.node_id}` : "",
-                    detail.parent_variant_id ? `父版本: ${detail.parent_variant_id}` : "",
+                    detail.source_node_id ? `源节点: ${resolveHumanNodeLabel(detail.source_node_id)}` : "",
+                    detail.target_node_id ? `目标节点: ${resolveHumanNodeLabel(detail.target_node_id)}` : "",
+                    detail.node_id && detail.node_id !== detail.target_node_id
+                      ? `节点: ${resolveHumanNodeLabel(detail.node_id)}`
+                      : "",
+                    detail.parent_variant_id ? `父版本: ${resolveHumanNodeLabel(detail.parent_variant_id)}` : "",
                   ].filter(Boolean);
+
+                  const cleanSummary = humanizeActivitySummary(log.summary);
 
                   return `
                     <div class="feed-item-card ${isAi ? "is-ai" : isHumanOverride ? "is-human-override" : ""}">
@@ -128,10 +419,10 @@ function renderDirectorActivityFeedHtml(activeProj) {
                         <span class="text-xxs text-muted mono">${formatClockTime(log.created_at)}</span>
                       </div>
                       <div class="feed-item-summary" data-locate-log="${escHtml(log.id)}" title="${canLocate ? "点击高亮定位画布对应节点/连线" : ""}">
-                        ${escHtml(log.summary)}
+                        ${escHtml(cleanSummary)}
                       </div>
                       <div class="flex-row justify-between flex-wrap" style="gap:4px;">
-                        <span class="text-xxs text-muted">${escHtml(metaBits.slice(0, 2).join(" · ") || log.action_type)}</span>
+                        <span class="text-xxs text-muted">${escHtml(metaBits.slice(0, 2).join(" · "))}</span>
                         ${
                           canLocate
                             ? `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-locate-log="${escHtml(log.id)}" style="padding:2px 7px;font-size:10.5px;color:var(--ws-gold);">🎯 定位节点</button>`
@@ -139,9 +430,9 @@ function renderDirectorActivityFeedHtml(activeProj) {
                         }
                       </div>
                       ${
-                        detail.prompt || metaBits.length > 0 || nodeRefs.length > 0
+                        detail.prompt || metaBits.length > 1 || nodeRefs.length > 0
                           ? `<details class="feed-item-details">
-                              <summary>展开完整 Prompt / Seed / 节点与成本</summary>
+                              <summary>展开完整提示词 / 随机种子 / 节点与成本</summary>
                               ${
                                 metaBits.length > 0
                                   ? `<div style="margin-top:5px;color:var(--ws-gold);">${escHtml(metaBits.join(" ｜ "))}</div>`
@@ -149,7 +440,7 @@ function renderDirectorActivityFeedHtml(activeProj) {
                               }
                               ${
                                 nodeRefs.length > 0
-                                  ? `<div class="mono" style="margin-top:4px;font-size:10px;color:var(--ws-ivory-muted);">${escHtml(nodeRefs.join(" · "))}</div>`
+                                  ? `<div style="margin-top:4px;font-size:10.5px;color:var(--ws-ivory-muted);">${escHtml(nodeRefs.join(" · "))}</div>`
                                   : ""
                               }
                               ${
@@ -198,49 +489,51 @@ export function renderVideoStudio() {
     return;
   }
 
+  const viewMode = ["cards", "filmstrip", "graph"].includes(state.videoViewMode) ? state.videoViewMode : "cards";
+  state.videoViewMode = viewMode;
+
   const isAiPaused = Number(activeProj.ai_paused || 0) === 1;
   const projShots = state.shots
     .filter((s) => s.project_id === activeProj.id)
     .sort((a, b) => a.sort_order - b.sort_order);
   const projVars = state.variants.filter((v) => v.project_id === activeProj.id);
   const projJobs = state.jobs.filter((j) => j.project_id === activeProj.id);
-  const lockedCount = projShots.filter((s) => projVars.some((v) => v.shot_id === s.id && v.status === "locked")).length;
   const projLogsCount = (state.activityLogs || []).filter((l) => !l.project_id || l.project_id === activeProj.id).length;
+
+  const progress = computeWorkflowProgress(projShots, projVars, projJobs);
 
   const videoI2vProviders = state.providers.filter((p) => p.capability === "video.i2v" || p.capability === "video.flf");
   const audioProviders = state.providers.filter((p) => p.capability.startsWith("audio."));
   const skuProductRefs = state.skuAssets.filter((a) => a.sku_id === (activeProj.sku_id || "WS-LIP-001"));
-  const succeededAudios = projJobs.filter((j) => j.status === "SUCCEEDED" && (j.job_type === "audio_gen" || (j.output_r2_url || "").endsWith(".mp3")));
+  const succeededAudios = projJobs.filter((j) => j.status === "SUCCEEDED" && isAudioJob(j) && j.output_r2_url);
 
   const compareItems = state.compareIds.map((id) => projVars.find((v) => v.id === id)).filter(Boolean);
   const cost = state.costSummary || { project_cost_usd: 0, today_team_cost_usd: 0 };
 
-  // 构造全片顺序连播序列（优先各镜 primary Take，其次首个成功视频）
+  // 构造全片顺序连播序列（优先各镜主选片段，其次暂用候选视频）
   const roughCutSequence = projShots
     .map((shot) => {
-      const shotVids = projJobs.filter(
-        (j) =>
-          j.shot_id === shot.id &&
-          j.status === "SUCCEEDED" &&
-          j.output_r2_url &&
-          j.output_r2_url.endsWith(".mp4")
-      );
-      const primary =
-        shotVids.find((j) => j.take_role === "primary" || j.id === shot.locked_video_job_id) ||
-        shotVids[0] ||
-        null;
-      return { shot, job: primary };
+      const shotVids = projJobs.filter((j) => j.shot_id === shot.id && isSucceededVideoTake(j));
+      const primary = shotVids.find((j) => j.take_role === "primary" || j.id === shot.locked_video_job_id) || null;
+      const chosen = primary || shotVids[0] || null;
+      return {
+        shot,
+        job: chosen,
+        isPrimary: Boolean(primary),
+      };
     })
     .filter((x) => x.job);
 
+  const fallbackClipsCount = roughCutSequence.filter((x) => !x.isPrimary).length;
+
   host.innerHTML = `
     <div class="stack-lg">
-      <!-- 1. 视频企划控制顶栏 + Live 实时导演监视器控件 + 人工接管开关 + 成本仪表盘 -->
+      <!-- 1. 精简项目顶栏（项目切换 + 三视图切换 + Live/人工接管/过程流/费用） -->
       <div class="ws-panel stack-md ${isAiPaused ? "is-human-override-bar" : ""}" id="videoMonitorTopBar">
-        <div class="flex-row justify-between flex-wrap">
+        <div class="flex-row justify-between flex-wrap" style="gap:10px;">
           <div class="flex-row flex-wrap" style="gap:10px;">
-            <span class="ws-badge ws-badge-crimson">视频广告工坊 · ${escHtml(activeProj.sku_id || "WS-LIP-001")}</span>
-            <select id="vidCampaignSelect" class="ws-select" style="width:auto;min-width:255px;font-weight:600;">
+            <span class="ws-badge ws-badge-crimson">视频工坊 · ${escHtml(activeProj.sku_id || "WS-LIP-001")}</span>
+            <select id="vidCampaignSelect" class="ws-select" style="width:auto;min-width:240px;font-weight:600;">
               ${vidProjects
                 .map(
                   (p) =>
@@ -248,55 +541,62 @@ export function renderVideoStudio() {
                 )
                 .join("")}
             </select>
-            <!-- 双视图一键切换 -->
+            <!-- 三视图一键切换 -->
             <div class="nav-tabs" style="padding:3px;">
-              <button type="button" data-vid-view="cards" class="nav-tab-btn ${state.videoViewMode === "cards" ? "active" : ""}" style="padding:5px 11px;font-size:12px;">
-                镜头卡片视图
+              <button type="button" data-vid-view="cards" class="nav-tab-btn ${viewMode === "cards" ? "active" : ""}" style="padding:5px 11px;font-size:12px;">
+                卡片视图
               </button>
-              <button type="button" data-vid-view="graph" class="nav-tab-btn ${state.videoViewMode === "graph" ? "active" : ""}" style="padding:5px 11px;font-size:12px;">
-                节点连线画布
+              <button type="button" data-vid-view="filmstrip" class="nav-tab-btn ${viewMode === "filmstrip" ? "active" : ""}" style="padding:5px 11px;font-size:12px;">
+                胶片横排
+              </button>
+              <button type="button" data-vid-view="graph" class="nav-tab-btn ${viewMode === "graph" ? "active" : ""}" style="padding:5px 11px;font-size:12px;">
+                节点画布
               </button>
             </div>
-            <span class="ws-badge ws-badge-gold">锁定 ${lockedCount}/${projShots.length} 镜</span>
           </div>
 
-          <!-- Live 导演监视器两枚核心控件 + 过程流抽屉 + 成本仪表盘 -->
           <div class="flex-row flex-wrap" style="gap:8px;">
-            <button type="button" id="toggleLiveMonitorBtn" class="live-pill-btn ${state.liveMonitorEnabled ? "is-live" : ""}" title="每 5 秒静默增量同步 AI 导演最新分镜、节点连线、Prompt 与 Take 状态">
+            <button type="button" id="toggleLiveMonitorBtn" class="live-pill-btn ${state.liveMonitorEnabled ? "is-live" : ""}" title="每 5 秒静默增量同步 AI 导演最新分镜、连线与成片进度">
               <span class="live-dot"></span>
               <span>${state.liveMonitorEnabled ? "Live 实时同步" : "Live 已暂停"}</span>
             </button>
             <button type="button" id="toggleAiPauseBtn" class="ws-btn ws-btn-sm ${isAiPaused ? "ws-btn-gold" : "ws-btn-surface"}" style="${isAiPaused ? "box-shadow:0 0 14px rgba(222,186,118,0.35);" : "border-color:rgba(222,186,118,0.55);color:var(--ws-gold);"}">
-              ${isAiPaused ? "▶ 恢复 AI 协同（当前人工接管中）" : "✋ 人工接管 / 暂停 AI"}
+              ${isAiPaused ? "▶ 恢复 AI 协同" : "✋ 人工接管"}
             </button>
             <button type="button" id="toggleActivityFeedBtn" class="ws-btn ws-btn-sm ${state.showActivityDrawer ? "ws-btn-gold" : "ws-btn-ghost"}">
-              ≡ 导演过程流 (${projLogsCount})
+              ≡ 制作过程流 (${projLogsCount})
             </button>
             <span class="cost-pill" title="基于已提交任务按模型单价实时统计">
-              本项目 <strong>${formatUsd(cost.project_cost_usd)}</strong> ｜ 今日团队 <strong>${formatUsd(cost.today_team_cost_usd)}</strong>
+              本项目 <strong>${formatUsd(cost.project_cost_usd)}</strong> ｜ 今日 <strong>${formatUsd(cost.today_team_cost_usd)}</strong>
             </span>
-            <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="openFcpExportBtn">导出 FCPXML / 打包 ZIP</button>
           </div>
         </div>
 
         ${
           isAiPaused
             ? `<div class="human-override-strip" id="humanOverrideStatusStrip">
-                <span>✋ 主理人人工接管中 · AI 自动推进已暂停（带 X-Actor: ai-director 的自动写入将返回 409 拦截保护）</span>
-                <span class="text-xxs" style="color:var(--ws-ivory);">你可放心调整节点连线、改词、截帧或切换主 Take，完成后点击上方「恢复 AI 协同」</span>
+                <span>✋ 已开启人工接管：AI 自动推进已暂停，你现在可以自由调整连线、提示词与定稿选择，完成后点击「恢复 AI 协同」</span>
               </div>`
             : ""
         }
+      </div>
 
-        <!-- 第二行操作条：批量双模型推视频 / 审片总图 / AB 对比 / 新增分镜 -->
-        <div class="flex-row justify-between flex-wrap" style="border-top:1px solid var(--ws-border);padding-top:10px;">
-          <div class="flex-row flex-wrap">
-            ${
-              state.videoViewMode === "cards"
-                ? `<span class="text-xs text-muted">母板筛选：</span>
+      <!-- 2. 五步流程进度条 + 唯一动态主引导 CTA -->
+      ${renderWorkflowStepperHtml(progress)}
+
+      <!-- 3. Live 延迟刷新柔和非打断提示横幅（编辑态/弹窗展开时出现） -->
+      <div id="videoLivePendingHost">${renderLivePendingBannerHtml()}</div>
+
+      <!-- 4. 镜头列表专属工具栏（节点画布模式下完全隐藏） -->
+      ${
+        viewMode !== "graph"
+          ? `<div class="ws-panel stack-sm" id="videoShotListToolbar" style="padding:12px 16px;">
+              <div class="flex-row justify-between flex-wrap" style="gap:10px;">
+                <div class="flex-row flex-wrap" style="gap:6px;">
+                  <span class="text-xs text-muted">母板筛选：</span>
                   ${[
                     ["all", "全部"],
-                    ["locked", "✓ 已锁定"],
+                    ["locked", "✓ 已定稿"],
                     ["needs_tweak", "✎ 待微调"],
                     ["candidate", "候选"],
                     ["rejected", "已淘汰"],
@@ -307,51 +607,51 @@ export function renderVideoStudio() {
                         state.statusFilter === val ? "ws-btn-gold" : "ws-btn-ghost"
                       }">${lbl}</button>`
                     )
-                    .join("")}`
-                : `<span class="text-xs text-gold">拖线连接节点端口即自动切换单帧 I2V / 首尾帧 FLF / 尾帧续写 / Aleph 2.0 换物模式 · 点击右侧过程流可直达高亮节点</span>`
-            }
-          </div>
-
-          <div class="flex-row flex-wrap">
-            <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="toggleCompareBarBtn">AB 对比 (${state.compareIds.length}/4)</button>
-            <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="composeVideoSheetBtn">合成审片总图传 R2</button>
-            <select id="batchVideoEngineSelect" class="ws-select" style="width:auto;padding:5px 8px;font-size:11.5px;">
-              ${videoI2vProviders.map((p) => `<option value="${escHtml(p.id)}">${escHtml(p.name)}</option>`).join("")}
-            </select>
-            <label class="flex-row text-xxs text-muted" style="cursor:pointer;">
-              <input type="checkbox" id="batchShootoutChk" />
-              <span>双模型盲测</span>
-            </label>
-            <select id="batchSecondVideoEngineSelect" class="ws-select hidden" style="width:auto;padding:5px 8px;font-size:11.5px;">
-              ${videoI2vProviders
-                .map((p, idx) => `<option value="${escHtml(p.id)}" ${idx === 2 ? "selected" : ""}>对比: ${escHtml(p.name)}</option>`)
-                .join("")}
-            </select>
-            <button type="button" class="ws-btn ws-btn-crimson ws-btn-sm" id="pushAllLockedVideoBtn">一键推已锁定母板生视频</button>
-            <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" id="addVideoShotBtn">+ 新增分镜</button>
-          </div>
-        </div>
-
-        ${
-          activeProj.script_body
-            ? `<details class="ws-panel-subtle text-xs">
-                <summary style="cursor:pointer;color:var(--ws-gold);font-weight:600;">展开查看脚本正文 & ElevenLabs 俄语旁白 / Foley 音效直连面板</summary>
-                <p style="margin-top:8px;white-space:pre-wrap;color:var(--ws-ivory-muted);">${escHtml(activeProj.script_body)}</p>
-                <div class="flex-row flex-wrap" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--ws-border);">
-                  <select id="quickAudioEngineSelect" class="ws-select" style="width:auto;">
-                    ${audioProviders.map((ap) => `<option value="${escHtml(ap.id)}">${escHtml(ap.name)}</option>`).join("")}
-                  </select>
-                  <input id="quickAudioPromptInput" type="text" class="ws-input" style="flex:1;min-width:240px;" placeholder="输入俄语旁白台词（如：Тишина за секунду до выхода）或英文 Foley 拟音描述..." />
-                  <button type="button" class="ws-btn ws-btn-sm ws-btn-gold" id="submitQuickAudioBtn">生成音频并自动入轨</button>
+                    .join("")}
                 </div>
-              </details>`
-            : ""
-        }
-      </div>
 
-      <!-- 2. 可选展开：4 槽位 AB 同屏连续性对比台 -->
+                <div class="flex-row flex-wrap" style="gap:6px;">
+                  <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="toggleCompareBarBtn">AB 对比 (${state.compareIds.length}/4)</button>
+                  <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="composeVideoSheetBtn">分镜表总图</button>
+                  <select id="batchVideoEngineSelect" class="ws-select" style="width:auto;padding:5px 8px;font-size:11.5px;">
+                    ${videoI2vProviders.map((p) => `<option value="${escHtml(p.id)}">${escHtml(p.name)}</option>`).join("")}
+                  </select>
+                  <label class="flex-row text-xxs text-muted" style="cursor:pointer;">
+                    <input type="checkbox" id="batchShootoutChk" />
+                    <span>双模型盲测</span>
+                  </label>
+                  <select id="batchSecondVideoEngineSelect" class="ws-select hidden" style="width:auto;padding:5px 8px;font-size:11.5px;">
+                    ${videoI2vProviders
+                      .map((p, idx) => `<option value="${escHtml(p.id)}" ${idx === 2 ? "selected" : ""}>对比: ${escHtml(p.name)}</option>`)
+                      .join("")}
+                  </select>
+                  <button type="button" class="ws-btn ws-btn-crimson ws-btn-sm" id="pushAllLockedVideoBtn">一键推已定稿母板生视频</button>
+                  <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="addVideoShotBtn">+ 新增分镜</button>
+                </div>
+              </div>
+
+              ${
+                activeProj.script_body
+                  ? `<details id="videoScriptDetails" class="ws-panel-subtle text-xs" ${state.uiPrefs.scriptPanelOpen ? "open" : ""}>
+                      <summary style="cursor:pointer;color:var(--ws-gold);font-weight:600;">展开查看脚本正文 & ElevenLabs 俄语旁白 / Foley 音效直连面板</summary>
+                      <p style="margin-top:8px;white-space:pre-wrap;color:var(--ws-ivory-muted);">${escHtml(activeProj.script_body)}</p>
+                      <div class="flex-row flex-wrap" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--ws-border);">
+                        <select id="quickAudioEngineSelect" class="ws-select" style="width:auto;">
+                          ${audioProviders.map((ap) => `<option value="${escHtml(ap.id)}">${escHtml(ap.name)}</option>`).join("")}
+                        </select>
+                        <input id="quickAudioPromptInput" type="text" class="ws-input" style="flex:1;min-width:240px;" placeholder="输入俄语旁白台词（如：Тишина за секунду до выхода）或英文 Foley 拟音描述..." />
+                        <button type="button" class="ws-btn ws-btn-sm ws-btn-gold" id="submitQuickAudioBtn">生成音频并自动入轨</button>
+                      </div>
+                    </details>`
+                  : ""
+              }
+            </div>`
+          : ""
+      }
+
+      <!-- 5. 可选展开：4 槽位 AB 同屏连续性对比台 -->
       ${
-        state.showComparePanel
+        viewMode !== "graph" && state.showComparePanel
           ? `<div class="ws-panel stack-md" id="videoCompareSection">
               <div class="flex-row justify-between">
                 <div>
@@ -376,7 +676,7 @@ export function renderVideoStudio() {
                               <button type="button" class="text-xxs text-muted" style="background:none;border:none;cursor:pointer;" data-toggle-compare="${escHtml(v.id)}">移除 ✕</button>
                             </div>
                             <div class="media-thumb-wrap aspect-9-16" style="cursor:pointer;" data-open-drawer="${escHtml(v.id)}">
-                              <img src="${escHtml(toThumbUrl(v.r2_url, 480))}" alt="${escHtml(v.shot_code)}" loading="lazy" decoding="async" />
+                              <img src="${escHtml(toThumbUrl(v.r2_url, 480))}" data-health-probe="${escHtml(v.r2_url)}" alt="${escHtml(v.shot_code)}" loading="lazy" decoding="async" />
                             </div>
                           </div>`
                         )
@@ -387,26 +687,37 @@ export function renderVideoStudio() {
           : ""
       }
 
-      <!-- 3. 主工作区 + 右侧可折叠「实时制作过程流（Director Activity Feed）」抽屉 -->
+      <!-- 6. 主工作区 + 右侧可折叠「实时制作过程流」抽屉 -->
       <div class="video-studio-shell ${state.showActivityDrawer ? "with-feed-drawer" : ""}">
         <div class="stack-lg" style="min-width:0;">
           ${
-            state.videoViewMode === "graph"
+            viewMode === "graph"
               ? `<div id="videoNodeGraphHost"></div>`
+              : viewMode === "filmstrip"
+              ? renderFilmstripBodyHtml(activeProj, projShots, projVars, projJobs, skuProductRefs)
               : renderCardsBodyHtml(activeProj, sku, projShots, projVars, projJobs, skuProductRefs)
           }
 
-          <!-- 4. 底部：全片顺序连播预览条（串联粗剪 + 自动跳过 0.45s 解冻帧 + 俄语旁白/Foley 叠加试听） -->
+          <!-- 7. 底部：全片顺序连播预览条（主选/候选来源明确标识 + 0.45s 自动跳过解冻帧） -->
           <div class="ws-panel rough-cut-bar stack-md">
-            <div class="flex-row justify-between flex-wrap">
+            <div class="flex-row justify-between flex-wrap" style="gap:10px;">
               <div>
-                <h3 style="font-size:15.5px;" class="text-gold">▶ 全片串联粗剪连播预览条（按主 Take 顺序连播 · 自动跳过前 0.45s 解冻帧）</h3>
-                <p class="text-xxs text-muted">
-                  当前可连播主轨镜头：${roughCutSequence.length} / ${projShots.length} 镜 · 可叠加试听 ElevenLabs 俄语旁白 / 音效，满意后一键打包 FCP 离线工程 ZIP。
+                <div class="flex-row flex-wrap" style="gap:8px;">
+                  <h3 style="font-size:15.5px;" class="text-gold">▶ 全片串联粗剪连播预览条</h3>
+                  ${
+                    fallbackClipsCount > 0
+                      ? `<span class="ws-badge ws-badge-warn">⚠ 有 ${fallbackClipsCount} 镜尚未指定主选片段（当前暂用候选预览）</span>`
+                      : roughCutSequence.length > 0 && roughCutSequence.length === projShots.length
+                      ? `<span class="ws-badge ws-badge-ok">✓ 全片主选片段已就绪</span>`
+                      : ""
+                  }
+                </div>
+                <p class="text-xxs text-muted" style="margin-top:4px;">
+                  当前可连播：${roughCutSequence.length} / ${projShots.length} 镜（自动跳过前 0.45s 解冻帧）· 可叠加试听 ElevenLabs 俄语旁白/音效并一键导出 FCP 工程。
                 </p>
               </div>
               <div class="flex-row flex-wrap">
-                <select id="roughCutAudioSelect" class="ws-select" style="width:auto;min-width:210px;font-size:12px;">
+                <select id="roughCutAudioSelect" class="ws-select" style="width:auto;min-width:200px;font-size:12px;">
                   <option value="">不叠加音轨（仅视频原声/静音）</option>
                   ${succeededAudios
                     .map(
@@ -421,13 +732,16 @@ export function renderVideoStudio() {
                 <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="pauseRoughCutBtn" ${roughCutSequence.length === 0 ? "disabled" : ""}>
                   ⏸ 暂停
                 </button>
+                <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="openFcpExportBtn" data-open-fcp-export="1">
+                  导出 FCP 工程
+                </button>
               </div>
             </div>
 
             ${
               roughCutSequence.length === 0
                 ? `<div class="ws-panel-subtle text-xs text-muted" style="text-align:center;padding:18px;">
-                    尚无已完成的视频 Take。可在「镜头卡片视图」或「节点连线画布」提交 Runway / 可灵 Kling / Google Veo 3.1 视频任务，成片自动归档 R2 并加入此处连播！
+                    尚无已完成的视频片段。可在「卡片视图」、「胶片横排」或「节点画布」提交 Runway / 可灵 Kling / Google Veo 3.1 视频任务，成片自动归档 R2 并加入此处连播！
                   </div>`
                 : `<div class="rough-cut-player">
                     <div style="width:200px;flex-shrink:0;">
@@ -439,18 +753,25 @@ export function renderVideoStudio() {
                     <div style="flex:1;min-width:240px;" class="stack-sm">
                       <div class="flex-row justify-between text-xs">
                         <span id="roughCutNowPlaying" class="text-gold" style="font-weight:600;">就绪：点击「▶ 全片连播」自动从第 1 镜 0.45s 起无缝播放</span>
-                        <span class="text-xxs text-muted">每镜按 edit_duration 自动切下一镜</span>
+                        <span class="text-xxs text-muted">每镜按剪辑时长自动切下一镜</span>
                       </div>
                       <div class="rough-cut-timeline" id="roughCutTimeline">
                         ${roughCutSequence
                           .map(
                             (item, idx) => `
                             <button type="button" class="rough-cut-seg" data-rough-idx="${idx}">
-                              <div class="flex-row justify-between">
+                              <div class="flex-row justify-between" style="gap:4px;">
                                 <strong class="text-gold">${escHtml(item.shot.code)}</strong>
                                 <span class="text-xxs text-muted">${item.shot.edit_duration || 3.2}s</span>
                               </div>
-                              <div class="text-xxs text-muted line-clamp-2" style="margin-top:3px;text-align:left;">
+                              <div style="margin-top:4px;text-align:left;">
+                                ${
+                                  item.isPrimary
+                                    ? `<span class="ws-badge ws-badge-ok" style="font-size:10px;padding:1px 6px;">★ 主选片段</span>`
+                                    : `<span class="ws-badge ws-badge-warn" style="font-size:10px;padding:1px 6px;">◎ 暂用候选</span>`
+                                }
+                              </div>
+                              <div class="text-xxs text-muted line-clamp-2" style="margin-top:4px;text-align:left;">
                                 ${escHtml(item.job.engine)} ${item.shot.ru_subtitle ? `· ${escHtml(item.shot.ru_subtitle)}` : ""}
                               </div>
                             </button>`
@@ -468,19 +789,20 @@ export function renderVideoStudio() {
     </div>
   `;
 
-  if (state.videoViewMode === "graph") {
+  if (viewMode === "graph") {
     const graphHost = document.getElementById("videoNodeGraphHost");
     if (graphHost) renderVideoNodeGraph(graphHost, activeProj, projShots, projVars, projJobs);
   }
 
-  bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductRefs, roughCutSequence);
+  attachMediaHealthProbes(host);
+  bindVideoStudioEvents(activeProj, sku, projShots, projVars, projJobs, skuProductRefs, roughCutSequence);
   ensureLiveMonitorTimer(activeProj);
 }
 
-function renderCardsBodyHtml(activeProj, sku, projShots, projVars, projJobs, skuProductRefs) {
+function renderBatchMastersDetailsHtml(activeProj, projShots, projVars, skuProductRefs) {
   return `
-    <!-- 云端批量连续性母板生成器（树状锚定自动接力 + SKU 人货融合 + Seed + 预设） -->
-    <details class="ws-panel">
+    <!-- 云端批量连续性母板生成器（树状锚定自动接力 + SKU 人货融合） -->
+    <details id="batchVidMastersDetails" class="ws-panel" ${state.uiPrefs.batchGenOpen ? "open" : ""}>
       <summary style="cursor:pointer;font-weight:600;color:var(--ws-gold);font-size:14.5px;">
         ✦ 云端批量连续性母板生成器（树状锚定 M-A 自动接力衍生其余 N 镜 / 支持自动融合 ${escHtml(activeProj.sku_id)} 参考图）
       </summary>
@@ -513,12 +835,12 @@ function renderCardsBodyHtml(activeProj, sku, projShots, projVars, projJobs, sku
             </select>
           </div>
           <div>
-            <label class="ws-label">或复用已有锁定母板作锚点</label>
+            <label class="ws-label">或复用已有定稿母板作锚点</label>
             <select id="batchVidBaseVarSelect" class="ws-select">
               <option value="">自动使用签约模特基准图</option>
               ${projVars
                 .filter((v) => v.status === "locked" || v.shot_code === "M-A")
-                .map((v) => `<option value="${escHtml(v.id)}">${escHtml(v.shot_code)} v${v.version} (${escHtml(v.status)})</option>`)
+                .map((v) => `<option value="${escHtml(v.id)}">${escHtml(v.shot_code)} v${v.version} (${escHtml(statusMeta(v.status).label)})</option>`)
                 .join("")}
             </select>
           </div>
@@ -553,227 +875,564 @@ function renderCardsBodyHtml(activeProj, sku, projShots, projVars, projJobs, sku
         </div>
 
         <div class="flex-row justify-between flex-wrap">
-          <span class="text-xxs text-muted">提交前自动估算费用；fal.ai Webhook 完成后无需停留在网页亦自动归档 R2 + D1 + Notion。</span>
+          <span class="text-xxs text-muted">提交前自动估算费用；云端出图后无需停留在网页亦自动归档 R2 与工作台。</span>
           <button type="button" class="ws-btn ws-btn-crimson" id="submitBatchVidMastersBtn">立即在云端批量生成连续性母板</button>
         </div>
       </div>
     </details>
+  `;
+}
 
-    <!-- 各分镜：母板版本树 + 页内内嵌 <video> 多 Take 试演台（支持截帧回流 + 并排盲测 + 三态 Take 角色） -->
-    <div class="stack-lg">
-      ${projShots
-        .map((shot, idx) => {
-          const allShotVars = projVars.filter((v) => v.shot_id === shot.id).sort((a, b) => a.version - b.version);
-          const visibleVars =
-            state.statusFilter === "all" ? allShotVars : allShotVars.filter((v) => v.status === state.statusFilter);
-          const lockedVar = allShotVars.find((v) => v.status === "locked");
+function renderFilmstripBodyHtml(activeProj, projShots, projVars, projJobs, skuProductRefs) {
+  return `
+    ${renderBatchMastersDetailsHtml(activeProj, projShots, projVars, skuProductRefs)}
 
-          const shotVideoJobs = projJobs.filter(
-            (j) =>
-              j.shot_id === shot.id &&
-              (j.job_type.startsWith("runway") ||
-                j.job_type === "video_i2v" ||
-                j.job_type === "video_flf" ||
-                j.job_type === "video_extend")
-          );
+    <div class="stack-md">
+      ${
+        projShots.length === 0
+          ? `<div class="ws-panel text-xs text-muted" style="text-align:center;padding:36px 20px;">
+              当前企划暂无分镜，点击上方「+ 新增分镜」或「下一步：新增第 1 个分镜」开始搭建。
+            </div>`
+          : projShots
+              .map((shot, idx) => {
+                const allShotVars = projVars.filter((v) => v.shot_id === shot.id).sort((a, b) => a.version - b.version);
+                const visibleVars =
+                  state.statusFilter === "all" ? allShotVars : allShotVars.filter((v) => v.status === state.statusFilter);
+                const lockedVar = allShotVars.find((v) => v.status === "locked");
+                const activeJobs = projJobs.filter((j) => j.shot_id === shot.id && isActiveJobStatus(j.status));
+                const shotVideoJobs = projJobs.filter((j) => j.shot_id === shot.id && isVideoJob(j));
 
-          return `
-            <div class="ws-panel stack-md">
-              <div class="flex-row justify-between flex-wrap" style="border-bottom:1px solid var(--ws-border);padding-bottom:12px;">
-                <div style="flex:1;min-width:260px;">
-                  <div class="flex-row flex-wrap">
-                    <span class="ws-badge ws-badge-gold">${escHtml(shot.code)}</span>
-                    <span class="ws-badge">${escHtml(shot.lip_state)}</span>
-                    ${shot.include_product ? `<span class="ws-badge ws-badge-crimson">含 ${escHtml(activeProj.sku_id)} 出镜</span>` : ""}
-                    <h3 style="font-size:15.5px;">${escHtml(shot.title)}</h3>
-                  </div>
-                  <div class="flex-row flex-wrap text-xxs text-muted" style="margin-top:5px;gap:14px;">
-                    <span>剪辑时长：${shot.edit_duration}s（预留前后 Handles）</span>
-                    ${shot.ru_subtitle ? `<span>俄语字幕：<em class="text-ivory">${escHtml(shot.ru_subtitle)}</em></span>` : ""}
-                    <span>母板：${allShotVars.length} ｜ 视频 Take：${shotVideoJobs.length}</span>
-                  </div>
-                </div>
-
-                <div class="flex-row flex-wrap">
-                  ${idx > 0 ? `<button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-move-shot="${escHtml(shot.id)}" data-dir="-1" title="上移分镜">↑</button>` : ""}
-                  ${idx < projShots.length - 1 ? `<button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-move-shot="${escHtml(shot.id)}" data-dir="1" title="下移分镜">↓</button>` : ""}
-                  <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-edit-shot="${escHtml(shot.id)}">设置字幕/产品关联</button>
-                  ${
-                    lockedVar
-                      ? `<span class="ws-badge ws-badge-ok">已锁定 v${lockedVar.version} (${escHtml(lockedVar.locked_by || "主理人")})</span>`
-                      : `<span class="ws-badge ws-badge-warn">待锁定母板</span>`
-                  }
-                </div>
-              </div>
-
-              <!-- A. 母板版本卡片 -->
-              ${
-                visibleVars.length === 0
-                  ? `<div class="text-xs text-muted" style="padding:18px 0;text-align:center;">当前筛选下暂无母板版本。</div>`
-                  : `<div class="ws-grid-4">
-                      ${visibleVars
-                        .map((v) => {
-                          const st = statusMeta(v.status);
-                          const cmtCount = state.comments.filter((c) => c.variant_id === v.id).length;
-                          const inCmp = state.compareIds.includes(v.id);
-                          const parentObj = state.variants.find((x) => x.id === v.parent_variant_id);
-                          const parentTag = parentObj ? `衍生自 ${parentObj.shot_code} v${parentObj.version}` : "根锚点";
-                          const isBadQc = v.qc_status === "black_frame" || v.qc_status === "warning";
-                          return `
-                            <div class="media-card ${v.status === "locked" ? "is-locked" : ""}">
-                              <div class="media-thumb-wrap aspect-9-16" style="cursor:pointer;" data-open-drawer="${escHtml(v.id)}">
-                                <img src="${escHtml(toThumbUrl(v.r2_url, 480))}" alt="${escHtml(v.shot_code)} v${v.version}" loading="lazy" decoding="async" />
-                                <div class="media-overlay-top">
-                                  <span class="ws-badge" style="background:rgba(0,0,0,0.75);color:#fff;">v${v.version}</span>
-                                  <span class="ws-badge ${st.cls}">${st.label}</span>
-                                </div>
-                                <div class="media-overlay-bottom">
-                                  <span>${escHtml(parentTag)}</span>
-                                  <span>${v.seed ? `Seed:${v.seed}` : `批注 ${cmtCount}`}</span>
-                                </div>
-                              </div>
-                                <div class="media-card-body">
-                                  <div class="flex-row flex-wrap" style="gap:4px;">
-                                    ${
-                                      Number(v.manual_override || 0) === 1
-                                        ? `<span class="ws-badge badge-human-override" style="font-size:10px;padding:1px 6px;">✋ 主理人已接管（锁定保护）</span>`
-                                        : v.created_by === "ai-director" || v.created_by === "ai-pipeline"
-                                        ? `<span class="ws-badge badge-ai-actor" style="font-size:10px;padding:1px 6px;">🤖 AI 导演</span>`
-                                        : ""
-                                    }
-                                  </div>
-                                  ${
-                                    isBadQc
-                                      ? `<div class="qc-alert-banner">
-                                          <span>⚠ ${v.qc_status === "black_frame" ? "疑似黑帧废片" : "画面异常警告"}</span>
-                                          <button type="button" class="ws-btn ws-btn-sm ws-btn-crimson" data-safe-redraw="${escHtml(v.id)}">一键安全化改写重绘</button>
-                                        </div>`
-                                      : ""
-                                  }
-                                  <div class="text-xs line-clamp-2" style="color:var(--ws-ivory-muted);">${escHtml(v.tweak_note || "连续性候选母板")}</div>
-                                  <div class="ws-grid-3" style="gap:6px;">
-                                    <button type="button" class="ws-btn ws-btn-sm ${v.status === "locked" ? "ws-btn-gold" : "ws-btn-surface"}" data-quick-lock="${escHtml(v.id)}">锁定</button>
-                                    <button type="button" class="ws-btn ws-btn-sm ws-btn-surface text-gold" data-open-drawer="${escHtml(v.id)}">微调/视频</button>
-                                    <button type="button" class="ws-btn ws-btn-sm ${inCmp ? "ws-btn-gold" : "ws-btn-ghost"}" data-toggle-compare="${escHtml(v.id)}">${inCmp ? "对比中" : "+对比"}</button>
-                                  </div>
-                                </div>
-                              </div>`;
-                          })
-                          .join("")}
-                      </div>`
-              }
-
-              <!-- B. 多 Take 视频试演台（支持并排静音盲测 + 截当前帧回流母板 + Primary/Audition/Candidate 角色切换） -->
-              ${
-                shotVideoJobs.length > 0
-                  ? `<div class="ws-panel-subtle stack-sm">
-                      <div class="flex-row justify-between flex-wrap">
-                        <span class="text-xs text-gold" style="font-weight:600;">🎬 本镜多引擎视频 Take 试演台（主 Take 进 FCP 主轨 · 试演集进 &lt;audition&gt; · 支持任意帧截回母板）</span>
-                        <div class="flex-row">
-                          ${
-                            shotVideoJobs.filter((j) => j.status === "SUCCEEDED").length >= 2
-                              ? `<button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-shootout-sync-play="${escHtml(shot.id)}">⟳ 并排静音循环盲测</button>`
-                              : ""
-                          }
-                          <span class="text-xxs text-muted">共 ${shotVideoJobs.length} 条</span>
-                        </div>
+                return `
+                  <div class="ws-filmstrip-row" data-shot-card="${escHtml(shot.id)}">
+                    <div class="stack-sm">
+                      <div class="flex-row flex-wrap" style="gap:5px;">
+                        <span class="ws-badge ws-badge-gold">${escHtml(shot.code)}</span>
+                        <span class="ws-badge">${escHtml(shot.lip_state)}</span>
+                        ${shot.include_product ? `<span class="ws-badge ws-badge-crimson">含产品</span>` : ""}
                       </div>
-                      <div class="shootout-grid" data-shot-takes-grid="${escHtml(shot.id)}">
-                        ${shotVideoJobs
-                          .map((vj) => {
-                            const role = vj.take_role || (shot.locked_video_job_id === vj.id ? "primary" : "candidate");
-                            const rMeta = takeRoleMeta(role);
-                            const isMediaVideo = vj.output_r2_url && /\.(mp4|mov|webm)(\?|$)/i.test(vj.output_r2_url);
-                            const safeVideoSrc = isMediaVideo ? toPlayableVideoUrl(vj.output_r2_url) : "";
-                            const srcVar = vj.source_variant_id
-                              ? state.variants.find((x) => x.id === vj.source_variant_id)
-                              : lockedVar || visibleVars[0];
-                            const posterUrl = srcVar?.r2_url ? toThumbUrl(srcVar.r2_url, 480) : "";
+                      <div class="text-xs text-ivory" style="font-weight:600;line-height:1.4;">${escHtml(shot.title)}</div>
+                      <div class="text-xxs text-muted">
+                        时长 ${shot.edit_duration || 3.2}s · 母板 ${allShotVars.length} · 视频 ${shotVideoJobs.length}
+                      </div>
+                      ${shot.ru_subtitle ? `<div class="text-xxs text-ivory line-clamp-2" style="opacity:0.85;">字幕：${escHtml(shot.ru_subtitle)}</div>` : ""}
+                      <div>
+                        ${
+                          lockedVar
+                            ? `<span class="ws-badge ws-badge-ok">✓ 已定稿 v${lockedVar.version}</span>`
+                            : `<span class="ws-badge ws-badge-warn">待定稿</span>`
+                        }
+                      </div>
+                      <div class="flex-row flex-wrap" style="gap:4px;margin-top:2px;">
+                        ${idx > 0 ? `<button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-move-shot="${escHtml(shot.id)}" data-dir="-1" title="上移分镜" style="padding:2px 6px;">↑</button>` : ""}
+                        ${idx < projShots.length - 1 ? `<button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-move-shot="${escHtml(shot.id)}" data-dir="1" title="下移分镜" style="padding:2px 6px;">↓</button>` : ""}
+                        <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-edit-shot="${escHtml(shot.id)}" style="padding:2px 7px;font-size:11px;">编辑</button>
+                        <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-delete-shot="${escHtml(shot.id)}" style="padding:2px 7px;font-size:11px;color:var(--ws-rose);">删除</button>
+                      </div>
+                    </div>
+
+                    <div class="stack-sm" style="min-width:0;">
+                      <div class="ws-filmstrip-track">
+                        ${visibleVars
+                          .map((v) => {
+                            const st = statusMeta(v.status);
+                            const inCmp = state.compareIds.includes(v.id);
                             return `
-                              <div class="media-card ${role === "primary" && vj.status === "SUCCEEDED" ? "is-locked" : ""}">
-                                <div class="media-thumb-wrap aspect-9-16">
-                                  ${
-                                    vj.status === "SUCCEEDED" && isMediaVideo
-                                      ? `<div class="ws-video-lazy-wrap">
-                                           <video id="takeVid_${escHtml(vj.id)}" data-src="${escHtml(safeVideoSrc)}" ${posterUrl ? `poster="${escHtml(posterUrl)}"` : ""} crossorigin="anonymous" controls playsinline preload="none"></video>
-                                           <button type="button" class="ws-video-play-overlay" data-lazy-play-video="takeVid_${escHtml(vj.id)}" title="点击加载并播放视频流">
-                                             <span class="ws-video-play-circle">▶</span>
-                                             <span class="ws-video-play-label">点击播放</span>
-                                           </button>
-                                         </div>`
-                                      : `<div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;text-align:center;" class="text-xs text-muted">
-                                          <div class="ws-badge ${vj.status === "FAILED" ? "ws-badge-err" : "ws-badge-warn"}">${escHtml(vj.status)}</div>
-                                          <div style="margin-top:8px;">${escHtml(vj.engine)}</div>
-                                          ${vj.error_msg ? `<div class="text-xxs" style="color:var(--ws-rose);margin-top:6px;">${escHtml(vj.error_msg)}</div>` : ""}
-                                        </div>`
-                                  }
-                                  <div class="media-overlay-top">
-                                    <span class="ws-badge ws-badge-crimson">${escHtml(vj.engine)}</span>
-                                    <span class="ws-badge ${rMeta.cls}">${rMeta.label}</span>
+                              <div class="ws-filmstrip-tile ${v.status === "locked" ? "is-locked" : ""}">
+                                <div class="ws-filmstrip-tile-thumb" style="cursor:pointer;" data-open-drawer="${escHtml(v.id)}">
+                                  <img src="${escHtml(toThumbUrl(v.r2_url, 480))}" data-health-probe="${escHtml(v.r2_url)}" alt="${escHtml(v.shot_code)} v${v.version}" loading="lazy" decoding="async" />
+                                  <div class="media-overlay-top" style="padding:4px;">
+                                    <span class="ws-badge" style="background:rgba(0,0,0,0.75);color:#fff;font-size:10px;padding:1px 5px;">v${v.version}</span>
+                                    <span class="ws-badge ${st.cls}" style="font-size:9.5px;padding:1px 5px;">${st.label}</span>
                                   </div>
                                 </div>
-                                <div class="media-card-body">
-                                  <div class="flex-row flex-wrap" style="gap:4px;">
-                                    ${
-                                      Number(vj.manual_override || 0) === 1
-                                        ? `<span class="ws-badge badge-human-override" style="font-size:10px;padding:1px 6px;">✋ 主理人已接管（锁定保护）</span>`
-                                        : vj.created_by === "ai-director" || vj.created_by === "ai-pipeline"
-                                        ? `<span class="ws-badge badge-ai-actor" style="font-size:10px;padding:1px 6px;">🤖 AI 导演</span>`
-                                        : ""
-                                    }
-                                  </div>
-                                  ${
-                                    vj.qc_status === "black_frame"
-                                      ? `<div class="qc-alert-banner"><span>⚠ 废片哨兵：疑似黑帧/异常过小</span></div>`
-                                      : ""
-                                  }
-                                  <div class="flex-row justify-between text-xxs text-muted">
-                                    <span>${vj.seed ? `Seed: ${vj.seed}` : "自动种子"}</span>
-                                    <span class="text-gold">${vj.estimated_cost_usd ? formatUsd(vj.estimated_cost_usd) : ""}</span>
-                                  </div>
-                                  <div class="text-xxs text-muted line-clamp-2">${escHtml(vj.prompt)}</div>
-                                  ${
-                                    vj.status === "SUCCEEDED" && isMediaVideo
-                                      ? `<div class="stack-sm">
-                                          <div class="ws-grid-3" style="gap:4px;">
-                                            <button type="button" class="ws-btn ws-btn-sm ${role === "primary" ? "ws-btn-gold" : "ws-btn-surface"}" data-set-take-role="primary" data-job-id="${escHtml(vj.id)}">★ 主 Take</button>
-                                            <button type="button" class="ws-btn ws-btn-sm ${role === "audition" ? "ws-btn-gold" : "ws-btn-ghost"}" data-set-take-role="audition" data-job-id="${escHtml(vj.id)}">◎ 试演集</button>
-                                            <button type="button" class="ws-btn ws-btn-sm ${role === "candidate" ? "ws-btn-surface" : "ws-btn-ghost"}" data-set-take-role="candidate" data-job-id="${escHtml(vj.id)}">候选</button>
-                                          </div>
-                                          <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" style="width:100%;"
-                                            data-extract-frame-job="${escHtml(vj.id)}"
-                                            data-shot-id="${escHtml(shot.id)}">
-                                            📸 截取当前帧为新母板（直存 R2 & 入画布）
-                                          </button>
-                                        </div>`
-                                      : ""
-                                  }
+                                <div class="flex-row justify-between" style="padding:5px 6px;gap:4px;">
+                                  <button type="button" class="ws-btn ws-btn-sm ${v.status === "locked" ? "ws-btn-gold" : "ws-btn-surface"}" data-quick-lock="${escHtml(v.id)}" style="padding:2px 6px;font-size:10.5px;flex:1;">定稿</button>
+                                  <button type="button" class="ws-btn ws-btn-sm ${inCmp ? "ws-btn-gold" : "ws-btn-ghost"}" data-toggle-compare="${escHtml(v.id)}" style="padding:2px 6px;font-size:10.5px;">${inCmp ? "对比中" : "+对比"}</button>
                                 </div>
                               </div>`;
                           })
                           .join("")}
+                        ${activeJobs.map((aj) => renderGeneratingCardHtml(aj, true)).join("")}
+                        ${
+                          visibleVars.length === 0 && activeJobs.length === 0
+                            ? `<div class="text-xs text-muted" style="padding:28px 12px;">当前筛选下暂无母板版本</div>`
+                            : ""
+                        }
                       </div>
-                    </div>`
-                  : ""
-              }
-            </div>`;
-        })
-        .join("")}
+
+                      ${
+                        shotVideoJobs.length > 0
+                          ? `<div class="flex-row flex-wrap" style="gap:6px;padding-top:4px;border-top:1px dashed var(--ws-border);">
+                              <span class="text-xxs text-gold" style="font-weight:600;">🎬 视频片段：</span>
+                              ${shotVideoJobs
+                                .map((vj) => {
+                                  const role = vj.take_role || (shot.locked_video_job_id === vj.id ? "primary" : "candidate");
+                                  const rMeta = takeRoleMeta(role);
+                                  const isReady = isSucceededVideoTake(vj);
+                                  return `
+                                    <span class="ws-badge ${isReady ? rMeta.cls : vj.status === "FAILED" ? "ws-badge-err" : "ws-badge-warn"}" style="gap:6px;padding:3px 8px;">
+                                      <span>${escHtml(vj.engine)} · ${isReady ? rMeta.label : jobStatusText(vj.status)}</span>
+                                      ${
+                                        isReady && role !== "primary"
+                                          ? `<button type="button" data-set-take-role="primary" data-job-id="${escHtml(vj.id)}" style="background:none;border:none;color:var(--ws-gold);cursor:pointer;font-size:10.5px;padding:0 2px;font-weight:700;" title="设为主选片段">设为主选</button>`
+                                          : ""
+                                      }
+                                    </span>`;
+                                })
+                                .join("")}
+                            </div>`
+                          : ""
+                      }
+                    </div>
+                  </div>`;
+              })
+              .join("")
+      }
     </div>
   `;
 }
 
-function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductRefs, roughCutSequence) {
+function renderCardsBodyHtml(activeProj, sku, projShots, projVars, projJobs, skuProductRefs) {
+  return `
+    ${renderBatchMastersDetailsHtml(activeProj, projShots, projVars, skuProductRefs)}
+
+    <!-- 各分镜：母板版本树 + 生成中占位卡 + 页内多片段试演台 -->
+    <div class="stack-lg">
+      ${
+        projShots.length === 0
+          ? `<div class="ws-panel text-xs text-muted" style="text-align:center;padding:36px 20px;">
+              当前企划暂无分镜，点击上方「+ 新增分镜」或「下一步：新增第 1 个分镜」开始搭建。
+            </div>`
+          : projShots
+              .map((shot, idx) => {
+                const allShotVars = projVars.filter((v) => v.shot_id === shot.id).sort((a, b) => a.version - b.version);
+                const visibleVars =
+                  state.statusFilter === "all" ? allShotVars : allShotVars.filter((v) => v.status === state.statusFilter);
+                const lockedVar = allShotVars.find((v) => v.status === "locked");
+
+                const shotVideoJobs = projJobs.filter((j) => j.shot_id === shot.id && isVideoJob(j));
+                const activeMasterJobs = projJobs.filter(
+                  (j) => j.shot_id === shot.id && !isVideoJob(j) && !isAudioJob(j) && isActiveJobStatus(j.status)
+                );
+                const activeVideoJobs = shotVideoJobs.filter((j) => isActiveJobStatus(j.status));
+                const completedOrFailedVideoJobs = shotVideoJobs.filter((j) => !isActiveJobStatus(j.status));
+
+                return `
+                  <div class="ws-panel stack-md" data-shot-card="${escHtml(shot.id)}">
+                    <div class="flex-row justify-between flex-wrap" style="border-bottom:1px solid var(--ws-border);padding-bottom:12px;">
+                      <div style="flex:1;min-width:260px;">
+                        <div class="flex-row flex-wrap">
+                          <span class="ws-badge ws-badge-gold">${escHtml(shot.code)}</span>
+                          <span class="ws-badge">${escHtml(shot.lip_state)}</span>
+                          ${shot.include_product ? `<span class="ws-badge ws-badge-crimson">含 ${escHtml(activeProj.sku_id)} 出镜</span>` : ""}
+                          <h3 style="font-size:15.5px;">${escHtml(shot.title)}</h3>
+                        </div>
+                        <div class="flex-row flex-wrap text-xxs text-muted" style="margin-top:5px;gap:14px;">
+                          <span>剪辑时长：${shot.edit_duration}s（预留前后 Handles）</span>
+                          ${shot.ru_subtitle ? `<span>俄语字幕：<em class="text-ivory">${escHtml(shot.ru_subtitle)}</em></span>` : ""}
+                          <span>母板：${allShotVars.length} ｜ 视频片段：${shotVideoJobs.length}</span>
+                        </div>
+                      </div>
+
+                      <div class="flex-row flex-wrap" style="gap:6px;">
+                        ${idx > 0 ? `<button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-move-shot="${escHtml(shot.id)}" data-dir="-1" title="上移分镜">↑</button>` : ""}
+                        ${idx < projShots.length - 1 ? `<button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-move-shot="${escHtml(shot.id)}" data-dir="1" title="下移分镜">↓</button>` : ""}
+                        <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-edit-shot="${escHtml(shot.id)}">设置字幕/产品关联</button>
+                        <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-delete-shot="${escHtml(shot.id)}" style="color:var(--ws-rose);">删除分镜</button>
+                        ${
+                          lockedVar
+                            ? `<span class="ws-badge ws-badge-ok">✓ 已定稿 v${lockedVar.version} (${escHtml(lockedVar.locked_by || "主理人")})</span>`
+                            : `<span class="ws-badge ws-badge-warn">待定稿母板</span>`
+                        }
+                      </div>
+                    </div>
+
+                    <!-- A. 母板版本卡片 + 生成中占位卡 -->
+                    ${
+                      visibleVars.length === 0 && activeMasterJobs.length === 0
+                        ? `<div class="text-xs text-muted" style="padding:18px 0;text-align:center;">当前筛选下暂无母板版本。</div>`
+                        : `<div class="ws-grid-4">
+                            ${visibleVars
+                              .map((v) => {
+                                const st = statusMeta(v.status);
+                                const cmtCount = state.comments.filter((c) => c.variant_id === v.id).length;
+                                const inCmp = state.compareIds.includes(v.id);
+                                const parentObj = state.variants.find((x) => x.id === v.parent_variant_id);
+                                const parentTag = parentObj ? `衍生自 ${parentObj.shot_code} v${parentObj.version}` : "根锚点";
+                                const isBadQc = v.qc_status === "black_frame" || v.qc_status === "warning";
+                                return `
+                                  <div class="media-card ${v.status === "locked" ? "is-locked" : ""}">
+                                    <div class="media-thumb-wrap aspect-9-16" style="cursor:pointer;" data-open-drawer="${escHtml(v.id)}">
+                                      <img src="${escHtml(toThumbUrl(v.r2_url, 480))}" data-health-probe="${escHtml(v.r2_url)}" alt="${escHtml(v.shot_code)} v${v.version}" loading="lazy" decoding="async" />
+                                      <div class="media-overlay-top">
+                                        <span class="ws-badge" style="background:rgba(0,0,0,0.75);color:#fff;">v${v.version}</span>
+                                        <span class="ws-badge ${st.cls}">${st.label}</span>
+                                      </div>
+                                      <div class="media-overlay-bottom">
+                                        <span>${escHtml(parentTag)}</span>
+                                        <span>${v.seed ? `Seed:${v.seed}` : `批注 ${cmtCount}`}</span>
+                                      </div>
+                                    </div>
+                                    <div class="media-card-body">
+                                      <div class="flex-row flex-wrap" style="gap:4px;">
+                                        ${
+                                          Number(v.manual_override || 0) === 1
+                                            ? `<span class="ws-badge badge-human-override" style="font-size:10px;padding:1px 6px;">✋ 主理人已接管（锁定保护）</span>`
+                                            : v.created_by === "ai-director" || v.created_by === "ai-pipeline"
+                                            ? `<span class="ws-badge badge-ai-actor" style="font-size:10px;padding:1px 6px;">🤖 AI 导演</span>`
+                                            : ""
+                                        }
+                                      </div>
+                                      ${
+                                        isBadQc
+                                          ? `<div class="qc-alert-banner">
+                                              <span>⚠ ${v.qc_status === "black_frame" ? "疑似黑帧废片" : "画面异常警告"}</span>
+                                              <button type="button" class="ws-btn ws-btn-sm ws-btn-crimson" data-safe-redraw="${escHtml(v.id)}">一键安全化改写重绘</button>
+                                            </div>`
+                                          : ""
+                                      }
+                                      <div class="text-xs line-clamp-2" style="color:var(--ws-ivory-muted);">${escHtml(v.tweak_note || "连续性候选母板")}</div>
+                                      <div class="ws-grid-3" style="gap:6px;">
+                                        <button type="button" class="ws-btn ws-btn-sm ${v.status === "locked" ? "ws-btn-gold" : "ws-btn-surface"}" data-quick-lock="${escHtml(v.id)}">定稿</button>
+                                        <button type="button" class="ws-btn ws-btn-sm ws-btn-surface text-gold" data-open-drawer="${escHtml(v.id)}">微调/视频</button>
+                                        <button type="button" class="ws-btn ws-btn-sm ${inCmp ? "ws-btn-gold" : "ws-btn-ghost"}" data-toggle-compare="${escHtml(v.id)}">${inCmp ? "对比中" : "+对比"}</button>
+                                      </div>
+                                    </div>
+                                  </div>`;
+                              })
+                              .join("")}
+                            ${activeMasterJobs.map((aj) => renderGeneratingCardHtml(aj, false)).join("")}
+                          </div>`
+                    }
+
+                    <!-- B. 多片段视频试演台（含运行中占位卡 + 并排盲测 + 截帧回流 + 主选/试演/候选切换） -->
+                    ${
+                      shotVideoJobs.length > 0
+                        ? `<div class="ws-panel-subtle stack-sm">
+                            <div class="flex-row justify-between flex-wrap">
+                              <span class="text-xs text-gold" style="font-weight:600;">🎬 本镜多引擎视频片段试演台（主选片段进 FCP 主轨 · 试演片段进试演集 · 支持任意帧截回母板）</span>
+                              <div class="flex-row">
+                                ${
+                                  shotVideoJobs.filter((j) => isSucceededVideoTake(j)).length >= 2
+                                    ? `<button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-shootout-sync-play="${escHtml(shot.id)}">⟳ 并排静音循环盲测</button>`
+                                    : ""
+                                }
+                                <span class="text-xxs text-muted">共 ${shotVideoJobs.length} 条</span>
+                              </div>
+                            </div>
+                            <div class="shootout-grid" data-shot-takes-grid="${escHtml(shot.id)}">
+                              ${activeVideoJobs.map((aj) => renderGeneratingCardHtml(aj, false)).join("")}
+                              ${completedOrFailedVideoJobs
+                                .map((vj) => {
+                                  const role = vj.take_role || (shot.locked_video_job_id === vj.id ? "primary" : "candidate");
+                                  const rMeta = takeRoleMeta(role);
+                                  const isMediaVideo = isSucceededVideoTake(vj);
+                                  const safeVideoSrc = isMediaVideo ? toPlayableVideoUrl(vj.output_r2_url) : "";
+                                  const srcVar = vj.source_variant_id
+                                    ? state.variants.find((x) => x.id === vj.source_variant_id)
+                                    : lockedVar || visibleVars[0];
+                                  const posterUrl = srcVar?.r2_url ? toThumbUrl(srcVar.r2_url, 480) : "";
+                                  return `
+                                    <div class="media-card ${role === "primary" && isMediaVideo ? "is-locked" : ""}">
+                                      <div class="media-thumb-wrap aspect-9-16">
+                                        ${
+                                          isMediaVideo
+                                            ? `<div class="ws-video-lazy-wrap">
+                                                 <video id="takeVid_${escHtml(vj.id)}" data-src="${escHtml(safeVideoSrc)}" ${posterUrl ? `poster="${escHtml(posterUrl)}"` : ""} crossorigin="anonymous" controls playsinline preload="none"></video>
+                                                 <button type="button" class="ws-video-play-overlay" data-lazy-play-video="takeVid_${escHtml(vj.id)}" title="点击加载并播放视频流">
+                                                   <span class="ws-video-play-circle">▶</span>
+                                                   <span class="ws-video-play-label">点击播放</span>
+                                                 </button>
+                                               </div>`
+                                            : `<div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;text-align:center;" class="text-xs text-muted">
+                                                <div class="ws-badge ${vj.status === "FAILED" ? "ws-badge-err" : "ws-badge-warn"}">${escHtml(jobStatusText(vj.status))}</div>
+                                                <div style="margin-top:8px;">${escHtml(vj.engine)}</div>
+                                                ${vj.error_msg ? `<div class="text-xxs" style="color:var(--ws-rose);margin-top:6px;">${escHtml(vj.error_msg)}</div>` : ""}
+                                              </div>`
+                                        }
+                                        <div class="media-overlay-top">
+                                          <span class="ws-badge ws-badge-crimson">${escHtml(vj.engine)}</span>
+                                          <span class="ws-badge ${rMeta.cls}">${rMeta.label}</span>
+                                        </div>
+                                      </div>
+                                      <div class="media-card-body">
+                                        <div class="flex-row flex-wrap" style="gap:4px;">
+                                          ${
+                                            Number(vj.manual_override || 0) === 1
+                                              ? `<span class="ws-badge badge-human-override" style="font-size:10px;padding:1px 6px;">✋ 主理人已接管（锁定保护）</span>`
+                                              : vj.created_by === "ai-director" || vj.created_by === "ai-pipeline"
+                                              ? `<span class="ws-badge badge-ai-actor" style="font-size:10px;padding:1px 6px;">🤖 AI 导演</span>`
+                                              : ""
+                                          }
+                                        </div>
+                                        ${
+                                          vj.qc_status === "black_frame"
+                                            ? `<div class="qc-alert-banner"><span>⚠ 废片哨兵：疑似黑帧/异常过小</span></div>`
+                                            : ""
+                                        }
+                                        <div class="flex-row justify-between text-xxs text-muted">
+                                          <span>${vj.seed ? `Seed: ${vj.seed}` : "自动种子"}</span>
+                                          <span class="text-gold">${vj.estimated_cost_usd ? formatUsd(vj.estimated_cost_usd) : ""}</span>
+                                        </div>
+                                        <div class="text-xxs text-muted line-clamp-2">${escHtml(vj.prompt)}</div>
+                                        ${
+                                          isMediaVideo
+                                            ? `<div class="stack-sm">
+                                                <div class="ws-grid-3" style="gap:4px;">
+                                                  <button type="button" class="ws-btn ws-btn-sm ${role === "primary" ? "ws-btn-gold" : "ws-btn-surface"}" data-set-take-role="primary" data-job-id="${escHtml(vj.id)}">★ 主选</button>
+                                                  <button type="button" class="ws-btn ws-btn-sm ${role === "audition" ? "ws-btn-gold" : "ws-btn-ghost"}" data-set-take-role="audition" data-job-id="${escHtml(vj.id)}">◎ 试演</button>
+                                                  <button type="button" class="ws-btn ws-btn-sm ${role === "candidate" ? "ws-btn-surface" : "ws-btn-ghost"}" data-set-take-role="candidate" data-job-id="${escHtml(vj.id)}">候选</button>
+                                                </div>
+                                                <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" style="width:100%;"
+                                                  data-extract-frame-job="${escHtml(vj.id)}"
+                                                  data-shot-id="${escHtml(shot.id)}">
+                                                  📸 截取当前帧为新母板（直存 R2 & 入画布）
+                                                </button>
+                                              </div>`
+                                            : ""
+                                        }
+                                      </div>
+                                    </div>`;
+                                })
+                                .join("")}
+                            </div>
+                          </div>`
+                        : ""
+                    }
+                  </div>`;
+              })
+              .join("")
+      }
+    </div>
+  `;
+}
+
+function bindVideoStudioEvents(activeProj, sku, projShots, projVars, projJobs, skuProductRefs, roughCutSequence) {
+  // 复用的「新增分镜」处理函数（顶栏按钮与步骤条主引导按钮共用）
+  const handleAddShot = async () => {
+    const nextIdx = projShots.length + 1;
+    const letter = String.fromCharCode(64 + Math.min(nextIdx, 26));
+    const code = `M-${letter}${nextIdx > 26 ? nextIdx : ""}`;
+
+    const form = await openStudioForm({
+      title: `新增分镜 · ${code}`,
+      description: `将在企划「${activeProj.code}」末尾添加新分镜，可立即用于生成连续性母板与视频。`,
+      submitText: `创建分镜 ${code}`,
+      tone: "gold",
+      fields: [
+        {
+          name: "title",
+          label: "分镜标题",
+          type: "text",
+          required: true,
+          value: `母板 ${letter} (镜${nextIdx}) · 产品质感补镜特写`,
+          placeholder: "例如：手握 WS-LIP-001 抽拉内管微距",
+        },
+        {
+          name: "lip_state",
+          label: "妆效 / 唇部状态",
+          type: "text",
+          value: sku?.hero_shade || "经典缎光正红（涂后）",
+          placeholder: "例如：素唇、轻抿补妆、经典缎光正红",
+        },
+        {
+          name: "edit_duration",
+          label: "剪辑建议时长（秒）",
+          type: "number",
+          required: true,
+          min: 0.5,
+          max: 30,
+          step: 0.1,
+          value: 3.0,
+        },
+        {
+          name: "ru_subtitle",
+          label: "俄语字幕（可选，留空不生成字幕层）",
+          type: "text",
+          value: "",
+          placeholder: "例如：Тишина за секунду до выхода",
+        },
+        {
+          name: "include_product",
+          label: `标记「含 ${activeProj.sku_id || "WS-LIP-001"} 产品出镜」（生图自动注入物理规格锚点）`,
+          type: "checkbox",
+          value: true,
+        },
+      ],
+    });
+    if (!form) return;
+
+    const incProd = Boolean(form.include_product);
+    const editDur = Number(form.edit_duration) > 0 ? Number(form.edit_duration) : 3.0;
+
+    if (state.cloudMode) {
+      try {
+        await apiCall("/shots/upsert", "POST", {
+          project_id: activeProj.id,
+          code,
+          sort_order: nextIdx,
+          title: form.title,
+          lip_state: form.lip_state || sku?.hero_shade || "经典缎光正红（涂后）",
+          edit_duration: editDur,
+          include_product: incProd ? 1 : 0,
+          product_ref_url: incProd ? skuProductRefs[0]?.r2_url || "" : "",
+          ru_subtitle: form.ru_subtitle || "",
+        });
+        state.graphState = null;
+        await refreshWorkspace(activeProj.id);
+        showToast(`已新增分镜 ${code}`, "success");
+      } catch (err) {
+        showToast(`新增分镜失败: ${err.message}`, "error");
+      }
+    } else {
+      state.shots.push({
+        id: `${activeProj.id}_${code}`,
+        project_id: activeProj.id,
+        code,
+        sort_order: nextIdx,
+        title: form.title,
+        lip_state: form.lip_state || "经典缎光正红",
+        edit_duration: editDur,
+        include_product: incProd ? 1 : 0,
+        ru_subtitle: form.ru_subtitle || "",
+      });
+      saveLocalDemoStore();
+      rerenderPreservingScroll();
+      showToast(`已新增分镜 ${code}`, "success");
+    }
+  };
+
+  // 复用的「一键为已定稿分镜生成视频」处理函数（工具栏与步骤条主引导按钮共用）
+  const handlePushAllLockedVideo = async () => {
+    const engineId = document.getElementById("batchVideoEngineSelect")?.value || "runway:gen4.5";
+    const isShootout = Boolean(document.getElementById("batchShootoutChk")?.checked);
+    const secondEngineId = document.getElementById("batchSecondVideoEngineSelect")?.value || "fal:kling-v3-pro";
+    const lockedItems = projShots
+      .map((s) => ({ shot: s, variant: projVars.find((v) => v.shot_id === s.id && v.status === "locked") }))
+      .filter((x) => x.variant);
+
+    if (lockedItems.length === 0) {
+      return showToast("当前视频企划尚无「已定稿」母板，请先定稿至少一个分镜", "error");
+    }
+    if (!state.cloudMode) {
+      return showToast("静态演示模式：连接 Cloudflare Functions 后即可批量调用视频引擎", "info");
+    }
+
+    const providersToRun = isShootout && secondEngineId !== engineId ? [engineId, secondEngineId] : [engineId];
+    const totalEst = providersToRun.reduce(
+      (sum, pid) => sum + estimateClientCostUsd(pid, { duration: 5, count: lockedItems.length }),
+      0
+    );
+
+    const confirmed = await openStudioConfirm({
+      title: "确认批量生成视频片段",
+      message: `本次将把 ${lockedItems.length} 个已定稿分镜推入 ${providersToRun.join(" + ")}（共 ${lockedItems.length * providersToRun.length} 条 5 秒视频）。\n本次预估消耗：${formatUsd(totalEst)}`,
+      confirmText: `确认提交 (${formatUsd(totalEst)})`,
+      cancelText: "取消",
+      tone: "crimson",
+    });
+    if (!confirmed) return;
+
+    try {
+      for (const item of lockedItems) {
+        await apiCall("/video", "POST", {
+          variant_id: item.variant.id,
+          model: engineId,
+          shootout_providers: providersToRun.length > 1 ? providersToRun : undefined,
+          duration: 5,
+          ratio: activeProj.aspect_ratio || "9:16",
+          motion_prompt: item.shot.default_motion_prompt || "Subtle European cinema camera movement, warm 3200K lighting",
+        });
+      }
+      showToast(`已批量提交视频队列（预估 ${formatUsd(totalEst)}），完成后自动归档 R2`, "success");
+      await refreshWorkspace(activeProj.id);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  // 步骤条动态主引导按钮
+  document.getElementById("stepperPrimaryCtaBtn")?.addEventListener("click", async (e) => {
+    const action = e.currentTarget.dataset.stepperAction;
+    if (!action) return; // data-open-fcp-export 由 main.js 统一处理
+
+    if (action === "add-shot") {
+      await handleAddShot();
+      return;
+    }
+
+    if (action === "batch-master") {
+      state.uiPrefs.batchGenOpen = true;
+      if (state.videoViewMode === "graph") {
+        state.videoViewMode = "cards";
+        state.syncUrlHash?.();
+        renderVideoStudio();
+      }
+      const det = document.getElementById("batchVidMastersDetails");
+      if (det) {
+        det.open = true;
+        det.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      return;
+    }
+
+    if (action === "review-lock") {
+      const firstUnlocked = projShots.find((s) => !projVars.some((v) => v.shot_id === s.id && v.status === "locked"));
+      if (!firstUnlocked) return;
+      if (state.videoViewMode === "graph") {
+        state.videoViewMode = "cards";
+        state.syncUrlHash?.();
+        renderVideoStudio();
+      }
+      const shotEl = document.querySelector(`[data-shot-card="${CSS.escape(firstUnlocked.id)}"]`);
+      shotEl?.scrollIntoView({ behavior: "smooth", block: "center" });
+      const firstVar = projVars
+        .filter((v) => v.shot_id === firstUnlocked.id)
+        .sort((a, b) => a.version - b.version)[0];
+      if (firstVar) {
+        const trigger = document.querySelector(`[data-open-drawer="${CSS.escape(firstVar.id)}"]`);
+        if (trigger) trigger.click();
+      } else {
+        showToast(`已定位至待定稿分镜 ${firstUnlocked.code}`, "info");
+      }
+      return;
+    }
+
+    if (action === "batch-video") {
+      await handlePushAllLockedVideo();
+    }
+  });
+
+  // Live 延迟同步横幅一键应用
+  document.getElementById("applyPendingLiveBtn")?.addEventListener("click", () => {
+    state.uiPrefs.pendingLiveUpdate = false;
+    state.uiPrefs.pendingLiveSummary = "";
+    rerenderPreservingScroll();
+  });
+
+  // 持久化 <details> 展开/收起状态
+  document.getElementById("batchVidMastersDetails")?.addEventListener("toggle", (e) => {
+    state.uiPrefs.batchGenOpen = Boolean(e.currentTarget.open);
+  });
+  document.getElementById("videoScriptDetails")?.addEventListener("toggle", (e) => {
+    state.uiPrefs.scriptPanelOpen = Boolean(e.currentTarget.open);
+  });
+
+  // 切换视频企划
   document.getElementById("vidCampaignSelect")?.addEventListener("change", (e) => {
     state.activeVideoProjectId = e.target.value;
+    state.activeProjectId = e.target.value;
     state.graphState = null;
     state.liveLastSeq = 0;
     state.liveLastSyncedAt = "";
     state.remoteGraphNotice = "";
+    state.uiPrefs.pendingLiveUpdate = false;
+    state.uiPrefs.pendingLiveSummary = "";
+    state.syncUrlHash?.();
     refreshWorkspace(e.target.value);
   });
 
-  // 批量连续性母板提示词草稿实时持久化（避免 5s Live 刷新覆盖用户输入）
+  // 批量连续性母板提示词草稿实时持久化
   document.querySelectorAll(".batch-vid-prompt").forEach((el) => {
     el.addEventListener("input", (e) => {
       const shotId = el.dataset.shotId;
@@ -783,16 +1442,16 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
     });
   });
 
-  // Live 实时同步开关（默认开启，5 秒静默增量刷新）
+  // Live 实时同步开关
   document.getElementById("toggleLiveMonitorBtn")?.addEventListener("click", () => {
     state.liveMonitorEnabled = !state.liveMonitorEnabled;
     showToast(
       state.liveMonitorEnabled
-        ? "已开启 ● Live 实时同步（每 5 秒自动增量同步 AI 导演进度）"
+        ? "已开启 ● Live 实时同步（每 5 秒自动增量同步制作进度）"
         : "已暂停 Live 自动刷新，可随时点击恢复",
       "info"
     );
-    renderVideoStudio();
+    rerenderPreservingScroll();
   });
 
   // 一键「人工接管 / 暂停 AI」⇄「恢复 AI 协同」切换
@@ -809,11 +1468,11 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
         }
         showToast(
           nextPaused
-            ? "✋ 已进入「主理人人工接管中」状态：AI 自动推进已暂停，可安心改词/连线/换主 Take"
-            : "▶ 已恢复 AI 导演实时协同自动推进",
+            ? "✋ 已开启人工接管：AI 自动推进已暂停，可安心调整连线、提示词与定稿"
+            : "▶ 已恢复 AI 协同自动推进",
           "success"
         );
-        renderVideoStudio();
+        rerenderPreservingScroll();
       } catch (err) {
         showToast(`切换人工接管状态失败: ${err.message}`, "error");
       }
@@ -826,29 +1485,29 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
         targetType: "project",
         targetId: activeProj.id,
         summary: nextPaused
-          ? `[${state.user?.username || "chris"}] 开启「人工接管 / 暂停 AI」保护，AI 自动推进已暂停`
-          : `[${state.user?.username || "chris"}] 解除人工接管，恢复 AI 导演实时协同`,
+          ? `[${state.user?.username || "chris"}] 开启人工接管保护，AI 自动推进已暂停`
+          : `[${state.user?.username || "chris"}] 解除人工接管，恢复 AI 实时协同`,
         detail: { ai_paused: nextPaused, manual_override: nextPaused },
       });
       saveLocalDemoStore();
-      showToast(nextPaused ? "✋ 已切换为「人工接管中」状态" : "▶ 已恢复 AI 协同", "success");
-      renderVideoStudio();
+      showToast(nextPaused ? "✋ 已开启人工接管" : "▶ 已恢复 AI 协同", "success");
+      rerenderPreservingScroll();
     }
   });
 
-  // 右侧「导演过程流」抽屉折叠/展开 & 筛选
+  // 右侧「制作过程流」抽屉折叠/展开 & 筛选
   document.getElementById("toggleActivityFeedBtn")?.addEventListener("click", () => {
     state.showActivityDrawer = !state.showActivityDrawer;
-    renderVideoStudio();
+    rerenderPreservingScroll();
   });
   document.getElementById("collapseActivityDrawerBtn")?.addEventListener("click", () => {
     state.showActivityDrawer = false;
-    renderVideoStudio();
+    rerenderPreservingScroll();
   });
   document.querySelectorAll("[data-feed-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.activityFilter = btn.dataset.feedFilter;
-      renderVideoStudio();
+      rerenderPreservingScroll();
     });
   });
 
@@ -860,9 +1519,9 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
       if (!log) return;
       const detail = parseLogDetail(log.detail_json);
 
-      // 若当前在卡片视图，自动切换到节点连线画布后再定位聚焦
       if (state.videoViewMode !== "graph") {
         state.videoViewMode = "graph";
+        state.syncUrlHash?.();
         renderVideoStudio();
       }
       const ok = focusGraphTarget(log.target_id, detail);
@@ -880,10 +1539,16 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
     });
   });
 
-  // 镜头卡片视图 ⇄ 节点连线画布切换
+  // 三视图切换（切到节点画布时自动收起制作过程流抽屉，留出全宽画布）
   document.querySelectorAll("[data-vid-view]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.videoViewMode = btn.dataset.vidView;
+      const nextMode = btn.dataset.vidView;
+      if (!["cards", "filmstrip", "graph"].includes(nextMode)) return;
+      state.videoViewMode = nextMode;
+      if (nextMode === "graph") {
+        state.showActivityDrawer = false;
+      }
+      state.syncUrlHash?.();
       renderVideoStudio();
     });
   });
@@ -891,21 +1556,21 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
   document.querySelectorAll("[data-vid-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.statusFilter = btn.dataset.vidFilter;
-      renderVideoStudio();
+      rerenderPreservingScroll();
     });
   });
 
   document.getElementById("toggleCompareBarBtn")?.addEventListener("click", () => {
     state.showComparePanel = !state.showComparePanel;
-    renderVideoStudio();
+    rerenderPreservingScroll();
   });
   document.getElementById("hideCompareBarBtn")?.addEventListener("click", () => {
     state.showComparePanel = false;
-    renderVideoStudio();
+    rerenderPreservingScroll();
   });
   document.getElementById("clearCompareSlotsBtn")?.addEventListener("click", () => {
     state.compareIds = [];
-    renderVideoStudio();
+    rerenderPreservingScroll();
   });
 
   document.getElementById("batchShootoutChk")?.addEventListener("change", (e) => {
@@ -913,45 +1578,7 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
   });
 
   // 新增自由分镜
-  document.getElementById("addVideoShotBtn")?.addEventListener("click", async () => {
-    const nextIdx = projShots.length + 1;
-    const letter = String.fromCharCode(64 + Math.min(nextIdx, 26));
-    const code = `M-${letter}${nextIdx > 26 ? nextIdx : ""}`;
-    const title = window.prompt("输入新增分镜标题（例如：手握 WS-LIP-001 抽拉内管微距）：", `母板 ${letter} (镜${nextIdx}) · 产品质感补镜特写`);
-    if (!title) return;
-    const ruSub = window.prompt("可选：输入该分镜对应的俄语字幕（可留空）：", "") || "";
-
-    if (state.cloudMode) {
-      await apiCall("/shots/upsert", "POST", {
-        project_id: activeProj.id,
-        code,
-        sort_order: nextIdx,
-        title,
-        lip_state: sku?.hero_shade || "经典缎光正红（涂后）",
-        edit_duration: 3.0,
-        include_product: 1,
-        product_ref_url: skuProductRefs[0]?.r2_url || "",
-        ru_subtitle: ruSub,
-      });
-      state.graphState = null;
-      await refreshWorkspace(activeProj.id);
-    } else {
-      state.shots.push({
-        id: `${activeProj.id}_${code}`,
-        project_id: activeProj.id,
-        code,
-        sort_order: nextIdx,
-        title,
-        lip_state: "经典缎光正红",
-        edit_duration: 3.0,
-        include_product: 1,
-        ru_subtitle: ruSub,
-      });
-      saveLocalDemoStore();
-      renderVideoStudio();
-    }
-    showToast(`已新增分镜 ${code}`, "success");
-  });
+  document.getElementById("addVideoShotBtn")?.addEventListener("click", handleAddShot);
 
   // 分镜排序
   document.querySelectorAll("[data-move-shot]").forEach((btn) => {
@@ -973,42 +1600,125 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
           if (s) s.sort_order = i + 1;
         });
         saveLocalDemoStore();
-        renderVideoStudio();
+        rerenderPreservingScroll();
       }
     });
   });
 
-  // 编辑单镜俄语字幕与产品关联
+  // 编辑单镜（统一表单弹窗：取消返回 null，绝对不篡改 include_product）
   document.querySelectorAll("[data-edit-shot]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const shot = projShots.find((s) => s.id === btn.dataset.editShot);
       if (!shot) return;
-      const newSub = window.prompt(`设置 ${shot.code} 的俄语字幕（导出 FCPXML 时自动生成 Basic Title 字幕层）：`, shot.ru_subtitle || "");
-      if (newSub === null) return;
-      const newDur = window.prompt(`设置 ${shot.code} 的剪辑建议时长（秒）：`, String(shot.edit_duration || 3.2));
-      const incProd = window.confirm(`是否在 ${shot.code} 中标记「含 ${activeProj.sku_id} 产品出镜」（生图时自动注入 3.93:1 物理规格锚点）？`);
+
+      const form = await openStudioForm({
+        title: `编辑分镜设置 · ${shot.code}`,
+        description: "修改分镜标题、俄语字幕、剪辑时长及产品出镜标记。点击取消不会更改任何设置。",
+        submitText: "保存设置",
+        tone: "gold",
+        fields: [
+          {
+            name: "title",
+            label: "分镜标题",
+            type: "text",
+            required: true,
+            value: shot.title || "",
+          },
+          {
+            name: "ru_subtitle",
+            label: "俄语字幕（导出 FCP 时自动生成字幕层）",
+            type: "text",
+            value: shot.ru_subtitle || "",
+            placeholder: "留空则不生成字幕",
+          },
+          {
+            name: "edit_duration",
+            label: "剪辑建议时长（秒）",
+            type: "number",
+            required: true,
+            min: 0.5,
+            max: 30,
+            step: 0.1,
+            value: Number(shot.edit_duration || 3.2),
+          },
+          {
+            name: "include_product",
+            label: `标记「含 ${activeProj.sku_id || "WS-LIP-001"} 产品出镜」（生图自动注入 3.93:1 物理规格锚点）`,
+            type: "checkbox",
+            value: Boolean(Number(shot.include_product || 0)),
+          },
+        ],
+      });
+      if (!form) return;
+
+      const nextDur = Number(form.edit_duration) > 0 ? Number(form.edit_duration) : shot.edit_duration || 3.2;
+      const incProd = Boolean(form.include_product);
 
       if (state.cloudMode) {
-        await apiCall("/shots/upsert", "POST", {
-          ...shot,
-          ru_subtitle: newSub,
-          edit_duration: Number(newDur) || shot.edit_duration,
-          include_product: incProd ? 1 : 0,
-          product_ref_url: incProd ? shot.product_ref_url || skuProductRefs[0]?.r2_url || "" : "",
-        });
-        await refreshWorkspace(activeProj.id);
+        try {
+          await apiCall("/shots/upsert", "POST", {
+            ...shot,
+            title: form.title || shot.title,
+            ru_subtitle: form.ru_subtitle || "",
+            edit_duration: nextDur,
+            include_product: incProd ? 1 : 0,
+            product_ref_url: incProd ? shot.product_ref_url || skuProductRefs[0]?.r2_url || "" : "",
+          });
+          await refreshWorkspace(activeProj.id);
+          showToast(`已更新分镜 ${shot.code} 设置`, "success");
+        } catch (err) {
+          showToast(`更新分镜失败: ${err.message}`, "error");
+        }
       } else {
-        shot.ru_subtitle = newSub;
-        shot.edit_duration = Number(newDur) || shot.edit_duration;
+        shot.title = form.title || shot.title;
+        shot.ru_subtitle = form.ru_subtitle || "";
+        shot.edit_duration = nextDur;
         shot.include_product = incProd ? 1 : 0;
         saveLocalDemoStore();
-        renderVideoStudio();
+        rerenderPreservingScroll();
+        showToast(`已更新分镜 ${shot.code} 设置`, "success");
       }
-      showToast(`已更新分镜 ${shot.code} 设置`, "success");
     });
   });
 
-  // 设定 Take 三态角色（primary / audition / candidate）
+  // 删除分镜（站内二次确认弹窗）
+  document.querySelectorAll("[data-delete-shot]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const shotId = btn.dataset.deleteShot;
+      const shot = projShots.find((s) => s.id === shotId);
+      if (!shot) return;
+      const varCount = projVars.filter((v) => v.shot_id === shot.id).length;
+
+      const confirmed = await openStudioConfirm({
+        title: `确认删除分镜 ${shot.code}`,
+        message: `分镜标题：${shot.title}\n该分镜当前包含 ${varCount} 个母板版本，删除后将从当前企划移除且无法恢复。`,
+        confirmText: "确认删除分镜",
+        cancelText: "取消",
+        tone: "crimson",
+      });
+      if (!confirmed) return;
+
+      if (state.cloudMode) {
+        try {
+          await apiCall("/shots/delete", "POST", { shot_id: shot.id });
+          state.graphState = null;
+          await refreshWorkspace(activeProj.id);
+          showToast(`已删除分镜 ${shot.code}`, "success");
+        } catch (err) {
+          showToast(`删除分镜失败: ${err.message}`, "error");
+        }
+      } else {
+        state.shots = state.shots.filter((s) => s.id !== shot.id);
+        state.variants = state.variants.filter((v) => v.shot_id !== shot.id);
+        state.compareIds = state.compareIds.filter((id) => state.variants.some((v) => v.id === id));
+        saveLocalDemoStore();
+        rerenderPreservingScroll();
+        showToast(`已删除分镜 ${shot.code}`, "success");
+      }
+    });
+  });
+
+  // 设定视频片段三态角色（主选 / 试演 / 候选）
   document.querySelectorAll("[data-set-take-role]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const role = btn.dataset.setTakeRole;
@@ -1017,13 +1727,28 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
       const payload = { job_id: jobId, take_role: role };
 
       if (role === "primary" && targetJob?.qc_status === "black_frame") {
-        const reason = window.prompt("⚠ 该素材被 QC 哨兵判定为黑帧嫌疑，若确认强制选用请输入原因：");
-        if (!reason || !reason.trim()) {
-          showToast("已取消将黑帧嫌疑视频设为主 Take（需填写强制选用原因）", "info");
+        const form = await openStudioForm({
+          title: "强制选用黑帧嫌疑视频片段",
+          description: "该素材被质检哨兵判定为黑帧嫌疑。如已人工确认画面正常，请填写强制选用原因后继续设为主选片段。",
+          submitText: "确认设为主选片段",
+          tone: "crimson",
+          fields: [
+            {
+              name: "reason",
+              label: "强制选用原因",
+              type: "textarea",
+              rows: 2,
+              required: true,
+              placeholder: "例如：暗调艺术过场镜头，人工核验画面清晰可用",
+            },
+          ],
+        });
+        if (!form || !form.reason) {
+          showToast("已取消将黑帧嫌疑视频设为主选片段", "info");
           return;
         }
         payload.force_override = true;
-        payload.override_reason = reason.trim();
+        payload.override_reason = form.reason;
       }
 
       if (state.cloudMode) {
@@ -1037,12 +1762,13 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
       } else {
         if (targetJob) targetJob.take_role = role;
         saveLocalDemoStore();
-        renderVideoStudio();
+        rerenderPreservingScroll();
+        showToast(`已将该视频设为「${takeRoleMeta(role).label}」`, "success");
       }
     });
   });
 
-  // 点击播放覆盖层：按需挂载视频流 src 并播放，避免并发抢占连接池
+  // 点击播放覆盖层：按需挂载视频流 src 并播放
   document.querySelectorAll("[data-lazy-play-video]").forEach((overlayBtn) => {
     overlayBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1058,7 +1784,7 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
     });
   });
 
-  // 双模型并排静音循环盲测播放（自动按需激活 data-src）
+  // 双模型并排静音循环盲测播放
   document.querySelectorAll("[data-shootout-sync-play]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const grid = document.querySelector(`[data-shot-takes-grid="${btn.dataset.shootoutSyncPlay}"]`);
@@ -1073,7 +1799,9 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
         v.muted = true;
         v.loop = true;
         const startPlay = () => {
-          try { v.currentTime = 0.45; } catch {}
+          try {
+            v.currentTime = 0.45;
+          } catch {}
           v.play().catch(() => {});
         };
         if (v.readyState >= 1) startPlay();
@@ -1083,7 +1811,7 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
     });
   });
 
-  // 视频任意帧截取回流为新母板（零下载零上传 -> R2 + D1 variants + 节点画布血缘连线）
+  // 视频任意帧截取回流为新母板
   document.querySelectorAll("[data-extract-frame-job]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const jobId = btn.dataset.extractFrameJob;
@@ -1113,7 +1841,7 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
           sku_id: activeProj.sku_id || "WS-LIP-001",
           data_url: dataUrl,
           timestamp_sec: Number(ts),
-          note: `从视频 Take (${ts}s) 截取的无损母板帧`,
+          note: `从视频片段 (${ts}s) 截取的无损母板帧`,
         });
         state.graphState = null;
         showToast(`已截取 ${ts}s 无损帧成为 v${res.version} 新母板并归档 R2 + 节点画布！`, "success");
@@ -1147,54 +1875,10 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
     });
   });
 
-  // 批量推送已锁定母板生视频（支持双模型盲测 + 预估费用确认弹窗）
-  document.getElementById("pushAllLockedVideoBtn")?.addEventListener("click", async () => {
-    const engineId = document.getElementById("batchVideoEngineSelect")?.value || "runway:gen4.5";
-    const isShootout = document.getElementById("batchShootoutChk")?.checked;
-    const secondEngineId = document.getElementById("batchSecondVideoEngineSelect")?.value || "fal:kling-v3-pro";
-    const lockedItems = projShots
-      .map((s) => ({ shot: s, variant: projVars.find((v) => v.shot_id === s.id && v.status === "locked") }))
-      .filter((x) => x.variant);
+  // 批量推送已定稿母板生视频
+  document.getElementById("pushAllLockedVideoBtn")?.addEventListener("click", handlePushAllLockedVideo);
 
-    if (lockedItems.length === 0) {
-      return showToast("当前视频企划尚无「已锁定」母板，请先锁定至少一个分镜", "error");
-    }
-    if (!state.cloudMode) {
-      return showToast("静态演示模式：连接 Cloudflare Functions 后即可批量调用视频引擎", "info");
-    }
-
-    const providersToRun = isShootout && secondEngineId !== engineId ? [engineId, secondEngineId] : [engineId];
-    const totalEst = providersToRun.reduce(
-      (sum, pid) => sum + estimateClientCostUsd(pid, { duration: 5, count: lockedItems.length }),
-      0
-    );
-    if (
-      !window.confirm(
-        `本次将把 ${lockedItems.length} 个已锁定分镜推入 ${providersToRun.join(" + ")}（共 ${lockedItems.length * providersToRun.length} 条 5s 视频），本次预估消耗 ${formatUsd(totalEst)}，确认提交？`
-      )
-    ) {
-      return;
-    }
-
-    try {
-      for (const item of lockedItems) {
-        await apiCall("/video", "POST", {
-          variant_id: item.variant.id,
-          model: engineId,
-          shootout_providers: providersToRun.length > 1 ? providersToRun : undefined,
-          duration: 5,
-          ratio: activeProj.aspect_ratio || "9:16",
-          motion_prompt: item.shot.default_motion_prompt || "Subtle European cinema camera movement, warm 3200K lighting",
-        });
-      }
-      showToast(`已批量提交视频队列（预估 ${formatUsd(totalEst)}），完成后自动归档 R2`, "success");
-      await refreshWorkspace(activeProj.id);
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  });
-
-  // 批量连续性母板生成（含预估费用确认弹窗）
+  // 批量连续性母板生成（站内费用确认弹窗）
   document.getElementById("submitBatchVidMastersBtn")?.addEventListener("click", async () => {
     if (!state.cloudMode) return showToast("请在云端模式下发起批量连续性母板生成", "error");
     const promptEls = Array.from(document.querySelectorAll(".batch-vid-prompt"));
@@ -1222,9 +1906,15 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
       (sum, sh) => sum + estimateClientCostUsd(sh.include_product ? "fal:flux-kontext-multi" : "fal:flux-kontext", { count: perShot }),
       0
     );
-    if (!window.confirm(`本次批量生成 ${shotsPayload.length} 个分镜 × ${perShot} 张 = ${totalImages} 张母板，预估消耗 ${formatUsd(estCost)}，确认提交？`)) {
-      return;
-    }
+
+    const confirmed = await openStudioConfirm({
+      title: "确认批量生成连续性母板",
+      message: `本次将生成 ${shotsPayload.length} 个分镜 × ${perShot} 张 = ${totalImages} 张连续性母板。\n预估消耗：${formatUsd(estCost)}`,
+      confirmText: `确认生成 (${formatUsd(estCost)})`,
+      cancelText: "取消",
+      tone: "crimson",
+    });
+    if (!confirmed) return;
 
     const btn = document.getElementById("submitBatchVidMastersBtn");
     btn.disabled = true;
@@ -1239,13 +1929,17 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
         base_variant_id: document.getElementById("batchVidBaseVarSelect")?.value || "",
         shots: shotsPayload,
       });
+      state.batchDraftPrompts = {};
+      state.uiPrefs.batchGenOpen = false;
       showToast(`已提交 ${res.submitted_count} 个任务（另有 ${res.waiting_anchor_count} 个等待首镜自动接力）`, "success");
       await refreshWorkspace(activeProj.id);
     } catch (err) {
       showToast(err.message, "error");
     } finally {
-      btn.disabled = false;
-      btn.textContent = "立即在云端批量生成连续性母板";
+      if (btn && btn.isConnected) {
+        btn.disabled = false;
+        btn.textContent = "立即在云端批量生成连续性母板";
+      }
     }
   });
 
@@ -1262,7 +1956,7 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
         project_id: activeProj.id,
         prompt: text,
       });
-      showToast("音频已生成归档 R2，可在下方连播预览条试听并自动入 FCPXML 音轨", "success");
+      showToast("音频已生成归档 R2，可在下方连播预览条试听并自动入 FCP 音轨", "success");
       await refreshWorkspace(activeProj.id);
     } catch (err) {
       showToast(err.message, "error");
@@ -1272,7 +1966,7 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, skuProductR
   // 合成审片总图直传 R2
   document.getElementById("composeVideoSheetBtn")?.addEventListener("click", () => composeAndUploadSheet(activeProj, projShots, projVars));
 
-  // 全片串联粗剪连播逻辑（自动跳过 0.45s 解冻帧 + 音轨同步试听）
+  // 全片串联粗剪连播逻辑
   bindRoughCutPlayer(roughCutSequence);
 }
 
@@ -1303,7 +1997,8 @@ function bindRoughCutPlayer(sequence) {
     const item = sequence[idx];
     highlightSeg(idx);
     if (statusEl) {
-      statusEl.textContent = `正在连播 [${idx + 1}/${sequence.length}] ${item.shot.code} (${item.job.engine}) · 已跳过前 0.45s 解冻帧`;
+      const srcTag = item.isPrimary ? "★ 主选片段" : "◎ 暂用候选";
+      statusEl.textContent = `正在连播 [${idx + 1}/${sequence.length}] ${item.shot.code} · ${srcTag} (${item.job.engine}) · 已跳过前 0.45s 解冻帧`;
     }
     vidEl.src = toCanvasSafeUrl(item.job.output_r2_url);
     vidEl.onloadedmetadata = () => {
@@ -1365,7 +2060,10 @@ async function composeAndUploadSheet(activeProj, projShots, projVars) {
   showToast("正在浏览器合成高清连续性审片总图并直传 R2...", "info");
   const cols = picks.length <= 4 ? 2 : 3;
   const rows = Math.ceil(picks.length / cols);
-  const cw = 450, ch = 800, pad = 16, headerH = 58;
+  const cw = 450,
+    ch = 800,
+    pad = 16,
+    headerH = 58;
   const canvas = document.createElement("canvas");
   canvas.width = cw * cols + pad * (cols + 1);
   canvas.height = ch * rows + pad * (rows + 1) + headerH;
@@ -1388,7 +2086,8 @@ async function composeAndUploadSheet(activeProj, projShots, projVars) {
   try {
     for (let i = 0; i < picks.length; i++) {
       const { shot, variant } = picks[i];
-      const col = i % cols, row = Math.floor(i / cols);
+      const col = i % cols,
+        row = Math.floor(i / cols);
       const x = pad + col * (cw + pad);
       const y = headerH + pad + row * (ch + pad);
       const img = await loadImg(variant.r2_url);
@@ -1419,7 +2118,7 @@ let livePulseClearTimer = null;
 
 /**
  * Live 实时导演监视器：每 5 秒静默增量轮询 /api/projects/:id/activity?since_seq=...
- * 使用服务端单调递增 seq 游标，杜绝时钟漂移；并在请求返回后二次校验项目切换与拖拽态。
+ * 当用户处于编辑态/弹窗/折叠面板展开态时，绝不强制销毁重绘，改为在顶部柔和提示条中提示一键同步。
  */
 function ensureLiveMonitorTimer(activeProj) {
   if (!activeProj) return;
@@ -1434,14 +2133,8 @@ function ensureLiveMonitorTimer(activeProj) {
     if (!state.cloudMode || !state.liveMonitorEnabled || state.activeTab !== "video" || state.liveSyncing) return;
     if (state.activeProjectId !== projectId && state.activeVideoProjectId !== projectId) return;
 
-    // 若用户正在编辑输入框、拖拽节点或画布/连线，延后到下一拍避免打断操作
-    const activeEl = document.activeElement;
-    const isTyping =
-      activeEl &&
-      (activeEl.tagName === "TEXTAREA" || activeEl.tagName === "INPUT" || activeEl.tagName === "SELECT") &&
-      document.getElementById("viewVideoStudio")?.contains(activeEl);
+    // 拖拽节点、拖线或平移画布期间完全跳过本拍
     if (
-      isTyping ||
       state.graphState?.draggingNodeId ||
       state.graphState?.connectingFrom ||
       document.querySelector(".node-graph-stage.is-panning")
@@ -1454,7 +2147,7 @@ function ensureLiveMonitorTimer(activeProj) {
       const seq = Number(state.liveLastSeq || 0);
       const data = await apiCall(`/projects/${encodeURIComponent(projectId)}/activity?since_seq=${seq}`, "GET");
 
-      // 防止异步请求返回期间用户已切换至其它视频项目，杜绝跨项目状态污染
+      // 防止异步请求返回期间用户已切换至其它视频项目
       if (state.activeProjectId !== projectId && state.activeVideoProjectId !== projectId) return;
 
       state.liveLastSeq = Math.max(Number(state.liveLastSeq || 0), Number(data.latest_seq || 0));
@@ -1511,8 +2204,25 @@ function ensureLiveMonitorTimer(activeProj) {
           }, 2400);
         }
 
-        if (state.activeTab === "video" && !state.graphState?.draggingNodeId) {
-          renderVideoStudio();
+        if (state.activeTab === "video") {
+          const isEditingNow =
+            isUserEditingOrModalOpen() ||
+            Boolean(state.graphState?.draggingNodeId) ||
+            Boolean(state.graphState?.connectingFrom);
+
+          if (isEditingNow) {
+            const latestLog = incomingLogs[0];
+            const cleanSnippet = latestLog?.summary ? humanizeActivitySummary(latestLog.summary).slice(0, 44) : "";
+            state.uiPrefs.pendingLiveUpdate = true;
+            state.uiPrefs.pendingLiveSummary = cleanSnippet
+              ? `远端有新进展（${cleanSnippet}）· 点击同步最新画面`
+              : "远端有新进展 · 点击同步最新画面";
+            mountLivePendingBannerInPlace();
+          } else {
+            state.uiPrefs.pendingLiveUpdate = false;
+            state.uiPrefs.pendingLiveSummary = "";
+            rerenderPreservingScroll();
+          }
         }
       }
     } catch {
@@ -1522,4 +2232,3 @@ function ensureLiveMonitorTimer(activeProj) {
     }
   }, 5000);
 }
-

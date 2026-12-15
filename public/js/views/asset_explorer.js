@@ -18,6 +18,7 @@ import {
   refreshWorkspace,
   toThumbUrl,
   toPlayableVideoUrl,
+  attachMediaHealthProbes,
 } from "../state.js";
 
 // ==================== 业务元数据与常量 ====================
@@ -1211,6 +1212,114 @@ async function executeSaveView(title) {
   }
 }
 
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("读取本地文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function executeLocalAssetUpload({ file, sku_id, folder, title, asset_role, sync_notion }) {
+  const dam = ensureDamState();
+  if (!file) {
+    showToast("请先选择要上传的本地图片、视频或音频文件", "error");
+    return;
+  }
+  const maxBytes = 20 * 1024 * 1024;
+  if (file.size > maxBytes) {
+    showToast("单个文件超过 20 MB 上限，请压缩后再通过网页直传", "error");
+    return;
+  }
+
+  const cleanSku = sku_id && sku_id !== "ALL" ? sku_id : "";
+  const cleanFolder =
+    String(folder || "")
+      .trim()
+      .replace(/^\/+|\/+$/g, "") || (cleanSku ? `sku/${cleanSku}/refs` : "uploads/raw");
+  const cleanTitle = String(title || "").trim() || file.name.replace(/\.[^.]+$/, "");
+
+  const submitBtn = document.getElementById("modalUploadSubmitBtn");
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = "正在上传至 R2...";
+  }
+
+  try {
+    const data_url = await readFileAsDataUrl(file);
+    if (!state.cloudMode) {
+      ensureDemoDamData(dam);
+      const isVid = file.type.startsWith("video/");
+      const isAud = file.type.startsWith("audio/");
+      const r2Key = `${cleanFolder}/${Date.now()}_${file.name}`;
+      dam.demoItems.unshift({
+        r2_key: r2Key,
+        r2_url: data_url,
+        display_title: cleanTitle,
+        category: cleanFolder.startsWith("brand/vi") ? "brand_vi" : "sku",
+        asset_kind: asset_role || (isVid ? "video_take" : isAud ? "audio" : "packshot"),
+        media_type: isVid ? "video" : isAud ? "audio" : "image",
+        size_bytes: file.size,
+        width: 0,
+        height: 0,
+        duration_sec: 0,
+        sha256: "",
+        sku_id: cleanSku,
+        project_id: "",
+        shot_code: "",
+        version: 1,
+        model_code: "",
+        review_status: "待筛选",
+        qc_status: "ok",
+        qc_detail_json: "{}",
+        link_status: cleanSku ? "linked" : "orphan",
+        manual_override: 0,
+        is_missing: 0,
+        notes: cleanTitle,
+        uploaded_at: new Date().toISOString(),
+        notion_page_id: sync_notion ? `demo-upload-${Date.now()}` : "",
+        notion_url: "",
+        notion_review_status: sync_notion ? "待筛选" : "",
+        tags: [],
+        relation_count: 0,
+        eliminated_model_hit: 0,
+      });
+      dam.modal = null;
+      showToast(`演示模式：已将「${cleanTitle}」加入 R2 资产视图`, "success");
+      await loadDamAssets({ resetOffset: true });
+      return;
+    }
+
+    const res = await apiCall("/r2/upload", "POST", {
+      data_url,
+      filename: file.name,
+      folder: cleanFolder,
+      sku_id: cleanSku || "ALL",
+      title: cleanTitle,
+      asset_role: asset_role || "",
+      sync_notion: Boolean(sync_notion),
+    });
+
+    dam.modal = null;
+    if (res.qc_status === "black_frame") {
+      showToast(`已上传至 R2，但 QC 哨兵检测到纯黑嫌疑：${res.qc_reason || "请核查原图"}`, "error");
+    } else {
+      showToast(`上传成功：${res.r2_key || cleanTitle} 已入库 R2${sync_notion ? " 并同步 Notion DB 4" : ""}`, "success");
+    }
+    await loadDamAssets({ resetOffset: true });
+    if (asset_role) {
+      await refreshWorkspace();
+    }
+  } catch (err) {
+    showToast(`上传失败：${err.message}`, "error");
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "↑ 立即上传至 R2";
+    }
+  }
+}
+
 function applySmartCollection(col) {
   const dam = ensureDamState();
   dam.activeCollectionId = col.id;
@@ -1285,6 +1394,7 @@ export function renderAssetExplorer() {
   `;
 
   bindAssetExplorerEvents();
+  attachMediaHealthProbes(host);
 }
 
 // ==================== 1. 顶部 KPI 与统一动作栏 ====================
@@ -1313,10 +1423,11 @@ function renderTopKpiAndToolbar(dam, notion) {
           </p>
         </div>
         <div class="flex-row flex-wrap" style="gap:8px;">
+          <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="openDamUploadModalBtn">↑ 上传本地素材</button>
           <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="reindexR2Btn">↻ 扫描 R2 全桶对账</button>
           <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="rulesApplyPreviewBtn">⚡ 规则自动归类（先预览）</button>
           <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="backfillQcBtn">🔍 血缘回填 &amp; 补跑 QC</button>
-          <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="syncAllNotionBtn">⇄ 同步 Notion 6 大库</button>
+          <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="syncAllNotionBtn">⇄ 同步 Notion 6 大库</button>
         </div>
       </div>
 
@@ -1679,8 +1790,8 @@ function renderDamGallery(dam) {
             item.notion_review_status !== item.review_status;
 
           return `
-            <article class="dam-card ${isBlack ? "is-qc-black" : ""} ${isSelected ? "is-selected" : ""} ${isPeek ? "is-active-peek" : ""}" data-dam-open-peek="${escHtml(item.r2_key)}">
-              <div class="dam-card-media ${item.media_type === "video" ? "aspect-9-16" : "aspect-4-5"} ${isAlpha ? "alpha-checker contain-mode" : ""}">
+            <article class="dam-card dam-gallery-card ${isBlack ? "is-qc-black" : ""} ${isSelected ? "is-selected" : ""} ${isPeek ? "is-active-peek" : ""}" data-dam-open-peek="${escHtml(item.r2_key)}">
+              <div class="dam-card-media dam-gallery-thumb ${item.media_type === "video" ? "aspect-9-16" : "aspect-4-5"} ${isAlpha ? "alpha-checker contain-mode" : ""}">
                 ${
                   item.media_type === "video"
                     ? `<div class="ws-video-lazy-wrap">
@@ -1695,7 +1806,7 @@ function renderDamGallery(dam) {
                          <div class="dam-audio-icon">♪</div>
                          <span class="ws-badge ws-badge-gold">音频资产${item.duration_sec ? ` · ${escHtml(formatDuration(item.duration_sec))}` : ""}</span>
                        </div>`
-                    : `<img src="${escHtml(toThumbUrl(item.r2_url, 480))}" alt="${escHtml(title)}" loading="lazy" decoding="async" />`
+                    : `<img src="${escHtml(toThumbUrl(item.r2_url, 480))}" alt="${escHtml(title)}" data-health-probe="${escHtml(item.r2_url)}" loading="lazy" decoding="async" />`
                 }
 
                 <div class="dam-card-overlay-top">
@@ -2000,7 +2111,7 @@ function renderDamBoard(dam) {
                                      </div>`
                                   : item.media_type === "audio"
                                   ? `<div class="dam-audio-thumb" style="height:100%;">♪ 音频</div>`
-                                  : `<img src="${escHtml(toThumbUrl(item.r2_url, 480))}" alt="${escHtml(title)}" loading="lazy" decoding="async" />`
+                                  : `<img src="${escHtml(toThumbUrl(item.r2_url, 480))}" alt="${escHtml(title)}" data-health-probe="${escHtml(item.r2_url)}" loading="lazy" decoding="async" />`
                               }
                               <label class="dam-card-check-wrap" data-stop-peek="1" style="position:absolute;top:6px;left:6px;z-index:6;">
                                 <input type="checkbox" class="dam-checkbox" data-dam-select-key="${escHtml(item.r2_key)}" ${isSelected ? "checked" : ""} />
@@ -2652,6 +2763,87 @@ function renderActiveModal(dam) {
         </div>
       </div>
     `;
+  } else if (m.type === "upload") {
+    const defSku = state.activeSkuId && state.activeSkuId !== "ALL" ? state.activeSkuId : state.skus?.[0]?.id || "WS-LIP-001";
+    const defFolder = `sku/${defSku}/refs/`;
+    inner = `
+      <div class="stack-md">
+        <div class="flex-row justify-between">
+          <h3>↑ 上传本地素材至 Cloudflare R2</h3>
+          <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-dam-close-modal="1">✕</button>
+        </div>
+        <p class="text-xs text-muted">支持 PNG / JPEG / WebP / GIF / MP4 / MOV / WebM / MP3 / WAV（单文件上限 20 MB），上传时自动执行像素 QC 哨兵检测并可选入库 SKU 参考图与 Notion DB 4。</p>
+
+        <div class="stack-sm">
+          <div>
+            <label class="ws-label" for="modalUploadFile">选择本地图片 / 视频 / 音频文件 *</label>
+            <input
+              id="modalUploadFile"
+              type="file"
+              class="ws-input"
+              accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,audio/mpeg,audio/wav,audio/ogg"
+            />
+            <div id="modalUploadFileMeta" class="text-xxs text-muted" style="margin-top:6px;">尚未选择文件</div>
+          </div>
+
+          <div class="ws-grid-2" style="gap:10px;">
+            <div>
+              <label class="ws-label" for="modalUploadSku">归属 SKU</label>
+              <select id="modalUploadSku" class="ws-select">
+                ${(state.skus || [])
+                  .map(
+                    (s) =>
+                      `<option value="${escHtml(s.id)}" ${s.id === defSku ? "selected" : ""}>${escHtml(s.code || s.id)} · ${escHtml(s.name_zh || "")}</option>`
+                  )
+                  .join("")}
+                <option value="ALL">通用 / 暂不绑定特定 SKU</option>
+              </select>
+            </div>
+            <div>
+              <label class="ws-label" for="modalUploadFolderPreset">常用 R2 目录预设</label>
+              <select id="modalUploadFolderPreset" class="ws-select">
+                <option value="sku/${escHtml(defSku)}/refs/" selected>SKU 参考图 (sku/${escHtml(defSku)}/refs/)</option>
+                <option value="sku/${escHtml(defSku)}/uploads/">SKU 通用素材 (sku/${escHtml(defSku)}/uploads/)</option>
+                <option value="brand/vi/">品牌透明 VI (brand/vi/)</option>
+                <option value="campaigns/">广告企划素材 (campaigns/)</option>
+                <option value="uploads/raw/">待分类上传 (uploads/raw/)</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label class="ws-label" for="modalUploadFolderInput">目标 R2 存储路径（可自定义）</label>
+            <input id="modalUploadFolderInput" type="text" class="ws-input mono" value="${escHtml(defFolder)}" placeholder="例如：sku/WS-LIP-001/refs/" />
+          </div>
+
+          <div class="ws-grid-2" style="gap:10px;">
+            <div>
+              <label class="ws-label" for="modalUploadTitle">展示标题（可选，默认取文件名）</label>
+              <input id="modalUploadTitle" type="text" class="ws-input" placeholder="例如：WS-LIP-001 手持真实比例参考图" />
+            </div>
+            <div>
+              <label class="ws-label" for="modalUploadAssetRole">可选绑定 SKU 资产角色 (asset_role)</label>
+              <select id="modalUploadAssetRole" class="ws-select">
+                <option value="">仅存入 R2 资产库（不绑定角色）</option>
+                <option value="packshot">SKU 官方母版白底图 (packshot)</option>
+                <option value="handheld_ref">SKU 手持真实比例参考 (handheld_ref)</option>
+                <option value="extra_ref">SKU 扩展参考锚点 (extra_ref)</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="flex-row text-xs" style="cursor:pointer;">
+            <input type="checkbox" class="dam-checkbox" id="modalUploadSyncNotion" checked />
+            <span>同步写入 Notion AI 素材库 (DB 4)</span>
+          </label>
+        </div>
+
+        <div class="flex-row" style="justify-content:flex-end;gap:8px;">
+          <button type="button" class="ws-btn ws-btn-surface" data-dam-close-modal="1">取消</button>
+          <button type="button" class="ws-btn ws-btn-gold" id="modalUploadSubmitBtn">↑ 立即上传至 R2</button>
+        </div>
+      </div>
+    `;
   }
 
   return `
@@ -2951,6 +3143,7 @@ function bindAssetExplorerEvents() {
   host.querySelectorAll("[data-kpi-collection]").forEach((el) => {
     el.addEventListener("click", () => {
       state.assetSubView = "r2";
+      state.syncUrlHash?.();
       const col = BUILTIN_COLLECTIONS.find((c) => c.id === el.dataset.kpiCollection);
       if (col) applySmartCollection(col);
     });
@@ -2958,6 +3151,7 @@ function bindAssetExplorerEvents() {
   host.querySelectorAll("[data-kpi-link]").forEach((el) => {
     el.addEventListener("click", () => {
       state.assetSubView = "r2";
+      state.syncUrlHash?.();
       dam.activeCollectionId = "";
       dam.filters = { ...emptyFilters(), link_status: el.dataset.kpiLink, sort: dam.filters.sort };
       loadDamAssets({ resetOffset: true });
@@ -2966,6 +3160,7 @@ function bindAssetExplorerEvents() {
   host.querySelectorAll("[data-kpi-subview]").forEach((el) => {
     el.addEventListener("click", () => {
       state.assetSubView = el.dataset.kpiSubview;
+      state.syncUrlHash?.();
       if (state.assetSubView === "notion" && !state.assetsOverview) {
         loadAssetsOverview();
       } else {
@@ -2978,6 +3173,7 @@ function bindAssetExplorerEvents() {
   host.querySelectorAll("[data-asset-subview]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.assetSubView = btn.dataset.assetSubview;
+      state.syncUrlHash?.();
       if (state.assetSubView === "notion" && !state.assetsOverview) {
         loadAssetsOverview();
       } else {
@@ -2994,6 +3190,11 @@ function bindAssetExplorerEvents() {
   });
 
   // 3. 顶部全局运维按钮
+  host.querySelector("#openDamUploadModalBtn")?.addEventListener("click", () => {
+    dam.modal = { type: "upload" };
+    renderAssetExplorer();
+  });
+
   host.querySelector("#reindexR2Btn")?.addEventListener("click", async (e) => {
     if (!state.cloudMode) return showToast("请在云端模式下扫描 R2 存储桶", "error");
     const btn = e.currentTarget;
@@ -3421,5 +3622,61 @@ function bindAssetExplorerEvents() {
   host.querySelector("#modalSaveViewSubmitBtn")?.addEventListener("click", () => {
     const title = host.querySelector("#modalViewTitle")?.value || "";
     executeSaveView(title);
+  });
+
+  // 本地素材上传模态框事件
+  const uploadFileEl = host.querySelector("#modalUploadFile");
+  const uploadSkuEl = host.querySelector("#modalUploadSku");
+  const uploadPresetEl = host.querySelector("#modalUploadFolderPreset");
+  const uploadFolderEl = host.querySelector("#modalUploadFolderInput");
+  const uploadTitleEl = host.querySelector("#modalUploadTitle");
+  const uploadMetaEl = host.querySelector("#modalUploadFileMeta");
+
+  uploadFileEl?.addEventListener("change", () => {
+    const f = uploadFileEl.files?.[0];
+    if (!f) {
+      if (uploadMetaEl) uploadMetaEl.textContent = "尚未选择文件";
+      return;
+    }
+    if (uploadMetaEl) {
+      uploadMetaEl.textContent = `已选文件：${f.name} · ${formatBytes(f.size)} · ${f.type || "未知类型"}`;
+    }
+    if (uploadTitleEl && !uploadTitleEl.value.trim()) {
+      uploadTitleEl.value = f.name.replace(/\.[^.]+$/, "");
+    }
+  });
+
+  uploadSkuEl?.addEventListener("change", () => {
+    const chosenSku = uploadSkuEl.value;
+    if (uploadPresetEl && chosenSku && chosenSku !== "ALL") {
+      if (uploadPresetEl.options[0]) {
+        uploadPresetEl.options[0].value = `sku/${chosenSku}/refs/`;
+        uploadPresetEl.options[0].textContent = `SKU 参考图 (sku/${chosenSku}/refs/)`;
+      }
+      if (uploadPresetEl.options[1]) {
+        uploadPresetEl.options[1].value = `sku/${chosenSku}/uploads/`;
+        uploadPresetEl.options[1].textContent = `SKU 通用素材 (sku/${chosenSku}/uploads/)`;
+      }
+      if (uploadFolderEl && uploadFolderEl.value.startsWith("sku/")) {
+        const suffix = uploadFolderEl.value.includes("/uploads") ? "uploads/" : "refs/";
+        uploadFolderEl.value = `sku/${chosenSku}/${suffix}`;
+      }
+    }
+  });
+
+  uploadPresetEl?.addEventListener("change", () => {
+    if (uploadFolderEl) uploadFolderEl.value = uploadPresetEl.value;
+  });
+
+  host.querySelector("#modalUploadSubmitBtn")?.addEventListener("click", () => {
+    const file = uploadFileEl?.files?.[0] || null;
+    executeLocalAssetUpload({
+      file,
+      sku_id: uploadSkuEl?.value || "WS-LIP-001",
+      folder: uploadFolderEl?.value || "",
+      title: uploadTitleEl?.value || "",
+      asset_role: host.querySelector("#modalUploadAssetRole")?.value || "",
+      sync_notion: Boolean(host.querySelector("#modalUploadSyncNotion")?.checked),
+    });
   });
 }

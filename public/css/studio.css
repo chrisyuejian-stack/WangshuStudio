@@ -18,8 +18,8 @@
   --ws-border: #332C25;
   --ws-border-strong: #493F35;
   --ws-ivory: #F4EBDE;
-  --ws-ivory-muted: #CBBFAF;
-  --ws-muted: #988C7D;
+  --ws-ivory-muted: #D2C6B7;
+  --ws-muted: #ADA092;
   --ws-gold: #DEBA76;
   --ws-gold-hover: #EAD09A;
   --ws-gold-soft: rgba(222, 186, 118, 0.14);
@@ -294,44 +294,70 @@ a:hover {
 .topbar-inner {
   max-width: 1640px;
   margin: 0 auto;
-  padding: 12px 20px;
+  padding: 9px 18px;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 10px;
 }
 
 .sku-switcher-bar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.topbar-monogram {
+  width: 34px;
+  height: 34px;
+  font-size: 14px;
+  border-radius: 10px;
+}
+
+.topbar-sku-select {
+  width: auto;
+  min-width: 170px;
+  max-width: 230px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-color: rgba(222, 186, 118, 0.45);
+}
+
+.topbar-mode-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .nav-tabs {
   display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-wrap: nowrap;
+  gap: 3px;
   background: var(--ws-bg-deep);
-  padding: 4px;
-  border-radius: 12px;
+  padding: 3px;
+  border-radius: 11px;
   border: 1px solid var(--ws-border);
+  flex-shrink: 0;
 }
 
 .nav-tab-btn {
   background: transparent;
   border: none;
   color: var(--ws-ivory-muted);
-  padding: 7px 13px;
-  border-radius: 9px;
-  font-size: 12.5px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.16s ease;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .nav-tab-btn:hover {
@@ -347,8 +373,62 @@ a:hover {
 .nav-tab-count {
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 10.5px;
-  background: rgba(0, 0, 0, 0.22);
+  font-size: 11px;
+  background: rgba(0, 0, 0, 0.24);
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.topbar-user-badge {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar-task-btn.has-running {
+  border-color: rgba(222, 186, 118, 0.65);
+  color: var(--ws-gold);
+  background: rgba(222, 186, 118, 0.14);
+}
+
+.topbar-task-btn.has-failed {
+  border-color: rgba(226, 93, 102, 0.7);
+  color: #FFC6CA;
+  background: rgba(158, 27, 36, 0.28);
+}
+
+@media (max-width: 1260px) {
+  .topbar-sku-select { min-width: 145px; max-width: 185px; }
+  .topbar-mode-badge { display: none; }
+}
+
+@media (max-width: 1080px) {
+  .topbar-inner {
+    flex-wrap: wrap;
+    padding: 8px 14px;
+    gap: 8px;
+  }
+  .nav-tabs {
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .nav-tabs::-webkit-scrollbar { display: none; }
+  .sku-switcher-bar { flex: 1 1 auto; }
+  .topbar-sku-select { flex: 1; min-width: 130px; max-width: none; }
+}
+
+@media (max-width: 640px) {
+  .topbar-user-badge { display: none; }
+  .topbar-actions .ws-btn { padding: 5px 8px; }
 }
 
 /* 主工作区容器 */
@@ -594,16 +674,17 @@ a:hover {
   .drawer-split { grid-template-columns: 1fr; }
 }
 
-/* Toast 提示 */
+/* Toast 提示（右下角固定，不遮挡顶部导航与操作栏） */
 .toast-host {
   position: fixed;
-  top: 16px;
-  right: 16px;
+  bottom: 20px;
+  right: 20px;
+  top: auto;
   z-index: 80;
   display: flex;
-  flex-direction: column;
+  flex-direction: column-reverse;
   gap: 8px;
-  max-width: 380px;
+  max-width: 390px;
   pointer-events: none;
 }
 
@@ -627,8 +708,8 @@ a:hover {
 .stack-sm { display: flex; flex-direction: column; gap: 8px; }
 .stack-md { display: flex; flex-direction: column; gap: 14px; }
 .stack-lg { display: flex; flex-direction: column; gap: 22px; }
-.text-xs { font-size: 12px; }
-.text-xxs { font-size: 11px; }
+.text-xs { font-size: 12.5px; }
+.text-xxs { font-size: 12px; }
 .text-muted { color: var(--ws-muted); }
 .text-gold { color: var(--ws-gold); }
 .text-ivory { color: var(--ws-ivory); }
@@ -2435,3 +2516,285 @@ a:hover {
   border-color: rgba(222, 186, 118, 0.55);
   color: var(--ws-ivory);
 }
+
+/* ==========================================================================
+   WangShu Creative OS v3.3 — 流程化体验重构、响应式与无障碍样式
+   ========================================================================== */
+
+/* 1. SKU 英雄头图卡片响应式（桌面两栏，窄屏单栏） */
+.sku-hero-grid {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+@media (max-width: 640px) {
+  .sku-hero-grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+}
+
+/* 2. 顶部流程步骤条 + 动态「下一步」引导按钮 */
+.ws-workflow-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(28, 23, 19, 0.96), rgba(19, 16, 14, 0.96));
+  border: 1px solid var(--ws-border);
+}
+
+.ws-stepper-steps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ws-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--ws-muted);
+  background: var(--ws-bg-deep);
+  border: 1px solid var(--ws-border);
+  white-space: nowrap;
+}
+
+.ws-step-pill.is-done {
+  color: #9CEAC4;
+  border-color: rgba(54, 179, 126, 0.45);
+  background: rgba(20, 83, 55, 0.35);
+}
+
+.ws-step-pill.is-active {
+  color: var(--ws-gold);
+  border-color: rgba(222, 186, 118, 0.65);
+  background: rgba(222, 186, 118, 0.14);
+  font-weight: 600;
+}
+
+.ws-step-sep {
+  color: var(--ws-border-strong);
+  font-size: 12px;
+}
+
+/* 3. Live 延迟刷新柔和非打断提示横幅 */
+.ws-live-pending-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(222, 186, 118, 0.14);
+  border: 1px solid rgba(222, 186, 118, 0.6);
+  color: var(--ws-gold);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* 4. 胶片横排紧凑审片视图（Filmstrip） */
+.ws-filmstrip-row {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--ws-surface);
+  border: 1px solid var(--ws-border);
+  align-items: start;
+}
+@media (max-width: 780px) {
+  .ws-filmstrip-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ws-filmstrip-track {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.ws-filmstrip-tile {
+  flex: 0 0 132px;
+  background: var(--ws-surface-2);
+  border: 1px solid var(--ws-border);
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: border-color 0.16s ease;
+}
+.ws-filmstrip-tile:hover {
+  border-color: rgba(222, 186, 118, 0.65);
+}
+.ws-filmstrip-tile.is-locked {
+  border-color: rgba(54, 179, 126, 0.8);
+  box-shadow: 0 0 0 1px rgba(54, 179, 126, 0.35);
+}
+.ws-filmstrip-tile-thumb {
+  position: relative;
+  aspect-ratio: 9 / 14;
+  background: #0D0B0A;
+  overflow: hidden;
+}
+.ws-filmstrip-tile-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* 5. 抽屉三子标签导航 */
+.ws-drawer-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--ws-bg-deep);
+  border: 1px solid var(--ws-border);
+}
+
+.ws-drawer-tab {
+  background: transparent;
+  border: none;
+  color: var(--ws-ivory-muted);
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: all 0.16s ease;
+}
+.ws-drawer-tab:hover {
+  color: var(--ws-ivory);
+  background: rgba(255, 255, 255, 0.04);
+}
+.ws-drawer-tab.active {
+  background: var(--ws-gold);
+  color: #171310;
+}
+
+/* 6. FCP 导出前逐镜检视行与任务中心列表 */
+.ws-fcp-check-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--ws-border);
+}
+
+.ws-task-center-list {
+  max-height: 62vh;
+  overflow-y: auto;
+}
+
+/* 7. 无效 / 纯黑素材前端拦截遮罩 & 键盘无障碍聚焦 */
+.ref-pick-card:focus-visible {
+  outline: 2px solid var(--ws-gold);
+  outline-offset: 2px;
+}
+
+.is-invalid-media {
+  border-color: rgba(226, 93, 102, 0.7) !important;
+  opacity: 0.78;
+}
+.ref-pick-card.is-invalid-media {
+  cursor: not-allowed;
+}
+
+.ws-invalid-media-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  background: rgba(16, 12, 12, 0.78);
+  backdrop-filter: blur(2px);
+  pointer-events: none;
+  text-align: center;
+}
+
+/* 8. 生成中动态占位卡片 */
+@keyframes wsShimmerBar {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.ws-generating-card {
+  background: linear-gradient(135deg, rgba(36, 28, 22, 0.92), rgba(22, 18, 15, 0.96));
+  border: 1px dashed rgba(222, 186, 118, 0.55);
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  min-height: 160px;
+}
+
+.ws-generating-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(222, 186, 118, 0.15) 25%, rgba(222, 186, 118, 0.75) 50%, rgba(222, 186, 118, 0.15) 75%);
+  background-size: 200% 100%;
+  animation: wsShimmerBar 2.2s linear infinite;
+}
+
+/* 9. 节点画布：默认收起检视器（全宽画布）与保存状态徽章 */
+.node-graph-body.inspector-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.node-graph-body.inspector-collapsed .node-graph-inspector {
+  display: none;
+}
+
+.ng-save-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-bg-deep);
+  color: var(--ws-ivory-muted);
+}
+.ng-save-pill.is-saved {
+  color: #93E6BE;
+  border-color: rgba(54, 179, 126, 0.45);
+  background: rgba(20, 83, 55, 0.35);
+}
+.ng-save-pill.is-saving {
+  color: var(--ws-gold);
+  border-color: rgba(222, 186, 118, 0.5);
+  background: rgba(222, 186, 118, 0.12);
+}
+.ng-save-pill.is-error {
+  color: #FFC6CA;
+  border-color: rgba(226, 93, 102, 0.65);
+  background: rgba(158, 27, 36, 0.3);
+  cursor: pointer;
+}
+

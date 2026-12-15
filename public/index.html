@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#151210" />
-  <meta name="description" content="望舒 WangShu Creative OS v3.2 — SKU 全域媒资、类 Notion R2 DAM、交互式视频节点连线画布与多 AI 引擎全自动闭环工作台。" />
+  <meta name="description" content="望舒 WangShu Creative OS v3.3 — SKU 全域媒资、类 Notion R2 DAM、交互式视频节点连线画布与多 AI 引擎全自动闭环工作台。" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>望舒 WangShu · SKU 商业视觉、视频节点画布与 R2 DAM 总控台 v3.2</title>
+  <title>望舒 WangShu · SKU 商业视觉、视频节点画布与 R2 DAM 总控台 v3.3</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/css/studio.css" />
@@ -15,8 +15,8 @@
 </head>
 <body>
 
-  <!-- Toast 消息栈 -->
-  <div id="toastHost" class="toast-host"></div>
+  <!-- Toast 消息栈（右下角不遮挡导航） -->
+  <div id="toastHost" class="toast-host" aria-live="polite"></div>
 
   <!-- 1. 内部专用登录门户（基础用户名 + 密码，严禁引入 Cloudflare Access） -->
   <main id="loginView" class="login-shell">
@@ -25,39 +25,31 @@
         <div class="brand-monogram">WS</div>
         <div>
           <div class="text-xxs text-gold" style="letter-spacing:0.18em;text-transform:uppercase;font-weight:600;">
-            WANGSHU CREATIVE OS v3.2
+            WANGSHU CREATIVE OS v3.3
           </div>
-          <h1 style="font-size:19px;margin-top:2px;">SKU 全域媒资、视频节点画布 & R2 DAM 总控台</h1>
+          <h1 style="font-size:19px;margin-top:2px;">SKU 商业视觉、视频节点画布与 R2 资产总控台</h1>
         </div>
       </div>
 
       <form id="loginForm" class="stack-md">
         <div>
-          <label for="loginUser" class="ws-label">协同账号（Username）</label>
-          <input id="loginUser" type="text" class="ws-input" value="chris" autocomplete="username" required placeholder="chris / director / editor" />
+          <label for="loginUser" class="ws-label">协同账号</label>
+          <input id="loginUser" type="text" class="ws-input" value="" autocomplete="username" required placeholder="请输入团队协同账号" />
         </div>
         <div>
-          <label for="loginPass" class="ws-label">访问密码（Password）</label>
+          <label for="loginPass" class="ws-label">访问密码</label>
           <input id="loginPass" type="password" class="ws-input" value="" autocomplete="current-password" required placeholder="请输入团队专属访问密码" />
         </div>
         <div id="loginError" class="hidden ws-badge ws-badge-err" style="padding:8px 12px;border-radius:8px;width:100%;"></div>
 
         <button type="submit" id="loginSubmitBtn" class="ws-btn ws-btn-gold" style="width:100%;padding:11px;">
-          登录进入望舒 Creative OS v3.2
+          登录进入望舒 Creative OS v3.3
         </button>
       </form>
 
-      <div style="border-top:1px solid var(--ws-border);padding-top:14px;" class="stack-sm">
-        <div class="flex-row justify-between flex-wrap text-xxs text-muted">
-          <span>快捷填入账号：</span>
-          <div class="flex-row">
-            <button type="button" data-quick-user="chris" class="ws-btn ws-btn-sm ws-btn-surface quick-acct">chris (主理人)</button>
-            <button type="button" data-quick-user="director" class="ws-btn ws-btn-sm ws-btn-surface quick-acct">director (导演)</button>
-            <button type="button" data-quick-user="editor" class="ws-btn ws-btn-sm ws-btn-surface quick-acct">editor (后期)</button>
-          </div>
-        </div>
+      <div style="border-top:1px solid var(--ws-border);padding-top:12px;">
         <p class="text-xxs text-muted">
-          全自动云端闭环：零手动上传 / 零复制链接 · 支持节点连线画布、类 Notion R2 资产台、像素级黑帧哨兵、Webhook 验签归档与 FCP 离线 ZIP 打包。
+          内部专用全云端协同工作台 · 覆盖 SKU 资产总览、平面视觉融合、视频节点连线画布、类 Notion R2 资产库与 Final Cut Pro 离线工程打包。
         </p>
       </div>
     </div>
@@ -68,23 +60,27 @@
     <header class="topbar">
       <div class="topbar-inner">
         <div class="sku-switcher-bar">
-          <div class="brand-monogram" style="width:38px;height:38px;font-size:16px;">WS</div>
-          <select id="globalSkuSelect" class="ws-select" style="width:auto;min-width:255px;font-weight:600;border-color:rgba(222,186,118,0.45);"></select>
-          <button type="button" id="openNewSkuModalBtn" class="ws-btn ws-btn-sm ws-btn-ghost">+ 新建 SKU</button>
-          <span id="backendModeBadge" class="ws-badge ws-badge-gold">连接检测中</span>
+          <div class="brand-monogram topbar-monogram">WS</div>
+          <select id="globalSkuSelect" class="ws-select topbar-sku-select" aria-label="全局 SKU 切换"></select>
+          <button type="button" id="openNewSkuModalBtn" class="ws-btn ws-btn-sm ws-btn-ghost" title="新建 SKU 数字孪生档案">+ SKU</button>
+          <span id="backendModeBadge" class="ws-badge ws-badge-gold topbar-mode-badge" title="云端连接状态">检测中</span>
         </div>
 
         <nav class="nav-tabs" aria-label="主工作区导航">
-          <button type="button" data-tab="sku" class="nav-tab-btn active">SKU 产品指挥舱</button>
-          <button type="button" data-tab="image" class="nav-tab-btn">平面广告工坊 <span id="navImgCount" class="nav-tab-count">0</span></button>
-          <button type="button" data-tab="video" class="nav-tab-btn">视频广告工坊 <span id="navVidCount" class="nav-tab-count">0</span></button>
-          <button type="button" data-tab="assets" class="nav-tab-btn">全域资产 (Notion×R2) <span id="navAssetCount" class="nav-tab-count">0</span></button>
-          <button type="button" data-tab="engines" class="nav-tab-btn">AI 引擎矩阵 & CI <span id="navJobCount" class="nav-tab-count">0</span></button>
+          <button type="button" data-tab="sku" class="nav-tab-btn active">SKU 指挥舱</button>
+          <button type="button" data-tab="image" class="nav-tab-btn">平面工坊 <span id="navImgCount" class="nav-tab-count">0</span></button>
+          <button type="button" data-tab="video" class="nav-tab-btn">视频工坊 <span id="navVidCount" class="nav-tab-count">0</span></button>
+          <button type="button" data-tab="assets" class="nav-tab-btn">全域资产 <span id="navAssetCount" class="nav-tab-count">0</span></button>
+          <button type="button" data-tab="engines" class="nav-tab-btn">AI 引擎 <span id="navJobCount" class="nav-tab-count">0</span></button>
         </nav>
 
-        <div class="flex-row">
-          <button type="button" id="globalRefreshBtn" class="ws-btn ws-btn-sm ws-btn-surface">↻ 刷新</button>
-          <span id="currentUserBadge" class="text-xs text-muted"></span>
+        <div class="topbar-actions">
+          <button type="button" id="openTaskCenterBtn" class="ws-btn ws-btn-sm ws-btn-surface topbar-task-btn" title="查看所有排队中、运行中与失败的 AI 生成任务">
+            <span>任务中心</span>
+            <span id="taskCenterBadge" class="nav-tab-count">0</span>
+          </button>
+          <button type="button" id="globalRefreshBtn" class="ws-btn ws-btn-sm ws-btn-surface" title="同步最新工作台数据">↻</button>
+          <span id="currentUserBadge" class="text-xs text-muted topbar-user-badge"></span>
           <button type="button" id="logoutBtn" class="ws-btn ws-btn-sm ws-btn-ghost">退出</button>
         </div>
       </div>
@@ -99,24 +95,29 @@
     </div>
   </div>
 
-  <!-- 3. 右侧统一检视抽屉：状态锁定 / 废片安全重绘 / 人货微调 + Seed + 预设 / 多引擎首尾帧与双模型盲测 / 批注 -->
+  <!-- 3. 右侧统一检视抽屉：版本切换 / 固定定稿决策栏 / 三子标签（微调衍生 | 生成视频 | 协同批注） -->
   <div id="drawerBackdrop" class="hidden backdrop-overlay">
-    <aside class="drawer-right">
-      <div class="flex-row justify-between" style="border-bottom:1px solid var(--ws-border);padding-bottom:12px;">
-        <div>
+    <aside class="drawer-right" role="dialog" aria-modal="true" aria-label="母板检视与制作抽屉">
+      <div class="flex-row justify-between flex-wrap" style="border-bottom:1px solid var(--ws-border);padding-bottom:12px;gap:10px;">
+        <div style="min-width:0;flex:1;">
           <div id="drawerShotTag" class="text-xs text-gold" style="font-weight:600;"></div>
           <h3 id="drawerTitle" style="font-size:17px;margin-top:3px;"></h3>
         </div>
-        <button type="button" id="closeDrawerBtn" class="ws-btn ws-btn-sm ws-btn-surface">关闭 ✕</button>
+        <div class="flex-row" style="gap:6px;">
+          <button type="button" id="drawerPrevVerBtn" class="ws-btn ws-btn-sm ws-btn-ghost" title="上一版本 (←)">← 上一版</button>
+          <span id="drawerVerPager" class="text-xxs text-muted mono">1/1</span>
+          <button type="button" id="drawerNextVerBtn" class="ws-btn ws-btn-sm ws-btn-ghost" title="下一版本 (→)">下一版 →</button>
+          <button type="button" id="closeDrawerBtn" class="ws-btn ws-btn-sm ws-btn-surface" title="关闭 (Esc)">关闭 ✕</button>
+        </div>
       </div>
 
       <div id="drawerQcBanner" class="hidden qc-alert-banner">
-        <span id="drawerQcMsg">⚠ 废片哨兵警告：疑似安全过滤黑帧</span>
+        <span id="drawerQcMsg">⚠ 质检哨兵警告：疑似安全过滤黑帧</span>
         <button type="button" id="drawerSafeRedrawBtn" class="ws-btn ws-btn-sm ws-btn-crimson">一键安全化改写重绘</button>
       </div>
 
       <div class="drawer-split">
-        <!-- 左：大图检视与选片状态流转 -->
+        <!-- 左：大图检视与固定四态决策栏 -->
         <div class="stack-sm">
           <div class="media-card">
             <div class="media-thumb-wrap alpha-checker">
@@ -128,95 +129,112 @@
             <a id="drawerR2Link" href="#" target="_blank" rel="noopener">R2 原图 ↗</a>
           </div>
           <div class="ws-grid-2" style="gap:8px;margin-top:4px;">
-            <button type="button" data-set-status="locked" class="ws-btn ws-btn-sm ws-btn-gold drawer-status-btn">✓ 锁定定稿</button>
-            <button type="button" data-set-status="needs_tweak" class="ws-btn ws-btn-sm ws-btn-surface drawer-status-btn">✎ 待微调</button>
+            <button type="button" data-set-status="locked" class="ws-btn ws-btn-sm ws-btn-gold drawer-status-btn" title="快捷键 L">✓ 锁定定稿</button>
+            <button type="button" data-set-status="needs_tweak" class="ws-btn ws-btn-sm ws-btn-surface drawer-status-btn" title="快捷键 T">✎ 待微调</button>
             <button type="button" data-set-status="candidate" class="ws-btn ws-btn-sm ws-btn-ghost drawer-status-btn">设为候选</button>
             <button type="button" data-set-status="rejected" class="ws-btn ws-btn-sm ws-btn-ghost drawer-status-btn" style="color:var(--ws-rose);">✕ 淘汰</button>
           </div>
+          <div class="text-xxs text-muted" style="text-align:center;opacity:0.85;">
+            快捷键：<span class="mono">L</span> 定稿 · <span class="mono">T</span> 待微调 · <span class="mono">←/→</span> 切版 · <span class="mono">Esc</span> 关闭
+          </div>
         </div>
 
-        <!-- 右：AI 微调 + 多引擎视频化 + 团队批注 -->
+        <!-- 右：三子标签页（微调衍生 | 生成视频 | 协同批注） -->
         <div class="stack-md">
-          <!-- A. Flux Kontext 单图 / 人货融合微调 + Seed 复现 + 望舒预设词 -->
-          <div class="ws-panel-subtle stack-sm">
-            <div class="flex-row justify-between flex-wrap">
-              <span class="text-xs text-gold" style="font-weight:600;">Flux Kontext 连续性微调 / 融合 SKU 产品</span>
-              <select id="drawerTweakPresetSelect" class="ws-select" style="width:auto;padding:4px 8px;font-size:11px;">
-                <option value="">+ 插入望舒预设词...</option>
-              </select>
-            </div>
-            <select id="drawerExtraSkuRefSelect" class="ws-select"></select>
-            <textarea id="drawerTweakInput" rows="2" class="ws-textarea" placeholder="输入自然语言修改指令（自动拼接 EU-03 无沟锁脸与 SKU 3.93:1 物理约束）..."></textarea>
-            <div class="flex-row justify-between flex-wrap">
-              <div class="flex-row flex-wrap">
-                <select id="drawerTweakCount" class="ws-select" style="width:auto;padding:5px 8px;font-size:11.5px;">
-                  <option value="1">1 张</option>
-                  <option value="2" selected>2 张</option>
-                  <option value="4">4 张</option>
-                </select>
-                <input id="drawerTweakSeedInput" type="number" class="ws-input" style="width:108px;padding:5px 8px;font-size:11.5px;" placeholder="Seed (可选)" />
-                <button type="button" id="drawerReuseSeedBtn" class="ws-btn ws-btn-sm ws-btn-ghost" title="沿用当前版本的生成 Seed">沿用 Seed</button>
-              </div>
-              <button type="button" id="drawerSubmitTweakBtn" class="ws-btn ws-btn-gold ws-btn-sm">提交微调</button>
-            </div>
+          <div class="ws-drawer-tabs" role="tablist" aria-label="抽屉功能分区">
+            <button type="button" class="ws-drawer-tab active" data-drawer-tab="tweak" role="tab" aria-selected="true">微调衍生</button>
+            <button type="button" class="ws-drawer-tab" data-drawer-tab="video" role="tab" aria-selected="false">生成视频</button>
+            <button type="button" class="ws-drawer-tab" data-drawer-tab="comments" role="tab" aria-selected="false">
+              协同批注 <span id="drawerCommentTabCount" class="nav-tab-count">0</span>
+            </button>
           </div>
 
-          <!-- B. 多引擎视频化（单帧 I2V / 首尾帧 FLF / 尾帧续写 / Aleph 换物 / 双模型盲测 Shootout） -->
-          <div class="ws-panel-subtle stack-sm">
-            <div class="flex-row justify-between flex-wrap">
-              <span class="text-xs" style="font-weight:600;color:#F5A3A9;">多引擎视频衔接（I2V / 首尾帧 FLF / 续写 / 盲测）</span>
-              <span id="drawerVideoCostBadge" class="text-xxs text-gold mono">预估 $0.60</span>
-            </div>
-            <div class="ws-grid-2" style="gap:8px;">
-              <select id="drawerVideoEngineSelect" class="ws-select" style="font-size:11.5px;"></select>
-              <div class="flex-row">
-                <select id="drawerVideoDurSelect" class="ws-select" style="flex:1;font-size:11.5px;">
-                  <option value="5">5 秒</option>
-                  <option value="6">6 秒 (Veo)</option>
-                  <option value="8">8 秒 (Veo/Extend)</option>
-                  <option value="10">10 秒</option>
+          <!-- A. Flux Kontext 单图 / 人货融合微调 + 随机种子 + 望舒预设词 -->
+          <div id="drawerTabTweak" class="stack-md">
+            <div class="ws-panel-subtle stack-sm">
+              <div class="flex-row justify-between flex-wrap">
+                <span class="text-xs text-gold" style="font-weight:600;">Flux Kontext 连续性微调 / 融合产品参考</span>
+                <select id="drawerTweakPresetSelect" class="ws-select" style="width:auto;padding:4px 8px;font-size:12px;">
+                  <option value="">+ 插入望舒预设词...</option>
                 </select>
-                <input id="drawerVideoSeedInput" type="number" class="ws-input" style="width:92px;padding:6px 8px;font-size:11.5px;" placeholder="Seed" />
+              </div>
+              <select id="drawerExtraSkuRefSelect" class="ws-select"></select>
+              <textarea id="drawerTweakInput" rows="3" class="ws-textarea" placeholder="输入自然语言修改指令（自动拼接 EU-03 无沟锁脸与 SKU 3.93:1 物理约束）..."></textarea>
+              <div class="flex-row justify-between flex-wrap">
+                <div class="flex-row flex-wrap">
+                  <select id="drawerTweakCount" class="ws-select" style="width:auto;padding:5px 8px;font-size:12px;">
+                    <option value="1">1 张</option>
+                    <option value="2" selected>2 张</option>
+                    <option value="4">4 张</option>
+                  </select>
+                  <input id="drawerTweakSeedInput" type="number" class="ws-input" style="width:120px;padding:5px 8px;font-size:12px;" placeholder="随机种子(可选)" />
+                  <button type="button" id="drawerReuseSeedBtn" class="ws-btn ws-btn-sm ws-btn-ghost" title="沿用当前版本的随机种子以复现细节">沿用种子</button>
+                </div>
+                <button type="button" id="drawerSubmitTweakBtn" class="ws-btn ws-btn-gold ws-btn-sm">提交微调</button>
               </div>
             </div>
-            <!-- 首尾帧衔接：直接选择已有母板，零粘贴 URL -->
-            <div id="drawerEndFrameWrap">
-              <select id="drawerEndFrameSelect" class="ws-select" style="font-size:11.5px;"></select>
-            </div>
-            <!-- 尾帧续写 / Aleph 换物：直接选择已有 R2 视频 Take，零粘贴 URL -->
-            <div id="drawerSourceVideoWrap" class="hidden">
-              <select id="drawerSourceVideoSelect" class="ws-select" style="font-size:11.5px;"></select>
-            </div>
-            <div class="flex-row justify-between flex-wrap">
-              <select id="drawerVideoPresetSelect" class="ws-select" style="width:auto;padding:4px 8px;font-size:11px;">
-                <option value="">+ 插入运镜预设...</option>
-              </select>
-              <label class="flex-row text-xxs text-muted" style="cursor:pointer;">
-                <input type="checkbox" id="drawerShootoutChk" />
-                <span>双模型并发盲测</span>
-              </label>
-            </div>
-            <select id="drawerSecondVideoEngineSelect" class="ws-select hidden" style="font-size:11.5px;"></select>
-            <textarea id="drawerMotionInput" rows="2" class="ws-textarea" placeholder="输入运镜与动作描述（仅描述动态变化）..."></textarea>
-            <div class="flex-row" style="justify-content:flex-end;">
-              <button type="button" id="drawerSubmitVideoBtn" class="ws-btn ws-btn-crimson ws-btn-sm">提交视频生成队列</button>
+
+            <details class="ws-panel-subtle text-xxs text-muted">
+              <summary style="cursor:pointer;color:var(--ws-ivory-muted);">查看完整编译后提示词（Prompt）快照</summary>
+              <p id="drawerPromptText" class="mono" style="margin-top:8px;white-space:pre-wrap;word-break:break-word;"></p>
+            </details>
+          </div>
+
+          <!-- B. 多引擎视频化（单帧图生视频 / 首尾帧衔接 / 尾帧续写 / 换产品 / 双引擎盲测） -->
+          <div id="drawerTabVideo" class="hidden stack-md">
+            <div class="ws-panel-subtle stack-sm">
+              <div class="flex-row justify-between flex-wrap">
+                <span class="text-xs" style="font-weight:600;color:#F5A3A9;">多引擎视频生成（首帧 / 首尾帧衔接 / 续写 / 盲测）</span>
+                <span id="drawerVideoCostBadge" class="text-xxs text-gold mono">预估 $0.60</span>
+              </div>
+              <div class="ws-grid-2" style="gap:8px;">
+                <select id="drawerVideoEngineSelect" class="ws-select" style="font-size:12px;"></select>
+                <div class="flex-row">
+                  <select id="drawerVideoDurSelect" class="ws-select" style="flex:1;font-size:12px;">
+                    <option value="5">5 秒</option>
+                    <option value="6">6 秒 (Veo)</option>
+                    <option value="8">8 秒 (Veo/续写)</option>
+                    <option value="10">10 秒</option>
+                  </select>
+                  <input id="drawerVideoSeedInput" type="number" class="ws-input" style="width:100px;padding:6px 8px;font-size:12px;" placeholder="随机种子" />
+                </div>
+              </div>
+              <!-- 首尾帧衔接：直接选择已有母板，零粘贴 URL -->
+              <div id="drawerEndFrameWrap">
+                <select id="drawerEndFrameSelect" class="ws-select" style="font-size:12px;"></select>
+              </div>
+              <!-- 尾帧续写 / Aleph 换物：直接选择已有 R2 视频片段，零粘贴 URL -->
+              <div id="drawerSourceVideoWrap" class="hidden">
+                <select id="drawerSourceVideoSelect" class="ws-select" style="font-size:12px;"></select>
+              </div>
+              <div class="flex-row justify-between flex-wrap">
+                <select id="drawerVideoPresetSelect" class="ws-select" style="width:auto;padding:4px 8px;font-size:12px;">
+                  <option value="">+ 插入望舒运镜预设...</option>
+                </select>
+                <label class="flex-row text-xxs text-muted" style="cursor:pointer;">
+                  <input type="checkbox" id="drawerShootoutChk" />
+                  <span>双引擎盲测对比</span>
+                </label>
+              </div>
+              <select id="drawerSecondVideoEngineSelect" class="ws-select hidden" style="font-size:12px;"></select>
+              <textarea id="drawerMotionInput" rows="3" class="ws-textarea" placeholder="输入运镜与动作描述（仅描述动态变化）..."></textarea>
+              <div class="flex-row" style="justify-content:flex-end;">
+                <button type="button" id="drawerSubmitVideoBtn" class="ws-btn ws-btn-crimson ws-btn-sm">提交视频生成队列</button>
+              </div>
             </div>
           </div>
 
           <!-- C. 团队批注 -->
-          <div class="ws-panel-subtle stack-sm">
-            <div class="text-xs" style="font-weight:600;">团队审片批注</div>
-            <div id="drawerCommentsList" class="stack-sm" style="max-height:130px;overflow-y:auto;"></div>
-            <div class="flex-row">
-              <input id="drawerCommentInput" type="text" class="ws-input" placeholder="记录审片意见（可供 AI 导演读取反馈）..." />
-              <button type="button" id="drawerSubmitCommentBtn" class="ws-btn ws-btn-surface ws-btn-sm">发送</button>
+          <div id="drawerTabComments" class="hidden stack-md">
+            <div class="ws-panel-subtle stack-sm">
+              <div class="text-xs" style="font-weight:600;">团队审片批注</div>
+              <div id="drawerCommentsList" class="stack-sm" style="max-height:280px;overflow-y:auto;"></div>
+              <div class="flex-row">
+                <input id="drawerCommentInput" type="text" class="ws-input" placeholder="记录审片意见（可供 AI 导演读取反馈）..." />
+                <button type="button" id="drawerSubmitCommentBtn" class="ws-btn ws-btn-surface ws-btn-sm">发送</button>
+              </div>
             </div>
           </div>
-
-          <details class="ws-panel-subtle text-xxs text-muted">
-            <summary style="cursor:pointer;color:var(--ws-ivory-muted);">查看完整编译后 Prompt 快照</summary>
-            <p id="drawerPromptText" class="mono" style="margin-top:8px;white-space:pre-wrap;word-break:break-word;"></p>
-          </details>
         </div>
       </div>
     </aside>
@@ -224,7 +242,7 @@
 
   <!-- 4. 弹窗 A：新建 / 编辑 SKU 数字孪生档案（零手动粘贴链接，主图从 R2 资产自动绑定） -->
   <div id="skuModal" class="hidden backdrop-overlay">
-    <div class="modal-center stack-md">
+    <div class="modal-center stack-md" role="dialog" aria-modal="true" aria-label="SKU 数字孪生档案">
       <div class="flex-row justify-between">
         <h3 id="skuModalTitle" style="font-size:17px;" class="text-gold">新建 SKU 数字孪生档案</h3>
         <button type="button" id="closeSkuModalBtn" class="ws-btn ws-btn-sm ws-btn-ghost">关闭 ✕</button>
@@ -277,7 +295,7 @@
 
   <!-- 5. 弹窗 B：新建平面广告 / 商业视频企划 -->
   <div id="campaignModal" class="hidden backdrop-overlay">
-    <div class="modal-center stack-md">
+    <div class="modal-center stack-md" role="dialog" aria-modal="true" aria-label="新建广告企划">
       <div class="flex-row justify-between">
         <h3 style="font-size:17px;" class="text-gold">新建 SKU 广告企划（AI 导演自动编排分镜/版位）</h3>
         <button type="button" id="closeCampaignModalBtn" class="ws-btn ws-btn-sm ws-btn-ghost">关闭 ✕</button>
@@ -291,8 +309,8 @@
           <div>
             <label class="ws-label">企划轨道类型 *</label>
             <select id="campTypeSelect" class="ws-select">
-              <option value="image">平面广告 & 电商视觉组图 (Image Studio)</option>
-              <option value="video">商业短视频 & 微电影脚本 (Video Studio)</option>
+              <option value="image">平面广告 & 电商视觉组图 (平面工坊)</option>
+              <option value="video">商业短视频 & 微电影脚本 (视频工坊)</option>
             </select>
           </div>
         </div>
@@ -340,24 +358,67 @@
     </div>
   </div>
 
-  <!-- 6. 弹窗 C：Final Cut Pro v1.10 多轨工程导出 & 一键打包离线 ZIP 工程包 -->
+  <!-- 6. 弹窗 C：Final Cut Pro v1.10 导出前检视清单 & 一键打包离线 ZIP 工程包 -->
   <div id="jsonModal" class="hidden backdrop-overlay">
-    <div class="modal-center stack-md">
+    <div class="modal-center stack-md" style="max-width:740px;" role="dialog" aria-modal="true" aria-label="Final Cut Pro 导出前检视清单">
       <div class="flex-row justify-between">
         <h3 id="jsonModalTitle" style="font-size:16px;" class="text-gold">导出 Final Cut Pro v1.10 多轨工程</h3>
         <button type="button" id="closeJsonModalBtn" class="ws-btn ws-btn-sm ws-btn-ghost">关闭 ✕</button>
       </div>
       <p id="jsonModalDesc" class="text-xs text-muted"></p>
       <div id="fcpManifestSummary" class="ws-panel-subtle text-xs text-muted"></div>
+      <div id="fcpZeroTakesAlert" class="hidden qc-alert-banner">
+        <span>⚠ 当前项目尚无任何已生成的视频片段（0 段可打包视频），请先在视频工坊为各分镜生成至少一段视频并设为「主选片段」后再打包离线工程包。</span>
+      </div>
+      <div id="fcpChecklistHost" class="stack-sm"></div>
       <div id="fcpZipProgress" class="hidden ws-badge ws-badge-gold" style="padding:8px 12px;width:100%;">正在打包离线工程 ZIP...</div>
-      <textarea id="jsonModalTextarea" rows="10" class="ws-textarea mono" style="font-size:11.5px;" readonly></textarea>
-      <div class="flex-row justify-between flex-wrap">
-        <span class="text-xxs text-muted">ZIP 工程包内含 media/ 全部主 Take + 试演集 MP4、俄语配音、透明金标 PNG 与 .fcpxml，解压双击直进 Final Cut Pro 零路径重连。</span>
+      <details class="ws-panel-subtle">
+        <summary class="text-xs text-muted" style="cursor:pointer;user-select:none;">查看高级工程配置 (JSON)</summary>
+        <textarea id="jsonModalTextarea" rows="8" class="ws-textarea mono" style="font-size:11.5px;margin-top:8px;" readonly></textarea>
+      </details>
+      <div class="flex-row justify-between flex-wrap" style="gap:10px;">
+        <span class="text-xxs text-muted">ZIP 工程包内含 media/ 全部主选与试演视频片段、俄语配音、透明金标 PNG 与 .fcpxml，解压双击直进 Final Cut Pro。</span>
         <div class="flex-row">
           <button type="button" id="downloadFcpxmlBtn" class="ws-btn ws-btn-surface">仅下载 .fcpxml</button>
           <button type="button" id="downloadFcpZipBtn" class="ws-btn ws-btn-crimson">📦 一键打包 FCP 离线工程包 (.zip)</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- 7. 弹窗 D：全局任务中心（查看运行中 / 排队中 / 失败 / 已完成的 AI 生产任务） -->
+  <div id="taskCenterModal" class="hidden backdrop-overlay">
+    <div class="modal-center stack-md" style="max-width:740px;" role="dialog" aria-modal="true" aria-label="全局 AI 任务中心">
+      <div class="flex-row justify-between flex-wrap">
+        <div>
+          <h3 style="font-size:17px;" class="text-gold">全局 AI 任务中心</h3>
+          <div id="taskCenterSubtitle" class="text-xxs text-muted" style="margin-top:2px;">实时汇总全部生成队列、失败告警与自动归档记录</div>
+        </div>
+        <div class="flex-row">
+          <button type="button" id="taskCenterPollBtn" class="ws-btn ws-btn-sm ws-btn-surface">↻ 立即轮询刷新</button>
+          <button type="button" id="closeTaskCenterBtn" class="ws-btn ws-btn-sm ws-btn-ghost">关闭 ✕</button>
+        </div>
+      </div>
+      <div id="taskCenterBody" class="stack-sm ws-task-center-list"></div>
+    </div>
+  </div>
+
+  <!-- 8. 弹窗 E：通用站内确认 / 表单弹窗（全面替代原生 window.prompt / window.confirm） -->
+  <div id="studioDialogModal" class="hidden backdrop-overlay" style="z-index:75;">
+    <div class="modal-center stack-md" style="max-width:520px;" role="dialog" aria-modal="true" aria-labelledby="studioDialogTitle">
+      <div class="flex-row justify-between">
+        <h3 id="studioDialogTitle" style="font-size:16px;" class="text-gold">操作确认</h3>
+        <button type="button" id="studioDialogCloseBtn" class="ws-btn ws-btn-sm ws-btn-ghost" aria-label="关闭">✕</button>
+      </div>
+      <div id="studioDialogDesc" class="text-xs text-muted" style="line-height:1.6;"></div>
+      <form id="studioDialogForm" class="stack-md">
+        <div id="studioDialogFields" class="stack-sm"></div>
+        <div id="studioDialogError" class="hidden ws-badge ws-badge-err" style="padding:7px 10px;border-radius:8px;width:100%;"></div>
+        <div class="flex-row" style="justify-content:flex-end;gap:8px;margin-top:4px;">
+          <button type="button" id="studioDialogCancelBtn" class="ws-btn ws-btn-sm ws-btn-ghost">取消</button>
+          <button type="submit" id="studioDialogSubmitBtn" class="ws-btn ws-btn-sm ws-btn-gold">确认</button>
+        </div>
+      </form>
     </div>
   </div>
 

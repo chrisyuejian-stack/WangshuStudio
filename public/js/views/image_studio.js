@@ -20,6 +20,10 @@ import {
   toThumbUrl,
   estimateClientCostUsd,
   formatUsd,
+  openStudioConfirm,
+  openStudioForm,
+  attachMediaHealthProbes,
+  isMediaUrlKnownInvalid,
 } from "../state.js";
 
 function aspectClass(ar = "4:5") {
@@ -27,6 +31,57 @@ function aspectClass(ar = "4:5") {
   if (ar === "16:9") return "aspect-16-9";
   if (ar === "9:16") return "aspect-9-16";
   return "aspect-4-5";
+}
+
+function isRefCandidateInvalid(rc) {
+  if (!rc || !rc.url) return true;
+  if (rc.qcStatus === "black_frame") return true;
+  if (isMediaUrlKnownInvalid(rc.url)) return true;
+  return false;
+}
+
+function pickDefaultRefUrls(activeProj, refCandidates) {
+  const valid = refCandidates.filter((rc) => !isRefCandidateInvalid(rc));
+  if (valid.length === 0) return [];
+
+  const targetModel = String(activeProj?.model_id || "").trim().toUpperCase();
+  const modelRefs = valid.filter((rc) => !rc.isSku);
+  const skuRefs = valid.filter((rc) => rc.isSku);
+
+  const matchModel = (rc) => {
+    if (!targetModel) return false;
+    if (String(rc.modelCode || "").toUpperCase() === targetModel) return true;
+    const hay = `${rc.label || ""} ${rc.subKey || ""} ${rc.url || ""}`.toUpperCase();
+    return hay.includes(targetModel);
+  };
+
+  let pickedModel =
+    modelRefs.find((rc) => matchModel(rc) && rc.isPrimary) ||
+    modelRefs.find((rc) => matchModel(rc)) ||
+    modelRefs[0] ||
+    null;
+
+  const pickedSku = skuRefs[0] || null;
+
+  const defaults = [];
+  if (pickedModel?.url) defaults.push(pickedModel.url);
+  if (pickedSku?.url && !defaults.includes(pickedSku.url)) defaults.push(pickedSku.url);
+  if (defaults.length === 0 && valid[0]?.url) defaults.push(valid[0].url);
+  return defaults;
+}
+
+function renderImageGeneratingCardHtml(job, compact = false) {
+  const stText = job.status === "RUNNING" ? "云端生成中..." : "排队等待执行...";
+  return `
+    <div class="ws-generating-card" style="${compact ? "flex:0 0 154px;min-height:175px;padding:10px;" : ""}">
+      <div class="flex-row justify-between flex-wrap" style="gap:4px;">
+        <span class="ws-badge ws-badge-gold">${escHtml(job.engine || "AI 生图")}</span>
+        <span class="ws-badge ws-badge-warn">${stText}</span>
+      </div>
+      <div class="ws-generating-bar"></div>
+      <div class="text-xxs text-muted line-clamp-2">${escHtml(job.prompt || "正在生成高定候选视觉，完成后自动落库 R2...")}</div>
+      <div class="text-xxs text-gold mono">${escHtml(job.shot_code || "")} · 自动轮询中</div>
+    </div>`;
 }
 
 export function renderImageStudio() {
@@ -63,6 +118,9 @@ export function renderImageStudio() {
     .filter((s) => s.project_id === activeProj.id)
     .sort((a, b) => a.sort_order - b.sort_order);
   const projVars = state.variants.filter((v) => v.project_id === activeProj.id);
+  const projActiveJobs = state.jobs.filter(
+    (j) => j.project_id === activeProj.id && (j.status === "QUEUED" || j.status === "RUNNING")
+  );
 
   const imageProviders = state.providers.filter((p) => p.capability.startsWith("image."));
   const skuRefAssets = state.skuAssets.filter((a) => a.sku_id === (activeProj.sku_id || sku?.id || "WS-LIP-001"));
@@ -71,28 +129,99 @@ export function renderImageStudio() {
   // 收集可选参考图（签约模特各视角 + 当前 SKU 白底与手持参考）
   const refCandidates = [];
   state.models.forEach((m) => {
-    refCandidates.push({ label: `模特 ${m.code} 主基准`, url: m.primary_r2_url });
+    if (m.primary_r2_url) {
+      refCandidates.push({
+        label: `模特 ${m.code} 主基准`,
+        url: m.primary_r2_url,
+        modelCode: m.code,
+        subKey: "primary",
+        isPrimary: true,
+        isSku: false,
+        qcStatus: m.qc_status || "",
+      });
+    }
     try {
       const angles = JSON.parse(m.angles_json || "{}");
       Object.entries(angles).forEach(([ak, u]) => {
         const urlStr = typeof u === "string" ? u : u?.r2_url;
+        const qcStatus = typeof u === "object" && u ? u.qc_status || "" : "";
         if (urlStr && !refCandidates.some((x) => x.url === urlStr)) {
-          refCandidates.push({ label: `${m.code} · ${ak}`, url: urlStr });
+          refCandidates.push({
+            label: `${m.code} · ${ak}`,
+            url: urlStr,
+            modelCode: m.code,
+            subKey: ak,
+            isPrimary: false,
+            isSku: false,
+            qcStatus,
+          });
         }
       });
     } catch {}
   });
   skuRefAssets.forEach((a) => {
-    refCandidates.push({ label: `SKU · ${a.title.slice(0, 14)}`, url: a.r2_url });
+    if (a.r2_url && !refCandidates.some((x) => x.url === a.r2_url)) {
+      refCandidates.push({
+        label: `SKU · ${a.title.slice(0, 14)}`,
+        url: a.r2_url,
+        modelCode: "",
+        subKey: a.sub_key || a.asset_role || "",
+        isPrimary: false,
+        isSku: true,
+        qcStatus: a.qc_status || "",
+      });
+    }
   });
 
-  if (state.selectedRefUrls.length === 0 && refCandidates[0]) {
-    state.selectedRefUrls = [refCandidates[0].url];
-    if (skuRefAssets[0]) state.selectedRefUrls.push(skuRefAssets[0].r2_url);
+  // 剔除已知无效/纯黑参考图；未选择时按 activeProj.model_id 精准匹配默认参考图
+  state.selectedRefUrls = (state.selectedRefUrls || []).filter((u) => {
+    if (isMediaUrlKnownInvalid(u)) return false;
+    const hit = refCandidates.find((rc) => rc.url === u);
+    return !hit || hit.qcStatus !== "black_frame";
+  });
+  if (state.selectedRefUrls.length === 0 && !state._imgRefsManuallyCleared) {
+    state.selectedRefUrls = pickDefaultRefUrls(activeProj, refCandidates);
   }
   if (!state.compositorBaseUrl && projVars[0]) {
     state.compositorBaseUrl = (projVars.find((v) => v.status === "locked") || projVars[0]).r2_url;
   }
+
+  // 4 步流程进度与动态主引导 CTA
+  const totalSlots = projShots.length;
+  const slotsWithVars = projShots.filter((s) => projVars.some((v) => v.shot_id === s.id)).length;
+  const lockedSlots = projShots.filter((s) => projVars.some((v) => v.shot_id === s.id && v.status === "locked")).length;
+
+  const step1Done = totalSlots > 0;
+  const step2Done = totalSlots > 0 && slotsWithVars === totalSlots;
+  const step3Done = totalSlots > 0 && lockedSlots === totalSlots;
+  const step4Active = lockedSlots > 0;
+
+  const firstEmptySlot = projShots.find((s) => !projVars.some((v) => v.shot_id === s.id)) || null;
+  const firstUnlockedSlot = projShots.find((s) => {
+    const sv = projVars.filter((v) => v.shot_id === s.id);
+    return sv.length > 0 && !sv.some((v) => v.status === "locked");
+  }) || null;
+  const firstUnlockedVar = firstUnlockedSlot
+    ? projVars.filter((v) => v.shot_id === firstUnlockedSlot.id).sort((a, b) => b.version - a.version)[0] || null
+    : null;
+
+  let stepperCtaLabel = "下一步：前往 VI 落版归档 →";
+  let stepperCtaMode = "compositor";
+  let stepperCtaTarget = "";
+  if (totalSlots === 0) {
+    stepperCtaLabel = "下一步：+ 新增首个平面版位";
+    stepperCtaMode = "add_slot";
+  } else if (firstEmptySlot) {
+    stepperCtaLabel = `下一步：为 ${firstEmptySlot.code} 融合生图 →`;
+    stepperCtaMode = "generate";
+    stepperCtaTarget = firstEmptySlot.id;
+  } else if (firstUnlockedVar) {
+    stepperCtaLabel = `下一步：审片定稿 (${firstUnlockedSlot.code}) →`;
+    stepperCtaMode = "review";
+    stepperCtaTarget = firstUnlockedVar.id;
+  }
+
+  const isCompactMode = state.imageViewMode === "compact";
 
   host.innerHTML = `
     <div class="stack-lg">
@@ -116,10 +245,30 @@ export function renderImageStudio() {
         </div>
       </div>
 
+      <!-- 4 步引导流程条 + 动态主 CTA -->
+      <div class="ws-workflow-stepper">
+        <div class="ws-stepper-steps">
+          <span class="ws-step-pill ${step1Done ? "is-done" : "is-active"}">${step1Done ? "✓ " : "1. "}版位规划 (${totalSlots})</span>
+          <span class="ws-step-sep">→</span>
+          <span class="ws-step-pill ${step2Done ? "is-done" : step1Done ? "is-active" : ""}">${step2Done ? "✓ " : "2. "}参考融合生图 (${slotsWithVars}/${totalSlots})</span>
+          <span class="ws-step-sep">→</span>
+          <span class="ws-step-pill ${step3Done ? "is-done" : step2Done || slotsWithVars > 0 ? "is-active" : ""}">${step3Done ? "✓ " : "3. "}审片定稿 (${lockedSlots}/${totalSlots})</span>
+          <span class="ws-step-sep">→</span>
+          <span class="ws-step-pill ${step4Active ? "is-active" : ""}">4. VI 落版归档</span>
+        </div>
+        <button
+          type="button"
+          class="ws-btn ws-btn-gold ws-btn-sm"
+          id="imgStepperNextCta"
+          data-cta-mode="${escHtml(stepperCtaMode)}"
+          data-cta-target="${escHtml(stepperCtaTarget)}"
+        >${escHtml(stepperCtaLabel)}</button>
+      </div>
+
       <!-- 双栏创作台：左 多参考图 AI 融合生图台 | 右 品牌透明 VI 落版海报合成器 -->
       <div class="ws-grid-2">
         <!-- 左：人货同框多图融合生成器 -->
-        <div class="ws-panel stack-md">
+        <div class="ws-panel stack-md" id="imgMultiRefPanel">
           <div>
             <h3 style="font-size:16px;" class="text-gold">① 多参考图融合 & 平面视觉生成器</h3>
             <p class="text-xs text-muted">点选下方 1~4 张参考图（如「模特锁脸图 + SKU 手持比例参考图」），一键调用 Flux Kontext Multi 融合生成高定大片，或执行抠透明底 / 4K 放大。</p>
@@ -168,16 +317,32 @@ export function renderImageStudio() {
 
           <div>
             <div class="flex-row justify-between" style="margin-bottom:6px;">
-              <span class="ws-label" style="margin:0;">点选参考锚点图（已选 ${state.selectedRefUrls.length} / 4 张）：</span>
+              <span class="ws-label" style="margin:0;">点选参考锚点图（已选 ${state.selectedRefUrls.length} / 4 张 · 匹配模特 ${escHtml(activeProj.model_id || "EU-03")}）：</span>
               <button type="button" class="text-xxs text-gold" style="background:none;border:none;cursor:pointer;" id="clearSelectedRefsBtn">清空重选</button>
             </div>
             <div class="ws-grid-5" style="max-height:225px;overflow-y:auto;padding:2px;">
               ${refCandidates
                 .map((rc) => {
-                  const sel = state.selectedRefUrls.includes(rc.url);
+                  const invalid = isRefCandidateInvalid(rc);
+                  const sel = !invalid && state.selectedRefUrls.includes(rc.url);
                   return `
-                    <div class="ref-pick-card ${sel ? "selected" : ""}" data-toggle-img-ref="${escHtml(rc.url)}">
-                      <img src="${escHtml(toThumbUrl(rc.url, 480))}" alt="${escHtml(rc.label)}" loading="lazy" decoding="async" />
+                    <div
+                      class="ref-pick-card ${sel ? "selected" : ""} ${invalid ? "is-invalid-media" : ""}"
+                      role="button"
+                      tabindex="0"
+                      aria-pressed="${sel ? "true" : "false"}"
+                      ${invalid ? 'aria-disabled="true" data-media-invalid="black"' : ""}
+                      data-toggle-img-ref="${escHtml(rc.url)}"
+                    >
+                      <img
+                        src="${escHtml(toThumbUrl(rc.url, 480))}"
+                        alt="${escHtml(rc.label)}"
+                        data-health-probe="${escHtml(rc.url)}"
+                        data-deep-black-probe="1"
+                        loading="lazy"
+                        decoding="async"
+                      />
+                      ${invalid ? `<div class="ws-invalid-media-mask"><span class="ws-badge ws-badge-err">⚠ 素材无效 · 纯黑图</span></div>` : ""}
                       <div class="ref-caption">${sel ? "✓ " : ""}${escHtml(rc.label)}</div>
                     </div>`;
                 })
@@ -215,7 +380,7 @@ export function renderImageStudio() {
         </div>
 
         <!-- 右：品牌透明 VI 鎏金字标 & 俄语文案落版合成器 -->
-        <div class="ws-panel stack-md">
+        <div class="ws-panel stack-md" id="imgViCompositorPanel">
           <div>
             <h3 style="font-size:16px;" class="text-gold">② 望舒透明 VI 金标 & 俄语海报落版合成台</h3>
             <p class="text-xs text-muted">选择任意底图，实时叠加 R2 官方透明 WANGSHU 鎏金主字标或朱红印章与俄语衬线文案，一键生成定稿海报直存 R2。</p>
@@ -288,72 +453,143 @@ export function renderImageStudio() {
         </div>
       </div>
 
-      <!-- 下方：各平面版位版本树画廊 -->
+      <!-- 下方：各平面版位版本树画廊（支持卡片视图 ⇄ 紧凑横排切换） -->
       <div class="stack-md">
-        ${projShots
-          .map((slot) => {
-            const vars = projVars.filter((v) => v.shot_id === slot.id).sort((a, b) => b.version - a.version);
-            const locked = vars.find((v) => v.status === "locked");
-            return `
-              <div class="ws-panel stack-md">
-                <div class="flex-row justify-between flex-wrap" style="border-bottom:1px solid var(--ws-border);padding-bottom:10px;">
-                  <div>
-                    <div class="flex-row flex-wrap">
-                      <span class="ws-badge ws-badge-gold">${escHtml(slot.code)}</span>
-                      <span class="ws-badge">${escHtml(slot.aspect_ratio || activeProj.aspect_ratio || "4:5")}</span>
-                      <span class="ws-badge">${escHtml(slot.lip_state)}</span>
-                      ${slot.include_product ? `<span class="ws-badge ws-badge-crimson">含 ${escHtml(activeProj.sku_id)} 出镜</span>` : ""}
-                      <h4 style="font-size:15px;">${escHtml(slot.title)}</h4>
-                    </div>
-                    ${slot.ru_subtitle ? `<div class="text-xxs text-muted" style="margin-top:4px;">海报俄语文案建议：${escHtml(slot.ru_subtitle)}</div>` : ""}
-                  </div>
-                  <div class="flex-row">
-                    ${locked ? `<span class="ws-badge ws-badge-ok">已定稿 v${locked.version}</span>` : `<span class="ws-badge ws-badge-warn">待选定终稿</span>`}
-                  </div>
-                </div>
+        <div class="flex-row justify-between flex-wrap" style="gap:10px;">
+          <div class="flex-row flex-wrap" style="gap:8px;">
+            <h3 style="font-size:15.5px;margin:0;" class="text-gold">平面版位与候选版本画廊</h3>
+            <span class="ws-badge">${projShots.length} 个版位 · ${projVars.length} 个版本</span>
+            ${projActiveJobs.length > 0 ? `<span class="ws-badge ws-badge-warn">⚡ ${projActiveJobs.length} 个任务生成中</span>` : ""}
+          </div>
+          <div class="nav-tabs" style="padding:3px;">
+            <button type="button" data-img-view-mode="cards" class="nav-tab-btn ${!isCompactMode ? "active" : ""}" style="padding:5px 11px;font-size:12px;">卡片视图</button>
+            <button type="button" data-img-view-mode="compact" class="nav-tab-btn ${isCompactMode ? "active" : ""}" style="padding:5px 11px;font-size:12px;">紧凑横排</button>
+          </div>
+        </div>
 
-                ${
-                  vars.length === 0
-                    ? `<div class="text-xs text-muted" style="padding:18px 0;text-align:center;">该版位尚无生成记录，可在左上方选择「${escHtml(slot.code)}」提交多图融合生成。</div>`
-                    : `<div class="ws-grid-4">
-                        ${vars
-                          .map((v) => {
-                            const st = statusMeta(v.status);
-                            const isAlpha = v.media_type === "transparent_png";
-                            return `
-                              <div class="media-card ${v.status === "locked" ? "is-locked" : ""}">
-                                <div class="media-thumb-wrap ${aspectClass(v.aspect_ratio || slot.aspect_ratio)} ${isAlpha ? "alpha-checker contain-mode" : ""}" style="cursor:pointer;" data-open-drawer="${escHtml(v.id)}">
-                                  <img src="${escHtml(toThumbUrl(v.r2_url, 480))}" alt="${escHtml(v.shot_code)}" loading="lazy" decoding="async" />
-                                  <div class="media-overlay-top">
-                                    <span class="ws-badge" style="background:rgba(0,0,0,0.75);color:#fff;">v${v.version}</span>
-                                    <span class="ws-badge ${st.cls}">${st.label}</span>
-                                  </div>
-                                  <div class="media-overlay-bottom">
-                                    <span>${escHtml(v.engine)}</span>
-                                    <span>检视/微调</span>
-                                  </div>
-                                </div>
-                                <div class="media-card-body">
-                                  <div class="text-xs line-clamp-2" style="color:var(--ws-ivory-muted);">${escHtml(v.tweak_note || "平面候选稿")}</div>
-                                  <div class="flex-row justify-between flex-wrap">
-                                    <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" data-quick-lock="${escHtml(v.id)}">✓ 锁定</button>
-                                    <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-send-to-compositor="${escHtml(v.r2_url)}">送去叠金标</button>
-                                    <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-quick-util="fal:birefnet" data-vid="${escHtml(v.id)}">抠图</button>
-                                  </div>
-                                </div>
-                              </div>`;
-                          })
-                          .join("")}
-                      </div>`
-                }
-              </div>`;
-          })
-          .join("")}
+        ${
+          projShots.length === 0
+            ? `<div class="ws-panel text-xs text-muted" style="text-align:center;padding:32px;">当前企划尚无平面版位，请点击右上角「+ 新增平面版位」开始规划。</div>`
+            : projShots
+                .map((slot) => {
+                  const vars = projVars.filter((v) => v.shot_id === slot.id).sort((a, b) => b.version - a.version);
+                  const locked = vars.find((v) => v.status === "locked");
+                  const slotJobs = projActiveJobs.filter(
+                    (j) => j.shot_id === slot.id || (!j.shot_id && j.shot_code === slot.code)
+                  );
+
+                  if (isCompactMode) {
+                    return `
+                      <div class="ws-filmstrip-row" data-image-slot-row="${escHtml(slot.id)}">
+                        <div class="stack-sm">
+                          <div class="flex-row flex-wrap" style="gap:5px;">
+                            <span class="ws-badge ws-badge-gold">${escHtml(slot.code)}</span>
+                            <span class="ws-badge">${escHtml(slot.aspect_ratio || activeProj.aspect_ratio || "4:5")}</span>
+                            ${locked ? `<span class="ws-badge ws-badge-ok">✓ 已定稿 v${locked.version}</span>` : `<span class="ws-badge ws-badge-warn">待定稿</span>`}
+                          </div>
+                          <div style="font-weight:600;font-size:13.5px;">${escHtml(slot.title)}</div>
+                          <div class="text-xxs text-muted">${escHtml(slot.lip_state || "")}${slot.include_product ? ` · 含 ${escHtml(activeProj.sku_id)}` : ""}</div>
+                          <div class="flex-row flex-wrap" style="gap:6px;margin-top:4px;">
+                            <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-delete-image-slot="${escHtml(slot.id)}" data-slot-code="${escHtml(slot.code)}" data-slot-title="${escHtml(slot.title)}" style="color:var(--ws-rose);padding:3px 8px;">删除版位</button>
+                          </div>
+                        </div>
+
+                        <div class="ws-filmstrip-track">
+                          ${slotJobs.map((j) => renderImageGeneratingCardHtml(j, true)).join("")}
+                          ${
+                            vars.length === 0 && slotJobs.length === 0
+                              ? `<div class="text-xs text-muted" style="padding:20px 10px;">尚无生成版本，可在上方选择「${escHtml(slot.code)}」提交生图。</div>`
+                              : vars
+                                  .map((v) => {
+                                    const st = statusMeta(v.status);
+                                    const isAlpha = v.media_type === "transparent_png";
+                                    return `
+                                      <div class="ws-filmstrip-tile ${v.status === "locked" ? "is-locked" : ""}">
+                                        <div class="ws-filmstrip-tile-thumb ${isAlpha ? "alpha-checker contain-mode" : ""}" style="cursor:pointer;" data-open-drawer="${escHtml(v.id)}">
+                                          <img src="${escHtml(toThumbUrl(v.r2_url, 320))}" alt="${escHtml(v.shot_code)}" data-health-probe="${escHtml(v.r2_url)}" loading="lazy" decoding="async" />
+                                          <div class="media-overlay-top" style="padding:4px;">
+                                            <span class="ws-badge" style="background:rgba(0,0,0,0.75);color:#fff;font-size:10px;padding:1px 5px;">v${v.version}</span>
+                                            <span class="ws-badge ${st.cls}" style="font-size:10px;padding:1px 5px;">${st.label}</span>
+                                          </div>
+                                        </div>
+                                        <div style="padding:6px;display:flex;flex-direction:column;gap:5px;">
+                                          <div class="flex-row justify-between" style="gap:4px;">
+                                            <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" style="padding:2px 6px;font-size:10.5px;flex:1;" data-quick-lock="${escHtml(v.id)}">✓ 锁定</button>
+                                            <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" style="padding:2px 6px;font-size:10.5px;" data-send-to-compositor="${escHtml(v.r2_url)}" title="送入 VI 落版台">VI</button>
+                                          </div>
+                                        </div>
+                                      </div>`;
+                                  })
+                                  .join("")
+                          }
+                        </div>
+                      </div>`;
+                  }
+
+                  return `
+                    <div class="ws-panel stack-md" data-image-slot-row="${escHtml(slot.id)}">
+                      <div class="flex-row justify-between flex-wrap" style="border-bottom:1px solid var(--ws-border);padding-bottom:10px;">
+                        <div>
+                          <div class="flex-row flex-wrap">
+                            <span class="ws-badge ws-badge-gold">${escHtml(slot.code)}</span>
+                            <span class="ws-badge">${escHtml(slot.aspect_ratio || activeProj.aspect_ratio || "4:5")}</span>
+                            <span class="ws-badge">${escHtml(slot.lip_state)}</span>
+                            ${slot.include_product ? `<span class="ws-badge ws-badge-crimson">含 ${escHtml(activeProj.sku_id)} 出镜</span>` : ""}
+                            <h4 style="font-size:15px;">${escHtml(slot.title)}</h4>
+                          </div>
+                          ${slot.ru_subtitle ? `<div class="text-xxs text-muted" style="margin-top:4px;">海报俄语文案建议：${escHtml(slot.ru_subtitle)}</div>` : ""}
+                        </div>
+                        <div class="flex-row flex-wrap" style="gap:8px;">
+                          ${locked ? `<span class="ws-badge ws-badge-ok">✓ 已定稿 v${locked.version}</span>` : `<span class="ws-badge ws-badge-warn">待选定终稿</span>`}
+                          <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-delete-image-slot="${escHtml(slot.id)}" data-slot-code="${escHtml(slot.code)}" data-slot-title="${escHtml(slot.title)}" style="color:var(--ws-rose);">删除版位</button>
+                        </div>
+                      </div>
+
+                      ${
+                        vars.length === 0 && slotJobs.length === 0
+                          ? `<div class="text-xs text-muted" style="padding:18px 0;text-align:center;">该版位尚无生成记录，可在左上方选择「${escHtml(slot.code)}」提交多图融合生成。</div>`
+                          : `<div class="ws-grid-4">
+                              ${slotJobs.map((j) => renderImageGeneratingCardHtml(j, false)).join("")}
+                              ${vars
+                                .map((v) => {
+                                  const st = statusMeta(v.status);
+                                  const isAlpha = v.media_type === "transparent_png";
+                                  return `
+                                    <div class="media-card ${v.status === "locked" ? "is-locked" : ""}">
+                                      <div class="media-thumb-wrap ${aspectClass(v.aspect_ratio || slot.aspect_ratio)} ${isAlpha ? "alpha-checker contain-mode" : ""}" style="cursor:pointer;" data-open-drawer="${escHtml(v.id)}">
+                                        <img src="${escHtml(toThumbUrl(v.r2_url, 480))}" alt="${escHtml(v.shot_code)}" data-health-probe="${escHtml(v.r2_url)}" loading="lazy" decoding="async" />
+                                        <div class="media-overlay-top">
+                                          <span class="ws-badge" style="background:rgba(0,0,0,0.75);color:#fff;">v${v.version}</span>
+                                          <span class="ws-badge ${st.cls}">${st.label}</span>
+                                        </div>
+                                        <div class="media-overlay-bottom">
+                                          <span>${escHtml(v.engine)}</span>
+                                          <span>检视/微调</span>
+                                        </div>
+                                      </div>
+                                      <div class="media-card-body">
+                                        <div class="text-xs line-clamp-2" style="color:var(--ws-ivory-muted);">${escHtml(v.tweak_note || "平面候选稿")}</div>
+                                        <div class="flex-row justify-between flex-wrap">
+                                          <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" data-quick-lock="${escHtml(v.id)}">✓ 锁定</button>
+                                          <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-send-to-compositor="${escHtml(v.r2_url)}">送去叠金标</button>
+                                          <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-quick-util="fal:birefnet" data-vid="${escHtml(v.id)}">抠图</button>
+                                        </div>
+                                      </div>
+                                    </div>`;
+                                })
+                                .join("")}
+                            </div>`
+                      }
+                    </div>`;
+                })
+                .join("")
+        }
       </div>
     </div>
   `;
 
-  bindImageStudioEvents(activeProj, sku, projShots);
+  bindImageStudioEvents(activeProj, sku, projShots, refCandidates);
+  attachMediaHealthProbes(host);
   drawViPosterPreview();
 }
 
@@ -450,58 +686,199 @@ async function drawViPosterPreview() {
   }
 }
 
-function bindImageStudioEvents(activeProj, sku, projShots) {
-  document.getElementById("imgCampaignSelect")?.addEventListener("change", (e) => {
+function bindImageStudioEvents(activeProj, sku, projShots, refCandidates = []) {
+  document.getElementById("imgCampaignSelect")?.addEventListener("change", async (e) => {
     state.activeImageProjectId = e.target.value;
-    refreshWorkspace(e.target.value);
+    state.selectedRefUrls = [];
+    state._imgRefsManuallyCleared = false;
+    state.compositorBaseUrl = "";
+    await refreshWorkspace(e.target.value);
+    state.syncUrlHash?.();
+  });
+
+  // 4 步流程动态主 CTA
+  document.getElementById("imgStepperNextCta")?.addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    const mode = btn.dataset.ctaMode;
+    const target = btn.dataset.ctaTarget;
+    if (mode === "add_slot") {
+      document.getElementById("addImageSlotBtn")?.click();
+    } else if (mode === "generate") {
+      const sel = document.getElementById("imgGenSlotSelect");
+      if (sel && target) sel.value = target;
+      document.getElementById("imgMultiRefPanel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      setTimeout(() => document.getElementById("imgGenPromptInput")?.focus(), 250);
+    } else if (mode === "review" && target) {
+      const openEl = document.querySelector(`#viewImageStudio [data-open-drawer="${CSS.escape(target)}"]`);
+      if (openEl) {
+        openEl.click();
+      } else {
+        document.querySelector(`[data-image-slot-row]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    } else {
+      document.getElementById("imgViCompositorPanel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  });
+
+  // 卡片视图 ⇄ 紧凑横排切换
+  document.querySelectorAll("[data-img-view-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.imgViewMode === "compact" ? "compact" : "cards";
+      if (state.imageViewMode === mode) return;
+      state.imageViewMode = mode;
+      renderImageStudio();
+    });
   });
 
   document.getElementById("addImageSlotBtn")?.addEventListener("click", async () => {
     const nextIdx = projShots.length + 1;
-    const title = window.prompt("输入新平面版位名称（例如：电商白底细节图 / 4:5 节日礼赠海报）：", `版位 ${nextIdx} · 高定补充视觉`);
-    if (!title) return;
-    if (state.cloudMode) {
-      await apiCall("/shots/upsert", "POST", {
-        project_id: activeProj.id,
-        code: `KV-${nextIdx}`,
-        title,
-        lip_state: sku?.hero_shade || "经典缎光正红（涂后）",
-        include_product: 1,
-        aspect_ratio: activeProj.aspect_ratio || "4:5",
-      });
-      await refreshWorkspace(activeProj.id);
-    } else {
-      state.shots.push({
-        id: `${activeProj.id}_KV-${nextIdx}`,
-        project_id: activeProj.id,
-        code: `KV-${nextIdx}`,
-        sort_order: nextIdx,
-        title,
-        lip_state: "经典缎光正红",
-        include_product: 1,
-        aspect_ratio: "4:5",
-      });
-      saveLocalDemoStore();
-      renderImageStudio();
+    const form = await openStudioForm({
+      title: "新增平面广告版位",
+      description: "规划新的平面 KV、电商主图或高定静物版位，创建后可直接融合生图并归档至 R2。",
+      submitText: "创建版位",
+      fields: [
+        {
+          name: "code",
+          label: "版位编号",
+          type: "text",
+          value: `KV-${nextIdx}`,
+          placeholder: `例如：KV-${nextIdx}`,
+          required: true,
+        },
+        {
+          name: "title",
+          label: "版位名称",
+          type: "text",
+          value: `版位 ${nextIdx} · 高定补充视觉`,
+          placeholder: "例如：电商白底细节图 / 4:5 节日礼赠海报",
+          required: true,
+        },
+        {
+          name: "aspect_ratio",
+          label: "画幅比例",
+          type: "select",
+          value: activeProj.aspect_ratio || "4:5",
+          options: [
+            { value: "4:5", label: "4:5 竖版海报" },
+            { value: "9:16", label: "9:16 竖屏全幅" },
+            { value: "1:1", label: "1:1 电商方图" },
+            { value: "16:9", label: "16:9 横幅 Banner" },
+          ],
+        },
+        {
+          name: "lip_state",
+          label: "唇妆 / 质地状态",
+          type: "text",
+          value: sku?.hero_shade || "经典缎光正红（涂后）",
+        },
+        {
+          name: "include_product",
+          label: `含 ${sku?.code || activeProj.sku_id || "WS-LIP-001"} 产品出镜（自动注入 3.93:1 物理规格）`,
+          type: "checkbox",
+          value: true,
+        },
+      ],
+    });
+    if (!form) return;
+    const slotCode = form.code || `KV-${nextIdx}`;
+    try {
+      if (state.cloudMode) {
+        await apiCall("/shots/upsert", "POST", {
+          project_id: activeProj.id,
+          code: slotCode,
+          title: form.title,
+          lip_state: form.lip_state || sku?.hero_shade || "经典缎光正红（涂后）",
+          include_product: form.include_product ? 1 : 0,
+          aspect_ratio: form.aspect_ratio || activeProj.aspect_ratio || "4:5",
+        });
+        await refreshWorkspace(activeProj.id);
+      } else {
+        state.shots.push({
+          id: `${activeProj.id}_${slotCode}_${Date.now().toString(36)}`,
+          project_id: activeProj.id,
+          code: slotCode,
+          sort_order: nextIdx,
+          title: form.title,
+          lip_state: form.lip_state || "经典缎光正红",
+          include_product: form.include_product ? 1 : 0,
+          aspect_ratio: form.aspect_ratio || activeProj.aspect_ratio || "4:5",
+        });
+        saveLocalDemoStore();
+        renderImageStudio();
+      }
+      showToast(`已新增版位 ${slotCode}`, "success");
+    } catch (err) {
+      showToast(err.message || "新增版位失败", "error");
     }
-    showToast(`已新增版位 KV-${nextIdx}`, "success");
   });
 
-  document.querySelectorAll("[data-toggle-img-ref]").forEach((card) => {
-    card.addEventListener("click", () => {
-      const u = card.dataset.toggleImgRef;
-      if (state.selectedRefUrls.includes(u)) {
-        state.selectedRefUrls = state.selectedRefUrls.filter((x) => x !== u);
-      } else {
-        if (state.selectedRefUrls.length >= 4) state.selectedRefUrls.shift();
-        state.selectedRefUrls.push(u);
+  // 删除版位（站内确认弹窗 -> POST /api/shots/delete）
+  document.querySelectorAll("[data-delete-image-slot]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const shotId = btn.dataset.deleteImageSlot;
+      const code = btn.dataset.slotCode || "";
+      const title = btn.dataset.slotTitle || "";
+      const confirmed = await openStudioConfirm({
+        title: "确认删除平面版位",
+        message: `确定删除版位「${code}${title ? ` · ${title}` : ""}」及其关联的所有候选版本吗？此操作不可撤销。`,
+        confirmText: "确认删除",
+        tone: "crimson",
+      });
+      if (!confirmed) return;
+
+      try {
+        if (state.cloudMode) {
+          await apiCall("/shots/delete", "POST", { shot_id: shotId });
+          await refreshWorkspace(activeProj.id);
+        } else {
+          state.shots = state.shots.filter((s) => s.id !== shotId);
+          state.variants = state.variants.filter((v) => v.shot_id !== shotId);
+          saveLocalDemoStore();
+          renderImageStudio();
+        }
+        showToast(`已删除版位 ${code || shotId}`, "info");
+      } catch (err) {
+        showToast(err.message || "删除版位失败", "error");
       }
-      renderImageStudio();
+    });
+  });
+
+  const handleToggleRefCard = (card) => {
+    const u = card.dataset.toggleImgRef;
+    const rc = refCandidates.find((x) => x.url === u);
+    if (
+      card.classList.contains("is-invalid-media") ||
+      Boolean(card.dataset.mediaInvalid) ||
+      isMediaUrlKnownInvalid(u) ||
+      rc?.qcStatus === "black_frame"
+    ) {
+      showToast("该素材检测为无效/纯黑图，已禁止选作生成参考", "error");
+      return;
+    }
+    state._imgRefsManuallyCleared = false;
+    if (state.selectedRefUrls.includes(u)) {
+      state.selectedRefUrls = state.selectedRefUrls.filter((x) => x !== u);
+      if (state.selectedRefUrls.length === 0) state._imgRefsManuallyCleared = true;
+    } else {
+      if (state.selectedRefUrls.length >= 4) state.selectedRefUrls.shift();
+      state.selectedRefUrls.push(u);
+    }
+    renderImageStudio();
+  };
+
+  document.querySelectorAll("[data-toggle-img-ref]").forEach((card) => {
+    card.addEventListener("click", () => handleToggleRefCard(card));
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        handleToggleRefCard(card);
+      }
     });
   });
 
   document.getElementById("clearSelectedRefsBtn")?.addEventListener("click", () => {
     state.selectedRefUrls = [];
+    state._imgRefsManuallyCleared = true;
     renderImageStudio();
   });
 
@@ -554,16 +931,42 @@ function bindImageStudioEvents(activeProj, sku, projShots) {
     if (providerId !== "fal:birefnet" && !prompt) {
       return showToast("请先输入提示词，或点击「✦ AI 导演自动写 Prompt」", "error");
     }
-    if (state.selectedRefUrls.length === 0) {
-      return showToast("请至少点选 1 张模特或 SKU 参考图", "error");
+
+    // 提交前二次校验并剔除任何无效/纯黑参考图
+    const invalidDomUrls = new Set(
+      Array.from(document.querySelectorAll("#viewImageStudio .ref-pick-card.is-invalid-media"))
+        .map((el) => el.dataset.toggleImgRef)
+        .filter(Boolean)
+    );
+    const beforeCount = state.selectedRefUrls.length;
+    const validRefUrls = state.selectedRefUrls.filter((u) => {
+      if (isMediaUrlKnownInvalid(u) || invalidDomUrls.has(u)) return false;
+      const rc = refCandidates.find((x) => x.url === u);
+      return !rc || rc.qcStatus !== "black_frame";
+    });
+    if (validRefUrls.length !== beforeCount) {
+      state.selectedRefUrls = validRefUrls;
+      showToast("已自动拦截并剔除无效/纯黑参考图，请确认剩余参考图后再提交", "error");
+      renderImageStudio();
+      return;
+    }
+
+    if (validRefUrls.length === 0) {
+      return showToast("请至少点选 1 张有效的模特或 SKU 参考图", "error");
     }
     if (!state.cloudMode) {
       return showToast("静态演示模式：连接 Cloudflare Functions 后即可提交真实多图融合队列", "info");
     }
 
     const estCost = estimateClientCostUsd(providerId, { count });
-    if (count > 1 && !window.confirm(`本次批量提交 ${count} 张图像任务至 ${providerId}，预估消耗 ${formatUsd(estCost)}，确认执行？`)) {
-      return;
+    if (count > 1) {
+      const ok = await openStudioConfirm({
+        title: "批量图像生成费用确认",
+        message: `本次批量提交 ${count} 张图像任务至 ${providerId}，预估消耗 ${formatUsd(estCost)}，确认执行？`,
+        confirmText: "确认提交",
+        tone: "crimson",
+      });
+      if (!ok) return;
     }
 
     const btn = document.getElementById("submitImageGenBtn");
@@ -575,7 +978,7 @@ function bindImageStudioEvents(activeProj, sku, projShots) {
         sku_id: activeProj.sku_id || "WS-LIP-001",
         project_id: activeProj.id,
         shot_id: slotId,
-        image_urls: state.selectedRefUrls,
+        image_urls: validRefUrls,
         prompt,
         aspect_ratio: aspectRatio,
         count,

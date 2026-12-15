@@ -2,7 +2,15 @@
  * 望舒 WangShu Creative OS v3.0 — 工作区 1：SKU 产品指挥舱 (SKU Digital Twin & Campaign Hub)
  */
 
-import { state, escHtml, getActiveSku, getSkuProjects, toThumbUrl } from "../state.js";
+import {
+  state,
+  escHtml,
+  getActiveSku,
+  getSkuProjects,
+  toThumbUrl,
+  attachMediaHealthProbes,
+  isMediaUrlKnownInvalid,
+} from "../state.js";
 
 export function renderSkuHub() {
   const host = document.getElementById("viewSkuHub");
@@ -37,14 +45,16 @@ export function renderSkuHub() {
     front_craft: "正面丝印工艺",
   };
 
+  const heroCoverUrl = sku.cover_r2_url || packshots[0]?.r2_url || "";
+
   host.innerHTML = `
     <div class="stack-lg">
       <!-- 1. SKU 数字孪生主档案卡 -->
       <div class="ws-panel">
-        <div style="display:grid;grid-template-columns:220px minmax(0,1fr);gap:24px;align-items:start;" class="sku-hero-grid">
+        <div class="sku-hero-grid">
           <div class="media-card">
             <div class="media-thumb-wrap aspect-4-5 contain-mode alpha-checker">
-              <img src="${escHtml(sku.cover_r2_url || packshots[0]?.r2_url || "")}" alt="${escHtml(sku.code)}" />
+              <img src="${escHtml(heroCoverUrl)}" alt="${escHtml(sku.code)}" ${heroCoverUrl ? `data-health-probe="${escHtml(heroCoverUrl)}"` : ""} />
               <div class="media-overlay-top">
                 <span class="ws-badge ws-badge-gold">${escHtml(sku.code)}</span>
                 <span class="ws-badge ws-badge-ok">${escHtml(sku.status || "在售主力")}</span>
@@ -66,8 +76,7 @@ export function renderSkuHub() {
 
               <div class="flex-row flex-wrap">
                 <button type="button" class="ws-btn ws-btn-surface" data-edit-sku="${escHtml(sku.id)}">✎ 编辑 SKU 规格 / 同步 Notion</button>
-                <button type="button" class="ws-btn ws-btn-gold" data-open-new-campaign="image">+ 新建平面广告企划</button>
-                <button type="button" class="ws-btn ws-btn-crimson" data-open-new-campaign="video">+ 新建视频广告企划</button>
+                <button type="button" class="ws-btn ws-btn-gold" data-open-new-campaign="image">+ 新建广告企划</button>
               </div>
             </div>
 
@@ -118,16 +127,16 @@ export function renderSkuHub() {
       <!-- 2. 该 SKU 下的双轨广告企划总览（平面广告 + 视频广告） -->
       <div class="ws-grid-2">
         <div class="ws-panel stack-md">
-          <div class="flex-row justify-between">
+          <div class="flex-row justify-between flex-wrap" style="gap:8px;">
             <div>
               <h3 style="font-size:16px;" class="text-gold">平面广告与电商视觉企划 (${imgCampaigns.length})</h3>
               <p class="text-xxs text-muted">KV 主视觉海报、模特持管大片、洞石静物、俄语落版海报</p>
             </div>
-            <button type="button" class="ws-btn ws-btn-sm ws-btn-gold" data-open-new-campaign="image">+ 新建平面企划</button>
+            <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" data-jump-tab="image">进入平面工坊 →</button>
           </div>
           ${
             imgCampaigns.length === 0
-              ? `<div class="ws-panel-subtle text-xs text-muted">暂无平面广告企划，点击右上角一键由 AI 导演自动编排 3~6 个海报版位。</div>`
+              ? `<div class="ws-panel-subtle text-xs text-muted">暂无平面广告企划，可点击上方「+ 新建广告企划」一键由 AI 导演编排 3~6 个海报版位。</div>`
               : `<div class="stack-sm">
                   ${imgCampaigns
                     .map(
@@ -151,16 +160,16 @@ export function renderSkuHub() {
         </div>
 
         <div class="ws-panel stack-md">
-          <div class="flex-row justify-between">
+          <div class="flex-row justify-between flex-wrap" style="gap:8px;">
             <div>
               <h3 style="font-size:16px;" class="text-gold">商业短视频与微电影企划 (${vidCampaigns.length})</h3>
               <p class="text-xxs text-muted">SOP v3.1 连续性树状母板、Runway / Kling / Veo 视频试拍、FCPXML 多轨导出</p>
             </div>
-            <button type="button" class="ws-btn ws-btn-sm ws-btn-crimson" data-open-new-campaign="video">+ 新建视频企划</button>
+            <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" data-jump-tab="video">进入视频工坊 →</button>
           </div>
           ${
             vidCampaigns.length === 0
-              ? `<div class="ws-panel-subtle text-xs text-muted">暂无视频企划，点击右上角新建商业视频脚本。</div>`
+              ? `<div class="ws-panel-subtle text-xs text-muted">暂无视频企划，可点击上方「+ 新建广告企划」新建商业视频脚本。</div>`
               : `<div class="stack-sm">
                   ${vidCampaigns
                     .map(
@@ -197,11 +206,13 @@ export function renderSkuHub() {
         <div class="text-xs text-gold" style="font-weight:600;">A. 官方母版白底图 (${packshots.length}) & 扩展参考 (${extraAssets.length})</div>
         <div class="ws-grid-4">
           ${[...packshots, ...extraAssets]
-            .map(
-              (a) => `
-              <div class="media-card">
+            .map((a) => {
+              const invalid = isMediaUrlKnownInvalid(a.r2_url) || a.qc_status === "black_frame";
+              return `
+              <div class="media-card ${invalid ? "is-invalid-media" : ""}">
                 <div class="media-thumb-wrap aspect-4-5 contain-mode alpha-checker">
-                  <img src="${escHtml(toThumbUrl(a.r2_url, 480))}" alt="${escHtml(a.title)}" loading="lazy" decoding="async" />
+                  <img src="${escHtml(toThumbUrl(a.r2_url, 480))}" alt="${escHtml(a.title)}" data-health-probe="${escHtml(a.r2_url)}" data-deep-black-probe="1" loading="lazy" decoding="async" />
+                  ${invalid ? `<div class="ws-invalid-media-mask"><span class="ws-badge ws-badge-err">⚠ 素材无效</span></div>` : ""}
                 </div>
                 <div class="media-card-body">
                   <div>
@@ -209,23 +220,25 @@ export function renderSkuHub() {
                     <div class="text-xxs text-muted" style="margin-top:2px;">${escHtml(a.usage_note || a.asset_role)}</div>
                   </div>
                   <div class="flex-row justify-between">
-                    <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-use-ref-in-image="${escHtml(a.r2_url)}">送入平面融合</button>
+                    <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-use-ref-in-image="${escHtml(a.r2_url)}" data-block-when-invalid="1" ${invalid ? "disabled" : ""}>送入平面融合</button>
                     <a href="${escHtml(a.r2_url)}" target="_blank" rel="noopener" class="text-xxs">R2 原图 ↗</a>
                   </div>
                 </div>
-              </div>`
-            )
+              </div>`;
+            })
             .join("")}
         </div>
 
         <div class="text-xs text-gold" style="font-weight:600;margin-top:8px;">B. 手持真实比例参考 (${handhelds.length} · 锁定 80.5mm 指尖真实尺度)</div>
         <div class="ws-grid-4">
           ${handhelds
-            .map(
-              (a) => `
-              <div class="media-card">
+            .map((a) => {
+              const invalid = isMediaUrlKnownInvalid(a.r2_url) || a.qc_status === "black_frame";
+              return `
+              <div class="media-card ${invalid ? "is-invalid-media" : ""}">
                 <div class="media-thumb-wrap aspect-4-5">
-                  <img src="${escHtml(toThumbUrl(a.r2_url, 480))}" alt="${escHtml(a.title)}" loading="lazy" decoding="async" />
+                  <img src="${escHtml(toThumbUrl(a.r2_url, 480))}" alt="${escHtml(a.title)}" data-health-probe="${escHtml(a.r2_url)}" data-deep-black-probe="1" loading="lazy" decoding="async" />
+                  ${invalid ? `<div class="ws-invalid-media-mask"><span class="ws-badge ws-badge-err">⚠ 素材无效</span></div>` : ""}
                 </div>
                 <div class="media-card-body">
                   <div>
@@ -233,12 +246,12 @@ export function renderSkuHub() {
                     <div class="text-xxs text-muted" style="margin-top:2px;">${escHtml(a.usage_note || "")}</div>
                   </div>
                   <div class="flex-row justify-between">
-                    <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-use-ref-in-image="${escHtml(a.r2_url)}">送入平面融合</button>
+                    <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-use-ref-in-image="${escHtml(a.r2_url)}" data-block-when-invalid="1" ${invalid ? "disabled" : ""}>送入平面融合</button>
                     <a href="${escHtml(a.r2_url)}" target="_blank" rel="noopener" class="text-xxs">R2 原图 ↗</a>
                   </div>
                 </div>
-              </div>`
-            )
+              </div>`;
+            })
             .join("")}
         </div>
 
@@ -249,7 +262,7 @@ export function renderSkuHub() {
               (a) => `
               <div class="media-card">
                 <div class="media-thumb-wrap aspect-16-9 contain-mode alpha-checker">
-                  <img src="${escHtml(toThumbUrl(a.r2_url, 480))}" alt="${escHtml(a.title)}" loading="lazy" decoding="async" />
+                  <img src="${escHtml(toThumbUrl(a.r2_url, 480))}" alt="${escHtml(a.title)}" data-health-probe="${escHtml(a.r2_url)}" loading="lazy" decoding="async" />
                 </div>
                 <div class="media-card-body">
                   <div>
@@ -268,4 +281,6 @@ export function renderSkuHub() {
       </div>
     </div>
   `;
+
+  attachMediaHealthProbes(host);
 }

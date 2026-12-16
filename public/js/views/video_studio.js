@@ -123,8 +123,9 @@ function getProjectSceneList() {
 
 function isInpaintedVariant(v) {
   if (!v) return false;
-  if (String(v.engine || "") === "fal:flux-pro-fill") return true;
-  if (/换物|inpaint/i.test(String(v.tweak_note || ""))) return true;
+  const eng = String(v.engine || "");
+  if (eng === "fal:gpt-image-2.6-edit" || eng === "fal:flux-2-pro-edit" || eng === "fal:flux-pro-fill") return true;
+  if (/换物|真品参考|inpaint/i.test(String(v.tweak_note || ""))) return true;
   if (String(v.ref_urls_json || "").includes("/masks/")) return true;
   return false;
 }

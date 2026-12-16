@@ -24,6 +24,41 @@ const VIEW_TAG_META = {
   live_plate: { label: "实拍", cls: "ws-badge-crimson" },
 };
 
+const INPAINT_ENGINE_META = {
+  "fal:gpt-image-2.6-edit": {
+    cost: 0.16,
+    requiresMask: false,
+    usesMask: true,
+    usesSkuRef: true,
+    hint: "✓ 同时读取「底图 + 右侧真实 SKU 参考图 + 涂抹蒙版」，原生支持中文修图指令与「望舒 / WANGSHU」精准文字。若需缩小产品尺寸，请连同桌面阴影/倒影一并涂抹（或不涂抹直接整图参考微调）。",
+    hintCls: "ws-badge-ok",
+  },
+  "fal:flux-2-pro-edit": {
+    cost: 0.05,
+    requiresMask: false,
+    usesMask: false,
+    usesSkuRef: true,
+    hint: "✓ 直接读取「底图 + 真实 SKU 参考图」做整图一致性精修（无需涂抹蒙版），最适合「缩小产品尺寸 + 自动重算桌面倒影与阴影」。",
+    hintCls: "ws-badge-gold",
+  },
+  "fal:flux-kontext-multi": {
+    cost: 0.08,
+    requiresMask: false,
+    usesMask: false,
+    usesSkuRef: true,
+    hint: "✓ 多图参考融合（无需涂抹蒙版），将底图与所选 SKU 图统一重绘为高定 3200K 光影画面。",
+    hintCls: "ws-badge-gold",
+  },
+  "fal:flux-pro-fill": {
+    cost: 0.05,
+    requiresMask: true,
+    usesMask: true,
+    usesSkuRef: false,
+    hint: "⚠ 注意：该模型不支持读取 SKU 参考图，仅靠文字描述重绘涂抹区，定制包材/Logo 易失真；仅建议用于消除背景杂物。",
+    hintCls: "ws-badge-warn",
+  },
+};
+
 function resolveSkuViewTag(asset) {
   const raw = String(asset?.view_tag || "").trim().toLowerCase();
   if (raw === "lifestyle" || raw === "packshot" || raw === "live_plate") return raw;
@@ -35,15 +70,7 @@ function resolveSkuViewTag(asset) {
 
 function buildDefaultInpaintPrompt(project, shot) {
   const skuId = project?.sku_id || "WS-LIP-001";
-  const skuObj = (state.skus || []).find((s) => s.id === skuId);
-  const spec =
-    skuObj?.prompt_anchor ||
-    "WangShu WS-LIP-001 luxury lipstick: slender 3.93:1 warm ivory porcelain square outer case (#F4EBDE, 20.5x20.5x68.5mm) crowned with a 12mm mirror-gold dome knob finial (total 80.5mm), champagne-gold (#DEBA76) plum blossom, single-frame seal and WANGSHU serif wordmark; stepped mirror-gold cylindrical inner tube.";
-  const isEu03 = String(project?.model_id || "EU-03") === "EU-03";
-  const chinGuard = isEu03
-    ? " Smooth, gently rounded natural chin with NO chin cleft and NO chin dimple."
-    : "";
-  return `Seamlessly replace ONLY the masked area with the authentic ${skuId} product: ${spec} Match the exact warm 3200K travertine lighting, natural finger grip contact shadows, depth of field, and 35mm film grain of ${shot?.code || "the scene"}. Keep face, fingers, and background untouched.${chinGuard}`;
+  return `将图 1 中的口红替换为图 2 的望舒真品 ${skuId}（暖象牙瓷白细长方管、12mm 镜面亮金圆顶旋钮、香槟金梅花、单框「望舒」印章与 WANGSHU 衬线字标），自然匹配 ${shot?.code || "当前画面"} 的 3200K 暖洞石光影、接触阴影、桌面倒影与 35mm 胶片质感，其余画面保持不变。`;
 }
 
 export function closeSkuInpaintModal() {
@@ -93,14 +120,17 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
   modal.className = "backdrop-overlay ws-inpaint-backdrop";
   modal.setAttribute("role", "dialog");
   modal.setAttribute("aria-modal", "true");
-  modal.setAttribute("aria-label", "C 轨局部涂抹换 SKU 精修台");
+  modal.setAttribute("aria-label", "C 轨真品 SKU 换物精修台");
+
+  const defaultProviderId = "fal:gpt-image-2.6-edit";
+  const defaultMeta = INPAINT_ENGINE_META[defaultProviderId];
 
   modal.innerHTML = `
     <div class="ws-inpaint-modal">
       <div class="ws-inpaint-head">
         <div class="flex-row flex-wrap" style="gap:8px;">
-          <span class="ws-badge ws-badge-ok">C 轨 · 局部涂抹换 SKU</span>
-          <h3 style="font-size:16px;margin:0;" class="text-gold">${escHtml(shot.code)} · ${escHtml(shot.title || "局部换物")}</h3>
+          <span class="ws-badge ws-badge-ok">C 轨 · 真品 SKU 换物精修</span>
+          <h3 style="font-size:16px;margin:0;" class="text-gold">${escHtml(shot.code)} · ${escHtml(shot.title || "真品换物")}</h3>
           <span class="text-xxs text-muted mono">底图 v${escHtml(baseVariant.version || 1)}</span>
         </div>
         <button type="button" id="wsInpaintCloseBtn" class="ws-btn ws-btn-sm ws-btn-ghost">关闭 ✕</button>
@@ -134,7 +164,7 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
           </div>
 
           <div class="flex-row justify-between text-xxs text-muted" style="padding:0 2px;">
-            <span>涂抹需要替换为真实 ${escHtml(skuId)} 产品的区域（香槟金红高亮处将生成纯白蒙版）</span>
+            <span id="wsInpaintMaskCaption">可选涂抹：涂抹需精修的产品区（含阴影/倒影），留空则按真品图整图参考微调</span>
             <span id="wsInpaintStrokeStat" class="mono">0 笔</span>
           </div>
         </div>
@@ -143,7 +173,7 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
         <div class="ws-inpaint-side">
           <div class="stack-sm">
             <div class="flex-row justify-between">
-              <label class="ws-label" style="margin:0;">1. 选择 SKU 参考图（推荐「生活比例」）</label>
+              <label class="ws-label" style="margin:0;">1. 选择真品 SKU 参考图（将直接喂给模型）</label>
               <span class="text-xxs text-muted">${sortedSkus.length} 张可选</span>
             </div>
             <div class="ws-inpaint-sku-grid" id="wsInpaintSkuGrid">
@@ -170,17 +200,27 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
             </div>
           </div>
 
-          <div>
-            <label for="wsInpaintProviderSelect" class="ws-label">2. 局部重绘引擎</label>
+          <div class="stack-sm">
+            <label for="wsInpaintProviderSelect" class="ws-label" style="margin:0;">2. 换物精修引擎</label>
             <select id="wsInpaintProviderSelect" class="ws-select">
-              <option value="fal:flux-pro-fill" selected>Flux Pro Fill（像素级蒙版精修，推荐）</option>
-              <option value="fal:flux-kontext-multi">Flux Kontext Max Multi（多图参考换物）</option>
+              <option value="fal:gpt-image-2.6-edit" selected>GPT Image 2.6 Edit（看真品 SKU 图 + 涂抹蒙版 · 推荐 · $0.16）</option>
+              <option value="fal:flux-2-pro-edit">FLUX.2 Pro Edit（看真品 SKU 图 · 适合缩比/重算倒影 · $0.05）</option>
+              <option value="fal:flux-kontext-multi">Flux Kontext Max Multi（多图参考融合 · $0.08）</option>
+              <option value="fal:flux-pro-fill">Flux Pro Fill（⚠ 仅纯文字补洞 · 不看 SKU 图 · $0.05）</option>
             </select>
+            <div id="wsInpaintEngineHint" class="ws-badge ${defaultMeta.hintCls}" style="padding:7px 10px;border-radius:8px;white-space:normal;line-height:1.45;font-size:11px;text-align:left;">${escHtml(defaultMeta.hint)}</div>
           </div>
 
-          <div>
-            <label for="wsInpaintPromptInput" class="ws-label">3. 局部换物提示词（已自动注入 SKU 物理规格）</label>
-            <textarea id="wsInpaintPromptInput" rows="5" class="ws-textarea">${escHtml(buildDefaultInpaintPrompt(project, shot))}</textarea>
+          <div class="stack-sm">
+            <div class="flex-row justify-between flex-wrap" style="gap:6px;">
+              <label for="wsInpaintPromptInput" class="ws-label" style="margin:0;">3. 换物与尺寸微调指令（支持中文）</label>
+              <div class="flex-row flex-wrap" style="gap:4px;">
+                <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" style="padding:3px 7px;font-size:11px;" data-inpaint-preset="swap">换真品 SKU</button>
+                <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" style="padding:3px 7px;font-size:11px;" data-inpaint-preset="shrink">缩小 25% + 倒影</button>
+                <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" style="padding:3px 7px;font-size:11px;" data-inpaint-preset="hand">对齐手持比例</button>
+              </div>
+            </div>
+            <textarea id="wsInpaintPromptInput" rows="4" class="ws-textarea">${escHtml(buildDefaultInpaintPrompt(project, shot))}</textarea>
           </div>
 
           <label class="flex-row text-xs text-ivory ws-panel-subtle" style="cursor:pointer;padding:9px 11px;gap:8px;">
@@ -191,10 +231,10 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
           <div id="wsInpaintErrorBox" class="hidden ws-badge ws-badge-err" style="padding:8px 10px;border-radius:8px;white-space:normal;line-height:1.45;"></div>
 
           <div class="flex-row justify-between flex-wrap" style="gap:8px;margin-top:auto;padding-top:6px;">
-            <span class="text-xxs text-gold mono">预估费用：${formatUsd(0.05)}</span>
+            <span id="wsInpaintCostEst" class="text-xxs text-gold mono">预估费用：${formatUsd(defaultMeta.cost)}</span>
             <div class="flex-row" style="gap:8px;">
               <button type="button" id="wsInpaintCancelBtn" class="ws-btn ws-btn-sm ws-btn-ghost">取消</button>
-              <button type="button" id="wsInpaintSubmitBtn" class="ws-btn ws-btn-sm ws-btn-gold">✦ 提交局部换物精修</button>
+              <button type="button" id="wsInpaintSubmitBtn" class="ws-btn ws-btn-sm ws-btn-gold">✦ 提交真品换物精修</button>
             </div>
           </div>
         </div>
@@ -213,6 +253,11 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
   const sizeRange = modal.querySelector("#wsInpaintSizeRange");
   const sizeVal = modal.querySelector("#wsInpaintSizeVal");
   const errBox = modal.querySelector("#wsInpaintErrorBox");
+  const providerSelect = modal.querySelector("#wsInpaintProviderSelect");
+  const engineHintEl = modal.querySelector("#wsInpaintEngineHint");
+  const costEstEl = modal.querySelector("#wsInpaintCostEst");
+  const maskCaptionEl = modal.querySelector("#wsInpaintMaskCaption");
+  const promptInput = modal.querySelector("#wsInpaintPromptInput");
 
   // 离屏合成画布：保留精确擦除后的蒙版形状
   const maskBuffer = document.createElement("canvas");
@@ -438,6 +483,39 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
     });
   });
 
+  function syncEngineUi() {
+    const pid = providerSelect.value || "fal:gpt-image-2.6-edit";
+    const meta = INPAINT_ENGINE_META[pid] || INPAINT_ENGINE_META["fal:gpt-image-2.6-edit"];
+    engineHintEl.textContent = meta.hint;
+    engineHintEl.className = `ws-badge ${meta.hintCls}`;
+    costEstEl.textContent = `预估费用：${formatUsd(meta.cost)}`;
+    if (meta.requiresMask) {
+      maskCaptionEl.textContent = "必填涂抹：涂抹需要文字重绘的区域（香槟金红高亮处将生成纯白蒙版）";
+    } else if (meta.usesMask) {
+      maskCaptionEl.textContent = "可选涂抹：涂抹需精修的产品区（缩比请连同阴影/倒影涂抹），留空则按真品图整图参考微调";
+    } else {
+      maskCaptionEl.textContent = "无需涂抹蒙版：该引擎将直接对比底图与右侧真品 SKU 图做全局一致性精修与倒影重算";
+    }
+  }
+  providerSelect.addEventListener("change", syncEngineUi);
+
+  const INPAINT_PRESETS = {
+    swap: () => buildDefaultInpaintPrompt(project, shot),
+    shrink: () =>
+      `保持图 1 场景构图、背景与 3200K 暖洞石光影不变，将画面中的望舒 ${skuId} 口红整体尺寸等比缩小约 25%，桌面阴影与镜面倒影同步缩小贴合；产品外观严格复刻图 2 真品的暖象牙瓷白细长方管、12mm 扁圆顶亮金旋钮、香槟金梅花、单框「望舒」印章与 WANGSHU 衬线字标。`,
+    hand: () =>
+      `保持图 1 人物五官、手部姿态与 3200K 光影不变，将手持口红精准替换为图 2 的望舒真品 ${skuId}（严格对齐 80.5mm 真实纤细手持比例、暖象牙瓷白方管、亮金扁圆顶与单框「望舒」/ WANGSHU 字标），补全自然手指接触阴影。`,
+  };
+  modal.querySelectorAll("[data-inpaint-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.inpaintPreset;
+      if (INPAINT_PRESETS[key]) {
+        promptInput.value = INPAINT_PRESETS[key]();
+        promptInput.focus();
+      }
+    });
+  });
+
   const onKeyDown = (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -467,29 +545,40 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
   // 提交局部换物请求
   modal.querySelector("#wsInpaintSubmitBtn").addEventListener("click", async () => {
     errBox.classList.add("hidden");
-    if (!imageLoaded) {
-      errBox.textContent = "底图尚未加载完成，请稍候再提交";
+    const providerId = providerSelect.value || "fal:gpt-image-2.6-edit";
+    const engineMeta = INPAINT_ENGINE_META[providerId] || INPAINT_ENGINE_META["fal:gpt-image-2.6-edit"];
+    const hasMask = imageLoaded && hasPaintedMaskPixels();
+
+    if (engineMeta.requiresMask) {
+      if (!imageLoaded) {
+        errBox.textContent = "底图尚未加载完成，请稍候再提交";
+        errBox.classList.remove("hidden");
+        return;
+      }
+      if (!hasMask) {
+        errBox.textContent = "Flux Pro Fill 必须先在左侧画布上涂抹需要填充的区域";
+        errBox.classList.remove("hidden");
+        return;
+      }
+    }
+    if (engineMeta.usesSkuRef && !selectedSkuUrl && sortedSkus.length > 0) {
+      errBox.textContent = "请先在右侧选择 1 张真实 SKU 参考图";
       errBox.classList.remove("hidden");
       return;
     }
-    if (!hasPaintedMaskPixels()) {
-      errBox.textContent = "请先在左侧画布上涂抹需要替换为真实 SKU 的区域";
-      errBox.classList.remove("hidden");
-      return;
-    }
-    const prompt = modal.querySelector("#wsInpaintPromptInput").value.trim();
+
+    const prompt = promptInput.value.trim();
     if (!prompt) {
-      errBox.textContent = "请输入局部换物提示词";
+      errBox.textContent = "请输入换物或尺寸微调提示词";
       errBox.classList.remove("hidden");
       return;
     }
-    const providerId = modal.querySelector("#wsInpaintProviderSelect").value || "fal:flux-pro-fill";
     const autoLock = Boolean(modal.querySelector("#wsInpaintAutoLockChk").checked);
-    const maskDataUrl = exportBinaryMaskDataUrl();
+    const maskDataUrl = engineMeta.usesMask && hasMask ? exportBinaryMaskDataUrl() : "";
 
     const submitBtn = modal.querySelector("#wsInpaintSubmitBtn");
     submitBtn.disabled = true;
-    submitBtn.textContent = "正在提交局部换物队列…";
+    submitBtn.textContent = "正在提交真品换物队列…";
 
     if (!state.cloudMode) {
       const nextVer =
@@ -515,11 +604,11 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
         status: autoLock ? "locked" : "candidate",
         qc_status: "ok",
         r2_url: selectedSkuUrl || baseVariant.r2_url,
-        ref_urls_json: JSON.stringify(["/masks/demo_mask.png", selectedSkuUrl].filter(Boolean)),
+        ref_urls_json: JSON.stringify([baseVariant.r2_url, selectedSkuUrl].filter(Boolean)),
         prompt,
-        tweak_note: `局部换物 Inpaint (${providerId})`,
+        tweak_note: maskDataUrl ? `C轨局部换物 (${providerId})` : `C轨真品参考精修 (${providerId})`,
         engine: providerId,
-        estimated_cost_usd: 0.05,
+        estimated_cost_usd: engineMeta.cost,
         created_by: state.user?.username || "chris",
         locked_by: autoLock ? state.user?.username || "chris" : "",
         created_at: new Date().toISOString(),
@@ -527,7 +616,7 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
       if (autoLock) shot.locked_start_variant_id = demoId;
       saveLocalDemoStore();
       closeSkuInpaintModal();
-      showToast(`演示模式：已生成 ${shot.code} 局部换物 v${nextVer}，可在卡片上拖动 Before/After 滑杆对比`, "success");
+      showToast(`演示模式：已生成 ${shot.code} 真品换物 v${nextVer}，可在卡片上拖动 Before/After 滑杆对比`, "success");
       if (typeof onSubmitted === "function") await onSubmitted({ ok: true, demo: true, variant_id: demoId });
       else state.renderCallback?.();
       return;
@@ -546,7 +635,7 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
       });
       closeSkuInpaintModal();
       showToast(
-        `已提交 ${shot.code} 局部换物任务 (${providerId}${res.estimated_cost_usd ? ` · 预估 ${formatUsd(res.estimated_cost_usd)}` : ""})，成图后自动归档`,
+        `已提交 ${shot.code} 真品换物任务 (${providerId}${res.estimated_cost_usd ? ` · 预估 ${formatUsd(res.estimated_cost_usd)}` : ""})，成图后自动归档`,
         "success"
       );
       if (res.gaze_warning) {
@@ -561,10 +650,11 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
       errBox.textContent = `⚠ 提交失败：${err.message || "云端接口错误"}`;
       errBox.classList.remove("hidden");
       submitBtn.disabled = false;
-      submitBtn.textContent = "✦ 提交局部换物精修";
+      submitBtn.textContent = "✦ 提交真品换物精修";
     }
   });
 
+  syncEngineUi();
   syncToolbarState();
 }
 

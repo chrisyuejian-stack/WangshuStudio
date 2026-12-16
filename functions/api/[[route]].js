@@ -1326,23 +1326,43 @@ export async function onRequest(context) {
         try {
           const retryWebhookUrl = await makeWebhookUrl(url, env, job.id);
           const refUrls = Array.isArray(jParams.ref_urls) ? jParams.ref_urls.filter(Boolean) : [];
-          const retryInput =
-            provider.id === "fal:flux-pro-fill"
-              ? {
-                  prompt: job.prompt,
-                  imageUrl: jParams.base_variant_r2_url || refUrls[0] || "",
-                  maskUrl: jParams.mask_r2_url || "",
-                  seed: job.seed ?? jParams.seed ?? null,
-                  webhookUrl: retryWebhookUrl,
-                }
-              : {
-                  prompt: job.prompt,
-                  imageUrl: refUrls[0] || jParams.base_variant_r2_url || "",
-                  imageUrls: refUrls,
-                  aspectRatio: jParams.aspect_ratio || "9:16",
-                  seed: job.seed ?? jParams.seed ?? null,
-                  webhookUrl: retryWebhookUrl,
-                };
+          let retryInput;
+          if (provider.id === "fal:flux-pro-fill") {
+            retryInput = {
+              prompt: job.prompt,
+              imageUrl: jParams.base_variant_r2_url || refUrls[0] || "",
+              maskUrl: jParams.mask_r2_url || "",
+              seed: job.seed ?? jParams.seed ?? null,
+              webhookUrl: retryWebhookUrl,
+            };
+          } else if (provider.id === "fal:gpt-image-2.6-edit") {
+            retryInput = {
+              prompt: job.prompt,
+              imageUrls: refUrls.length > 0 ? refUrls : [jParams.base_variant_r2_url, jParams.sku_ref_url].filter(Boolean),
+              maskUrl: jParams.mask_r2_url || "",
+              preserveBaseSize: Boolean(jParams.inpaint_mode),
+              aspectRatio: jParams.aspect_ratio || "auto",
+              webhookUrl: retryWebhookUrl,
+            };
+          } else if (provider.id === "fal:flux-2-pro-edit") {
+            retryInput = {
+              prompt: job.prompt,
+              imageUrls: refUrls.length > 0 ? refUrls : [jParams.base_variant_r2_url, jParams.sku_ref_url].filter(Boolean),
+              preserveBaseSize: Boolean(jParams.inpaint_mode),
+              aspectRatio: jParams.aspect_ratio || "auto",
+              seed: job.seed ?? jParams.seed ?? null,
+              webhookUrl: retryWebhookUrl,
+            };
+          } else {
+            retryInput = {
+              prompt: job.prompt,
+              imageUrl: refUrls[0] || jParams.base_variant_r2_url || "",
+              imageUrls: refUrls,
+              aspectRatio: jParams.aspect_ratio || "9:16",
+              seed: job.seed ?? jParams.seed ?? null,
+              webhookUrl: retryWebhookUrl,
+            };
+          }
           const retrySub = await provider.submit(env, retryInput);
           const nextParams = { ...jParams, auto_retry_count: prevRetry + 1, last_transient_error: errText };
           await env.DB.prepare(
@@ -2138,7 +2158,7 @@ export async function onRequest(context) {
     });
   }
 
-  // C 轨局部涂抹蒙版换物精修（POST /api/images/inpaint-sku -> Flux Pro Fill / Flux Kontext Max Multi）
+  // C 轨真品 SKU 换物精修（POST /api/images/inpaint-sku -> GPT Image 2.6 Edit / FLUX.2 Pro Edit / Flux Kontext Max Multi / Flux Pro Fill）
   if (route === "/images/inpaint-sku" && request.method === "POST") {
     const body = await request.json().catch(() => ({}));
     const {
@@ -2148,7 +2168,7 @@ export async function onRequest(context) {
       mask_data_url = "",
       sku_ref_url = "",
       prompt = "",
-      provider_id = "fal:flux-pro-fill",
+      provider_id = "fal:gpt-image-2.6-edit",
       seed = null,
       auto_lock = false,
     } = body;
@@ -2156,8 +2176,20 @@ export async function onRequest(context) {
     if (!base_variant_id) {
       return jResp({ ok: false, error: "缺少底图母板 base_variant_id" }, 400);
     }
-    if (!mask_data_url) {
-      return jResp({ ok: false, error: "请先在画布上涂抹需要替换产品的区域以生成蒙版 (mask_data_url)" }, 400);
+
+    const allowedProviders = [
+      "fal:gpt-image-2.6-edit",
+      "fal:flux-2-pro-edit",
+      "fal:flux-kontext-multi",
+      "fal:flux-pro-fill",
+    ];
+    const targetProviderId = allowedProviders.includes(provider_id) ? provider_id : "fal:gpt-image-2.6-edit";
+    const needsMask = targetProviderId === "fal:flux-pro-fill";
+    const supportsMask = targetProviderId === "fal:flux-pro-fill" || targetProviderId === "fal:gpt-image-2.6-edit";
+    const hasMaskData = typeof mask_data_url === "string" && mask_data_url.trim().length > 0;
+
+    if (needsMask && !hasMaskData) {
+      return jResp({ ok: false, error: "Flux Pro Fill 必须先在画布上涂抹需要填充的区域以生成蒙版 (mask_data_url)" }, 400);
     }
 
     const baseVar = await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(base_variant_id).first().catch(() => null);
@@ -2188,7 +2220,8 @@ export async function onRequest(context) {
     }
     const modelCode = modelCheck.code;
 
-    const eliminatedHit = checkEliminatedUrls([baseVar.r2_url, sku_ref_url].filter(Boolean));
+    const cleanSkuRefUrl = String(sku_ref_url || "").trim();
+    const eliminatedHit = checkEliminatedUrls([baseVar.r2_url, cleanSkuRefUrl].filter(Boolean));
     if (eliminatedHit) {
       return jResp({ ok: false, error: `换物参考素材包含已淘汰模特 ${eliminatedHit}，望舒严禁使用` }, 400);
     }
@@ -2198,24 +2231,6 @@ export async function onRequest(context) {
       return jResp({ ok: false, error: `局部换物提示词触发望舒品牌红线拦截：${ciIssues.join("；")}` }, 400);
     }
 
-    let maskParsed;
-    try {
-      maskParsed = parseDataUrlBytes(mask_data_url);
-    } catch (e) {
-      return jResp({ ok: false, error: `蒙版 PNG 解码失败：${e.message}` }, 400);
-    }
-    if (maskParsed.contentType !== "image/png") {
-      return jResp({ ok: false, error: `蒙版必须为 PNG 格式（当前为 ${maskParsed.contentType}）` }, 400);
-    }
-    if (!maskParsed.bytes || maskParsed.bytes.byteLength === 0) {
-      return jResp({ ok: false, error: "蒙版 PNG 数据为空" }, 400);
-    }
-    if (maskParsed.bytes.byteLength > 15 * 1024 * 1024) {
-      return jResp({ ok: false, error: "蒙版 PNG 超过 15MB 限制" }, 413);
-    }
-
-    const allowedProviders = ["fal:flux-pro-fill", "fal:flux-kontext-multi"];
-    const targetProviderId = allowedProviders.includes(provider_id) ? provider_id : "fal:flux-pro-fill";
     const provider = findProvider(targetProviderId);
     if (!provider) {
       return jResp({ ok: false, error: `未找到局部换物引擎：${targetProviderId}` }, 400);
@@ -2223,11 +2238,34 @@ export async function onRequest(context) {
     if (!hasEnvKey(env, provider.secretKey)) {
       return jResp({ ok: false, error: `服务端尚未配置 ${provider.secretKey} 密钥` }, 500);
     }
-    if (!env.ASSETS_BUCKET) {
-      return jResp({ ok: false, error: "当前环境未绑定 R2 存储桶 (ASSETS_BUCKET)，无法持久化涂抹蒙版" }, 500);
-    }
 
-    if (targetProviderId === "fal:flux-pro-fill") {
+    const now = new Date().toISOString();
+    const safeProj = (resolvedProjectId || "PROJ").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const safeShotCode = String(shotRow?.code || baseVar.shot_code || "SHOT").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ts = now.replace(/[-:T.Z]/g, "").slice(0, 14);
+
+    let maskUrl = "";
+    if (supportsMask && hasMaskData) {
+      let maskParsed;
+      try {
+        maskParsed = parseDataUrlBytes(mask_data_url);
+      } catch (e) {
+        return jResp({ ok: false, error: `蒙版 PNG 解码失败：${e.message}` }, 400);
+      }
+      if (maskParsed.contentType !== "image/png") {
+        return jResp({ ok: false, error: `蒙版必须为 PNG 格式（当前为 ${maskParsed.contentType}）` }, 400);
+      }
+      if (!maskParsed.bytes || maskParsed.bytes.byteLength === 0) {
+        return jResp({ ok: false, error: "蒙版 PNG 数据为空" }, 400);
+      }
+      if (maskParsed.bytes.byteLength > 15 * 1024 * 1024) {
+        return jResp({ ok: false, error: "蒙版 PNG 超过 15MB 限制" }, 413);
+      }
+      if (!env.ASSETS_BUCKET) {
+        return jResp({ ok: false, error: "当前环境未绑定 R2 存储桶 (ASSETS_BUCKET)，无法持久化涂抹蒙版" }, 500);
+      }
+
+      // 校验蒙版与底图原始像素尺寸 1:1 匹配（GPT Image 2.6 Edit 与 Flux Pro Fill 均要求蒙版分辨率与底图一致）
       const maskDims = readImageHeaderDimensions(maskParsed.bytes);
       let baseDims = null;
       try {
@@ -2254,43 +2292,63 @@ export async function onRequest(context) {
           400
         );
       }
+
+      const maskKey = `masks/${safeProj}/${safeShotCode}/${ts}_mask.png`;
+      await env.ASSETS_BUCKET.put(maskKey, maskParsed.bytes, {
+        httpMetadata: { contentType: "image/png", cacheControl: "public, max-age=31536000, immutable" },
+      });
+      maskUrl = `${getR2PublicBase(env)}/${maskKey}`;
+
+      await upsertR2IndexRow(env, {
+        r2Key: maskKey,
+        r2Url: maskUrl,
+        sizeBytes: maskParsed.bytes.byteLength,
+        skuId,
+        projectId: resolvedProjectId,
+        shotCode: safeShotCode,
+        assetKind: "mask",
+        displayTitle: `${resolvedProjectId} · ${safeShotCode} 局部换物蒙版`,
+        linkStatus: "linked",
+        notes: `C轨换物蒙版 (${provider.id})`,
+      }).catch(() => {});
     }
-
-    const now = new Date().toISOString();
-    const safeProj = (resolvedProjectId || "PROJ").replace(/[^a-zA-Z0-9._-]/g, "_");
-    const safeShotCode = String(shotRow?.code || baseVar.shot_code || "SHOT").replace(/[^a-zA-Z0-9._-]/g, "_");
-    const ts = now.replace(/[-:T.Z]/g, "").slice(0, 14);
-    const maskKey = `masks/${safeProj}/${safeShotCode}/${ts}_mask.png`;
-
-    await env.ASSETS_BUCKET.put(maskKey, maskParsed.bytes, {
-      httpMetadata: { contentType: "image/png", cacheControl: "public, max-age=31536000, immutable" },
-    });
-    const maskUrl = `${getR2PublicBase(env)}/${maskKey}`;
-
-    await upsertR2IndexRow(env, {
-      r2Key: maskKey,
-      r2Url: maskUrl,
-      sizeBytes: maskParsed.bytes.byteLength,
-      skuId,
-      projectId: resolvedProjectId,
-      shotCode: safeShotCode,
-      assetKind: "mask",
-      displayTitle: `${resolvedProjectId} · ${safeShotCode} 局部换物蒙版`,
-      linkStatus: "linked",
-      notes: "C轨局部涂抹换物蒙版 (SKU Inpaint Mask)",
-    }).catch(() => {});
 
     const skuAnchor =
       skuRow?.prompt_anchor?.trim() ||
-      "WangShu WS-LIP-001 slender 3.93:1 warm ivory porcelain square lipstick tube (#F4EBDE, 20.5x20.5x68.5mm) with 12mm mirror-gold dome finial (total 80.5mm) and champagne-gold (#DEBA76) plum blossom & WANGSHU serif wordmark";
+      "WangShu WS-LIP-001 slender 3.93:1 warm ivory porcelain square lipstick tube (#F4EBDE, 20.5x20.5x68.5mm) with 12mm mirror-gold dome finial (total 80.5mm) and champagne-gold (#DEBA76) plum blossom, single-frame '望舒' seal & WANGSHU serif wordmark";
     const userDirective = String(prompt || "").trim();
     const userHasSpec = userDirective.includes("3.93:1") || userDirective.includes(skuId);
-    const inpaintDirective =
-      provider.id === "fal:flux-pro-fill"
-        ? `Replace ONLY the masked region with the exact WangShu lipstick tube${userHasSpec ? "" : ` (${skuAnchor})`}, seamlessly matching 3200K lighting, skin tone, and finger contact shadows; preserve face, fingers, and background unchanged.`
-        : `Keep the exact person, face, hand posture, wardrobe, and warm 3200K background from image 1; replace ONLY the held lipstick in image 1 with the exact WangShu lipstick product from image 2${userHasSpec ? "" : ` (${skuAnchor})`}, preserving true 80.5mm scale and finger contact shadows.`;
+
+    let rawEditPrompt = "";
+    if (provider.id === "fal:gpt-image-2.6-edit") {
+      if (cleanSkuRefUrl) {
+        const rolePrefix = maskUrl
+          ? `Image 1 is the base photograph to edit (white pixels in the mask indicate the editable region; preserve all black masked pixels identically). Image 2 is the authentic WangShu ${skuId} product reference.`
+          : `Image 1 is the base photograph to edit. Image 2 is the authentic WangShu ${skuId} product reference.`;
+        const preserveSuffix = `Strictly reproduce the exact physical silhouette, proportions, warm ivory porcelain square tube (#F4EBDE), flat 12mm mirror-gold dome finial, champagne-gold plum blossom, single-frame '望舒' seal, and 'WANGSHU' serif wordmark from Image 2, seamlessly matching Image 1's 3200K lighting, depth of field, contact shadows, tabletop reflections, and 35mm film grain.${userHasSpec ? "" : ` (${skuAnchor})`}`;
+        rawEditPrompt = userDirective
+          ? `${rolePrefix} Director edit instruction: ${userDirective} ${preserveSuffix}`
+          : `${rolePrefix} Replace the lipstick product in Image 1 with the authentic product from Image 2. ${preserveSuffix}`;
+      } else {
+        rawEditPrompt = userDirective
+          ? `${userDirective} ${userHasSpec ? "" : skuAnchor}`
+          : `Replace ONLY the lipstick in Image 1 with ${skuAnchor}, matching Image 1's 3200K lighting, contact shadows, and 35mm film grain.`;
+      }
+    } else if (provider.id === "fal:flux-2-pro-edit" || provider.id === "fal:flux-kontext-multi") {
+      const rolePrefix = cleanSkuRefUrl
+        ? `Image 1 is the base scene photograph to edit; Image 2 is the authentic WangShu ${skuId} product reference.`
+        : `Edit Image 1 while preserving composition, lighting, and background.`;
+      const preserveSuffix = `Keep Image 1's framing, warm 3200K lighting, background, and any person/hands faithful; ensure the lipstick strictly matches Image 2's authentic slender warm ivory square case (#F4EBDE), flat mirror-gold dome finial, champagne-gold plum blossom, single-frame '望舒' seal, and 'WANGSHU' serif wordmark, naturally updating contact shadows and tabletop reflections.${userHasSpec ? "" : ` (${skuAnchor})`}`;
+      rawEditPrompt = userDirective
+        ? `${rolePrefix} ${userDirective} ${preserveSuffix}`
+        : `${rolePrefix} Replace the lipstick in Image 1 with the authentic product from Image 2. ${preserveSuffix}`;
+    } else {
+      const fillSuffix = `Replace ONLY the masked region with the exact WangShu lipstick tube${userHasSpec ? "" : ` (${skuAnchor})`}, seamlessly matching 3200K lighting, surface shadows, and 35mm film grain; preserve unmasked regions unchanged.`;
+      rawEditPrompt = userDirective ? `${userDirective} ${fillSuffix}` : fillSuffix;
+    }
+
     const compiledPrompt = compileCreativePrompt({
-      rawPrompt: userDirective ? `${userDirective} ${inpaintDirective}` : inpaintDirective,
+      rawPrompt: rawEditPrompt,
       modelCode,
       skuRow,
       includeProduct: true,
@@ -2301,28 +2359,46 @@ export async function onRequest(context) {
     const webhookUrl = await makeWebhookUrl(url, env, jobId);
     const parsedSeed = parseOptionalSeed(seed);
     const estCost = Number(estimateJobCostUsd(provider.id, { count: 1 }) || 0);
-    const cleanSkuRefUrl = String(sku_ref_url || "").trim();
     const aspectRatio = baseVar.aspect_ratio || shotRow?.aspect_ratio || proj?.aspect_ratio || "9:16";
 
-    const kontextRefUrls = [baseVar.r2_url, cleanSkuRefUrl].filter(Boolean);
-    const sub =
-      provider.id === "fal:flux-pro-fill"
-        ? await provider.submit(env, {
-            prompt: compiledPrompt,
-            imageUrl: baseVar.r2_url,
-            maskUrl,
-            seed: parsedSeed,
-            webhookUrl,
-          })
-        : await provider.submit(env, {
-            prompt: compiledPrompt,
-            imageUrls: kontextRefUrls,
-            aspectRatio,
-            seed: parsedSeed,
-            webhookUrl,
-          });
+    const refImageUrls = [baseVar.r2_url, cleanSkuRefUrl].filter(Boolean);
+    let sub;
+    if (provider.id === "fal:gpt-image-2.6-edit") {
+      sub = await provider.submit(env, {
+        prompt: compiledPrompt,
+        imageUrls: refImageUrls,
+        maskUrl,
+        preserveBaseSize: true,
+        aspectRatio,
+        webhookUrl,
+      });
+    } else if (provider.id === "fal:flux-2-pro-edit") {
+      sub = await provider.submit(env, {
+        prompt: compiledPrompt,
+        imageUrls: refImageUrls,
+        preserveBaseSize: true,
+        aspectRatio,
+        seed: parsedSeed,
+        webhookUrl,
+      });
+    } else if (provider.id === "fal:flux-pro-fill") {
+      sub = await provider.submit(env, {
+        prompt: compiledPrompt,
+        imageUrl: baseVar.r2_url,
+        maskUrl,
+        seed: parsedSeed,
+        webhookUrl,
+      });
+    } else {
+      sub = await provider.submit(env, {
+        prompt: compiledPrompt,
+        imageUrls: refImageUrls,
+        aspectRatio,
+        seed: parsedSeed,
+        webhookUrl,
+      });
+    }
 
-    const refUrls = provider.id === "fal:flux-pro-fill" ? [baseVar.r2_url, cleanSkuRefUrl, maskUrl].filter(Boolean) : kontextRefUrls;
     const jobParams = {
       sku_id: skuId,
       inpaint_mode: true,
@@ -2330,12 +2406,12 @@ export async function onRequest(context) {
       base_variant_r2_url: baseVar.r2_url,
       mask_r2_url: maskUrl,
       sku_ref_url: cleanSkuRefUrl,
-      ref_urls: refUrls,
+      ref_urls: refImageUrls,
       aspect_ratio: aspectRatio,
       frame_role: baseVar.frame_role === "end" ? "end" : "start",
       auto_lock: Boolean(auto_lock),
       seed: parsedSeed,
-      tweak_note: "C轨局部涂抹换物 (SKU Inpaint)",
+      tweak_note: maskUrl ? `C轨局部换物 (${provider.id})` : `C轨真品参考精修 (${provider.id})`,
     };
 
     await env.DB.prepare(

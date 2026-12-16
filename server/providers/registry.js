@@ -217,6 +217,39 @@ export function normalizeFluxKontextAspectRatio(rawRatio, fallback = "9:16") {
 }
 
 /**
+ * 归一化 GPT Image 2.6 Edit / FLUX.2 Pro Edit 的 image_size 枚举：
+ * 支持 auto / square_hd / square / portrait_4_3 / portrait_16_9 / landscape_4_3 / landscape_16_9
+ */
+export function normalizeEditImageSize(rawRatio, fallback = "auto") {
+  const s = String(rawRatio || "").trim().toLowerCase();
+  if (!s || s === "原图比例" || s === "auto") return "auto";
+  if (
+    [
+      "square_hd",
+      "square",
+      "portrait_4_3",
+      "portrait_16_9",
+      "landscape_4_3",
+      "landscape_16_9",
+    ].includes(s)
+  ) {
+    return s;
+  }
+  const map = {
+    "9:16": "portrait_16_9",
+    "2:3": "portrait_4_3",
+    "3:4": "portrait_4_3",
+    "4:5": "portrait_4_3",
+    "1:1": "square_hd",
+    "16:9": "landscape_16_9",
+    "4:3": "landscape_4_3",
+    "5:4": "landscape_4_3",
+    "3:2": "landscape_4_3",
+  };
+  return map[s] || fallback || "auto";
+}
+
+/**
  * 完整解析 fal.ai Webhook / Queue 失败载荷中的 detail（不再吞掉 payload.detail 只留裸 status code）
  */
 export function formatFalErrorMessage(errObj, payloadObj = null) {
@@ -457,15 +490,93 @@ export const PROVIDERS = [
     },
   },
   {
-    id: "fal:flux-pro-fill",
-    legacyAliases: ["fal-ai/flux-pro/v1/fill"],
-    name: "Flux Pro Fill（C 轨局部蒙版换物精修）",
+    id: "fal:gpt-image-2.6-edit",
+    legacyAliases: ["openai/gpt-image-2.6/flare/edit", "openai/gpt-image-2/edit", "fal:gpt-image-2-edit"],
+    name: "GPT Image 2.6 Edit（真品 SKU 参考图 + 局部蒙版 · 推荐）",
     vendor: "fal.ai",
     capability: "image.inpaint",
     mediaOutput: "image",
     secretKey: "FAL_KEY",
-    badge: "局部换物",
-    description: "基于涂抹蒙版精准替换局部区域为望舒真品 SKU，严格锁定人物五官、手部姿态与 3200K 暖洞石光影不变。",
+    badge: "真品换物旗舰",
+    description:
+      "同时读取原底图 + 望舒真实 SKU 参考图 + 局部黑白蒙版（白区编辑 / 黑区像素锁死），原生支持中文修图指令与「望舒 / WANGSHU」精准印刷字标还原。",
+    supportedRatios: ["原图比例", "9:16", "3:4", "1:1", "16:9", "4:3"],
+    maxRefImages: 16,
+    pricing: { unit: "image", usd: 0.16 },
+    async submit(env, input) {
+      const urls = (input.imageUrls || []).filter(Boolean);
+      if (urls.length === 0 && input.imageUrl) urls.push(input.imageUrl);
+      if (urls.length === 0) throw new Error("GPT Image 2.6 Edit 需提供至少 1 张底图/参考图 URL");
+      const maskUrl = String(input.maskUrl || "").trim();
+      const imageSize = input.preserveBaseSize ? "auto" : normalizeEditImageSize(input.aspectRatio, "auto");
+      return submitFalQueue(
+        env,
+        "openai/gpt-image-2.6/flare/edit",
+        {
+          prompt: input.prompt,
+          image_urls: urls.slice(0, 16),
+          ...(maskUrl ? { mask_url: maskUrl } : {}),
+          image_size: imageSize,
+          quality: input.quality || "high",
+          reasoning_effort: input.reasoningEffort || "high",
+          output_format: "png",
+          enable_safety_checker: true,
+        },
+        input.webhookUrl
+      );
+    },
+    async poll(env, job) {
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
+    },
+  },
+  {
+    id: "fal:flux-2-pro-edit",
+    legacyAliases: ["fal-ai/flux-2-pro/edit"],
+    name: "FLUX.2 Pro Edit（多图真品融合 / 缩比改光影）",
+    vendor: "fal.ai",
+    capability: "image.multi_ref",
+    mediaOutput: "image",
+    secretKey: "FAL_KEY",
+    badge: "多图融合",
+    description:
+      "Black Forest Labs 新一代多图参考编辑引擎，无需硬蒙版即可按真品 SKU 图整体缩比、重算桌面倒影/接触阴影并保持 3200K 光影连贯。",
+    supportedRatios: ["原图比例", "9:16", "3:4", "1:1", "16:9", "4:3"],
+    maxRefImages: 8,
+    pricing: { unit: "image", usd: 0.05 },
+    async submit(env, input) {
+      const urls = (input.imageUrls || []).filter(Boolean);
+      if (urls.length === 0 && input.imageUrl) urls.push(input.imageUrl);
+      if (urls.length === 0) throw new Error("FLUX.2 Pro Edit 需提供至少 1 张参考图 URL");
+      const imageSize = input.preserveBaseSize ? "auto" : normalizeEditImageSize(input.aspectRatio, "auto");
+      return submitFalQueue(
+        env,
+        "fal-ai/flux-2-pro/edit",
+        {
+          prompt: input.prompt,
+          image_urls: urls.slice(0, 8),
+          image_size: imageSize,
+          output_format: "png",
+          safety_tolerance: "5",
+          ...buildOptionalSeedObj(input),
+        },
+        input.webhookUrl
+      );
+    },
+    async poll(env, job) {
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
+    },
+  },
+  {
+    id: "fal:flux-pro-fill",
+    legacyAliases: ["fal-ai/flux-pro/v1/fill"],
+    name: "Flux Pro Fill（仅纯文字补洞 · 不看 SKU 图）",
+    vendor: "fal.ai",
+    capability: "image.inpaint",
+    mediaOutput: "image",
+    secretKey: "FAL_KEY",
+    badge: "纯文字补洞",
+    description:
+      "纯文字驱动的局部蒙版填充（不支持传入 SKU 参考图），仅建议用于消除背景杂物或微小瑕疵，不推荐用于替换定制包材产品。",
     supportedRatios: ["原图比例"],
     maxRefImages: 1,
     pricing: { unit: "image", usd: 0.05 },

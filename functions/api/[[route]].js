@@ -102,6 +102,9 @@ function extractUrlsFromV4Refs(elements = [], frameImages = []) {
         if (el.image_url) urls.push(el.image_url);
         if (el.r2_url) urls.push(el.r2_url);
         if (el.url) urls.push(el.url);
+        if (Array.isArray(el.urls)) {
+          for (const u of el.urls) if (u) urls.push(u);
+        }
         if (Array.isArray(el.reference_image_urls)) {
           for (const ru of el.reference_image_urls) if (ru) urls.push(ru);
         }
@@ -522,6 +525,8 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
   let varId = current.result_variant_id || "";
   let assignedRole = current.take_role || "candidate";
 
+  let resolvedSourceUpscaleJobId = String(params.source_upscale_job_id || "").trim();
+
   if (isImage && r2Url) {
     varId = `var_${crypto.randomUUID().slice(0, 10)}`;
     let nextVer = 1;
@@ -643,17 +648,28 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
       }
     }
   } else if (isVideo && r2Url) {
-    const isUpscaleJob = current.job_type === "video_upscale" || Boolean(params.source_upscale_job_id);
+    const isUpscaleJob = current.job_type === "video_upscale" || Boolean(resolvedSourceUpscaleJobId);
     if (isUpscaleJob) {
       assignedRole = "candidate";
-      if (params.source_upscale_job_id && qcStatus !== "black_frame") {
+      if (!resolvedSourceUpscaleJobId && current.job_type === "video_upscale" && params.source_video_url) {
+        const fallbackSrc = await env.DB.prepare(
+          "SELECT id FROM jobs WHERE project_id = ? AND output_r2_url = ? AND job_type != 'video_upscale' ORDER BY created_at DESC LIMIT 1"
+        )
+          .bind(current.project_id, params.source_video_url)
+          .first()
+          .catch(() => null);
+        if (fallbackSrc?.id) {
+          resolvedSourceUpscaleJobId = String(fallbackSrc.id).trim();
+        }
+      }
+      if (resolvedSourceUpscaleJobId && qcStatus !== "black_frame") {
         await env.DB.prepare("UPDATE jobs SET upscaled_r2_url=?, updated_at=? WHERE id=?")
-          .bind(r2Url, now, params.source_upscale_job_id)
+          .bind(r2Url, now, resolvedSourceUpscaleJobId)
           .run()
           .catch(() => {});
 
         const srcNode = await env.DB.prepare("SELECT * FROM canvas_nodes WHERE project_id=? AND ref_id=? LIMIT 1")
-          .bind(current.project_id, params.source_upscale_job_id)
+          .bind(current.project_id, resolvedSourceUpscaleJobId)
           .first()
           .catch(() => null);
         if (srcNode) {
@@ -744,13 +760,13 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
       ? Math.max(0.1, Number(((Date.now() - Date.parse(current.created_at)) / 1000).toFixed(1)))
       : null;
   const readyActor = current.created_by || "ai-director";
-  const isUpscaleDone = (current.job_type === "video_upscale" || Boolean(params.source_upscale_job_id)) && isVideo;
+  const isUpscaleDone = (current.job_type === "video_upscale" || Boolean(resolvedSourceUpscaleJobId)) && isVideo;
   const readyActionType = isImage ? "image_ready" : isUpscaleDone ? "video_upscaled" : "video_ready";
   const readyTargetType = isImage ? "variant" : "job";
   const readyTargetId = isImage
     ? varId || current.id
-    : isUpscaleDone && params.source_upscale_job_id
-      ? params.source_upscale_job_id
+    : isUpscaleDone && resolvedSourceUpscaleJobId
+      ? resolvedSourceUpscaleJobId
       : current.id;
   const readyNodeId = isImage
     ? varId
@@ -776,7 +792,7 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
       node_id: readyNodeId,
       parent_variant_id: current.source_variant_id || "",
       job_id: current.id,
-      source_upscale_job_id: params.source_upscale_job_id || "",
+      source_upscale_job_id: resolvedSourceUpscaleJobId || "",
       target_resolution: params.target_resolution || "",
       variant_id: varId || "",
       r2_url: r2Url,
@@ -5533,6 +5549,10 @@ export async function onRequest(context) {
     const sourceParams = safeJsonParse(sourceJob.params_json, {});
     const proj = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(sourceJob.project_id).first().catch(() => null);
     const skuId = sourceParams.sku_id || proj?.sku_id || "WS-LIP-001";
+    const rawModelCode = reqBody.model_code || sourceParams.model_code || proj?.model_id || "EU-03";
+    const modelCheck = checkModelCode(rawModelCode);
+    if (!modelCheck.ok) return jResp({ ok: false, error: modelCheck.error }, 400);
+    const modelCode = modelCheck.code;
 
     let firstImageUrl = String(sourceParams.first_image_url || sourceParams.ref_urls?.[0] || "").trim();
     if (!firstImageUrl && sourceJob.source_variant_id) {
@@ -5548,6 +5568,8 @@ export async function onRequest(context) {
     ];
     const cappedRefs = provider.maxRefImages > 0 ? inheritedRefs.slice(0, provider.maxRefImages) : [];
     const inheritedEndImage = provider.supportsEndFrame ? String(sourceParams.end_image_url || "").trim() : "";
+    const inheritedSourceVideo = String(sourceParams.source_video_url || "").trim();
+    const inheritedPerfVideo = String(sourceParams.performance_video_url || "").trim();
     const inheritedElements = Array.isArray(sourceParams.elements) ? sourceParams.elements.filter(Boolean) : [];
     const inheritedFrameImages = Array.isArray(sourceParams.frame_images) ? sourceParams.frame_images.filter(Boolean) : [];
     const inheritedMultiPrompt = Array.isArray(sourceParams.multi_prompt) ? sourceParams.multi_prompt.filter(Boolean) : [];
@@ -5560,7 +5582,42 @@ export async function onRequest(context) {
       sourceJob.camera_control_json || sourceParams.camera_control || null
     );
     const inheritedSeed = parseOptionalSeed(sourceJob.seed ?? sourceParams.seed);
-    const resolvedDuration = Number(duration || sourceParams.duration || 5);
+
+    const eliminatedUrlHit = checkEliminatedUrls(
+      [
+        ...inheritedRefs,
+        inheritedEndImage,
+        inheritedSourceVideo,
+        inheritedPerfVideo,
+        ...extractUrlsFromV4Refs(inheritedElements, inheritedFrameImages),
+      ].filter(Boolean)
+    );
+    if (eliminatedUrlHit) {
+      return jResp({ ok: false, error: `旗舰升级输入参考包含已淘汰模特 ${eliminatedUrlHit}，望舒严禁使用` }, 400);
+    }
+
+    const multiPromptCombined = inheritedMultiPrompt
+      .map((mp) => (typeof mp === "string" ? mp : String(mp?.prompt || "")))
+      .filter(Boolean)
+      .join(" ");
+    const ciIssues = evaluateBrandCi("旗舰升级视频提示词", `${sourceJob.prompt || ""} ${multiPromptCombined}`.trim(), false);
+    if (ciIssues.length > 0) {
+      return jResp({ ok: false, error: `提示词触发望舒品牌红线拦截：${ciIssues.join("；")}` }, 422);
+    }
+
+    const effectivePrompt = enforceEu03VideoPrompt(sourceJob.prompt || "", modelCode);
+
+    const rawDuration = Number(duration ?? sourceParams.duration ?? 5) || 5;
+    let resolvedDuration = rawDuration;
+    if (Array.isArray(provider.supportedDurations) && provider.supportedDurations.length > 0) {
+      const legalDurs = provider.supportedDurations.map(Number).filter(Number.isFinite);
+      if (legalDurs.length > 0) {
+        resolvedDuration = legalDurs.reduce((best, cand) =>
+          Math.abs(cand - rawDuration) < Math.abs(best - rawDuration) ? cand : best
+        );
+      }
+    }
+
     const resolvedRatio = sourceParams.ratio || sourceParams.aspect_ratio || proj?.aspect_ratio || "9:16";
     const resolvedGenerateAudio =
       provider.id === "fal:seedance-2.5"
@@ -5576,15 +5633,15 @@ export async function onRequest(context) {
     );
 
     const sub = await provider.submit(env, {
-      prompt: sourceJob.prompt || "",
+      prompt: effectivePrompt,
       negativePrompt: inheritedNegPrompt,
       cfgScale: inheritedCfgScale,
       cameraControl: inheritedCameraObj,
       imageUrl: firstImageUrl,
       imageUrls: cappedRefs,
       endImageUrl: inheritedEndImage,
-      sourceVideoUrl: sourceParams.source_video_url || "",
-      performanceVideoUrl: sourceParams.performance_video_url || "",
+      sourceVideoUrl: inheritedSourceVideo,
+      performanceVideoUrl: inheritedPerfVideo,
       elements: inheritedElements,
       multiPrompt: inheritedMultiPrompt,
       frameImages: inheritedFrameImages,
@@ -5603,6 +5660,7 @@ export async function onRequest(context) {
     const newParams = {
       ...sourceParams,
       sku_id: skuId,
+      model_code: modelCode,
       duration: resolvedDuration,
       ratio: resolvedRatio,
       aspect_ratio: resolvedRatio,
@@ -5641,7 +5699,7 @@ export async function onRequest(context) {
         sub.externalId || "",
         sub.statusUrl || "",
         sub.responseUrl || "",
-        sourceJob.prompt || "",
+        effectivePrompt,
         JSON.stringify(newParams),
         inheritedSeed,
         estCost,
@@ -5678,6 +5736,7 @@ export async function onRequest(context) {
       ok: true,
       job_id: newJobId,
       model: provider.id,
+      duration: resolvedDuration,
       estimated_cost_usd: estCost,
       hero_parent_job_id: sourceJob.id,
     });
@@ -5720,13 +5779,17 @@ export async function onRequest(context) {
 
     for (const srcId of jobIds) {
       const srcJob = await env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(srcId).first();
-      if (!srcJob || !srcJob.output_r2_url) {
+      const resolvedSrcJobId = String(srcJob?.id || "").trim();
+      if (!srcJob || !resolvedSrcJobId || !srcJob.output_r2_url) {
         skipped.push({ job_id: srcId, reason: "未找到任务或尚无有效视频 output_r2_url" });
         continue;
       }
 
       const pauseBlock = await checkAiPausedGuard(env, srcJob.project_id, isAi, corsHeaders);
-      if (pauseBlock) return pauseBlock;
+      if (pauseBlock) {
+        skipped.push({ job_id: srcId, reason: "ai_paused" });
+        continue;
+      }
 
       const srcParams = safeJsonParse(srcJob.params_json, {});
       const upscaleJobId = `job_${crypto.randomUUID().slice(0, 10)}`;
@@ -5743,7 +5806,7 @@ export async function onRequest(context) {
 
       const upscaleParams = {
         sku_id: srcParams.sku_id || "WS-LIP-001",
-        source_upscale_job_id: srcJob.id,
+        source_upscale_job_id: resolvedSrcJobId,
         source_video_url: srcJob.output_r2_url,
         target_resolution: targetResolution,
         seed: srcSeed,
@@ -5766,7 +5829,7 @@ export async function onRequest(context) {
           sub.externalId || "",
           sub.statusUrl || "",
           sub.responseUrl || "",
-          `SeedVR2 ${targetResolution} 超分母带 (${srcJob.shot_code || srcJob.id})`,
+          `SeedVR2 ${targetResolution} 超分母带 (${srcJob.shot_code || resolvedSrcJobId})`,
           JSON.stringify(upscaleParams),
           srcSeed,
           estCost,
@@ -5782,11 +5845,11 @@ export async function onRequest(context) {
         actor,
         actionType: "video_upscale_submit",
         targetType: "job",
-        targetId: srcJob.id,
-        summary: `[${actor}] 提交 ${srcJob.shot_code || srcJob.id} SeedVR2 ${targetResolution} 视频超分任务`,
+        targetId: resolvedSrcJobId,
+        summary: `[${actor}] 提交 ${srcJob.shot_code || resolvedSrcJobId} SeedVR2 ${targetResolution} 视频超分任务`,
         detail: {
           job_id: upscaleJobId,
-          source_upscale_job_id: srcJob.id,
+          source_upscale_job_id: resolvedSrcJobId,
           target_resolution: targetResolution,
           model: upscaler.id,
           estimated_cost_usd: estCost,
@@ -5796,11 +5859,25 @@ export async function onRequest(context) {
 
       submitted.push({
         job_id: upscaleJobId,
-        source_job_id: srcJob.id,
+        source_job_id: resolvedSrcJobId,
         shot_code: srcJob.shot_code || "",
         target_resolution: targetResolution,
         estimated_cost_usd: estCost,
       });
+    }
+
+    if (submitted.length === 0 && skipped.length > 0 && skipped.every((s) => s.reason === "ai_paused")) {
+      return jResp(
+        {
+          ok: false,
+          code: "AI_PAUSED",
+          error: "主理人已开启人工接管，请等待恢复",
+          submitted_count: 0,
+          jobs: [],
+          skipped,
+        },
+        409
+      );
     }
 
     return jResp({
@@ -6361,6 +6438,23 @@ export async function onRequest(context) {
 
     if (body.room_tone_r2_url !== undefined) {
       const rtUrl = String(body.room_tone_r2_url || "").trim();
+      if (rtUrl) {
+        const r2PubBase = getR2PublicBase(env);
+        const isAllowedRtUrl =
+          rtUrl.startsWith(`${r2PubBase}/`) ||
+          rtUrl === "/api/r2/proxy" ||
+          rtUrl.startsWith("/api/r2/proxy?") ||
+          rtUrl.startsWith("/api/r2/proxy/");
+        if (!isAllowedRtUrl) {
+          return jResp(
+            {
+              ok: false,
+              error: `room_tone_r2_url 仅允许使用本项目 R2 公共域名 (${r2PubBase}/...) 或 /api/r2/proxy 路径`,
+            },
+            400
+          );
+        }
+      }
       setClauses.push("room_tone_r2_url=?");
       bindVals.push(rtUrl);
       updatedFields.push(rtUrl ? "RoomTone音轨" : "清空RoomTone");

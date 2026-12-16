@@ -4939,6 +4939,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         onSaved: async ({ trimIn, trimOut }) => {
           node.config.trim_in_sec = trimIn;
           node.config.trim_out_sec = trimOut;
+          gs.dirtyNodeIds.add(node.id);
           gs.unsaved = true;
           await persistGraph(activeProj, gs, true, hostEl);
           rerender();
@@ -4955,6 +4956,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         liveInfo.entity.shot_id = sid;
         liveInfo.entity.shot_code = sh?.code || "LIVE";
       }
+      gs.dirtyNodeIds.add(node.id);
       gs.unsaved = true;
       await persistGraph(activeProj, gs, true, hostEl);
       rerender();
@@ -5067,6 +5069,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         onSaved: async ({ trimIn, trimOut }) => {
           node.config.trim_in_sec = trimIn;
           node.config.trim_out_sec = trimOut;
+          gs.dirtyNodeIds.add(node.id);
           gs.unsaved = true;
           await persistGraph(activeProj, gs, true, hostEl);
           rerender();
@@ -5370,6 +5373,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
 
     hostEl.querySelector("#ngVidShotSelect")?.addEventListener("change", (e) => {
       node.config.shot_id = e.target.value;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
       if (node.config.multi_shot) rerender();
     });
 
@@ -5382,6 +5387,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
 
     hostEl.querySelector("#ngVidDurSelect")?.addEventListener("change", (e) => {
       node.config.duration = Number(e.target.value) || 5;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
       updateLiveCostUi();
       if (node.config.shootout || node.config.multi_shot) rerender();
     });
@@ -5395,6 +5402,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
     hostEl.querySelector("#ngVidSeedInput")?.addEventListener("input", (e) => {
       const val = e.target.value.trim();
       node.config.seed = val === "" ? null : Number(val);
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
     });
 
     hostEl.querySelector("#ngAppendPresetBtn")?.addEventListener("click", () => {
@@ -5418,6 +5427,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         latestJobWithSeed?.seed ??
         Math.floor(100000 + Math.random() * 899999);
       node.config.seed = Number(foundSeed);
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
       const inp = hostEl.querySelector("#ngVidSeedInput");
       if (inp) inp.value = String(foundSeed);
       showToast(`已填入可复现 Seed: ${foundSeed}`, "success");
@@ -5425,11 +5436,15 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
 
     hostEl.querySelector("#ngShootoutToggle")?.addEventListener("change", (e) => {
       node.config.shootout = Boolean(e.target.checked);
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
       rerender();
     });
 
     hostEl.querySelector("#ngShootoutModelSelect")?.addEventListener("change", (e) => {
       node.config.shootout_model = e.target.value;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
       rerender();
     });
 
@@ -5505,7 +5520,20 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         shootMode === "i2v" || shootMode === "flf"
           ? allProjElements.filter((el) => prompt.includes(el.tag))
           : [];
-      const elementsPayload = matchedElements.length > 0 ? matchedElements : undefined;
+      const mappedElements = matchedElements
+        .map((el) => {
+          const validUrls = (Array.isArray(el.urls) ? el.urls : []).filter(isRenderableRefUrl);
+          if (validUrls.length === 0) return null;
+          return {
+            tag: el.tag,
+            label: el.label,
+            urls: validUrls,
+            frontal_image_url: validUrls[0],
+            reference_image_urls: validUrls.slice(1, 4),
+          };
+        })
+        .filter(Boolean);
+      const elementsPayload = mappedElements.length > 0 ? mappedElements : undefined;
 
       const isMultiShot =
         model === "fal:kling-o3-pro" &&
@@ -5544,6 +5572,22 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       const maxRefs = getProviderMaxRefImages(model, 4);
       const skuRefUrls = [...new Set(rawRefUrls)];
       const imageUrls = [...new Set([firstUrl, ...skuRefUrls].filter(Boolean))].slice(0, maxRefs);
+
+      if (
+        (shootMode === "aleph" || model === "runway:aleph2") &&
+        validFrameImages.length === 0 &&
+        imageUrls.length === 0
+      ) {
+        const proceedWithoutKeyframes = await openStudioConfirm({
+          title: "⚠ Runway Aleph 2.0 未绑定参考关键帧",
+          message:
+            "Runway Aleph 2.0 官方要求至少提供 1 张参考关键帧（可在上方 5 帧 QA 抽检条点击「+ 钉入参考帧」，或从 SKU/场景母版连线接入参考图）。\n当前未检测到任何已钉入参考帧或连线参考图，直接提交可能无法准确换景或被接口拒绝。\n\n建议先取消并钉入参考帧，是否仍要忽略提醒继续提交？",
+          confirmText: "忽略提醒继续提交",
+          cancelText: "取消并先钉入参考帧",
+          tone: "crimson",
+        });
+        if (!proceedWithoutKeyframes) return;
+      }
 
       const cost1 = estimateModelCostUsd(model, duration);
       const cost2 = shootout ? estimateModelCostUsd(secondModel, duration) : 0;
@@ -5592,6 +5636,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
 
       if (!state.cloudMode) {
         node.config = { ...node.config, ...savedV4Config };
+        gs.dirtyNodeIds.delete(node.id);
+        if (gs.dirtyNodeIds.size === 0) gs.unsaved = false;
         saveLocalDemoStore();
         showToast(
           `静态演示模式：已按「${modeDef.label}」汇总参数（${model}），连接 Cloudflare Functions 后即可真实调用云端队列`,
@@ -5686,6 +5732,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
           status: "QUEUED",
           job_ids: mergedJobIds,
         };
+        gs.dirtyNodeIds.delete(node.id);
         await persistGraph(activeProj, gs, true, hostEl);
 
         showToast(
@@ -5710,6 +5757,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
   if (node.node_type === "audio_clip") {
     hostEl.querySelector("#ngAudioEngineSelect")?.addEventListener("change", (e) => {
       node.config.engine = e.target.value;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
       rerender();
     });
     hostEl.querySelector("#ngAudioTextInput")?.addEventListener("input", (e) => {
@@ -5719,6 +5768,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
     });
     hostEl.querySelector("#ngAudioDurInput")?.addEventListener("change", (e) => {
       node.config.duration = Number(e.target.value) || 4;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
     });
     hostEl.querySelectorAll("[data-ng-audio-sample]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -5754,6 +5805,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       if (!okAudio) return;
 
       if (!state.cloudMode) {
+        gs.dirtyNodeIds.delete(node.id);
+        if (gs.dirtyNodeIds.size === 0) gs.unsaved = false;
         return showToast("静态演示模式：连接 Cloudflare Functions 后可调用 ElevenLabs 直存 R2", "info");
       }
 
@@ -5790,6 +5843,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
           status: "SUCCEEDED",
           job_ids: mergedJobIds,
         };
+        gs.dirtyNodeIds.delete(node.id);
         await persistGraph(activeProj, gs, true, hostEl);
         showToast("音频已生成归档 R2，并挂载至 FCP 音轨", "success");
         await refreshWorkspace(activeProj.id);
@@ -5945,12 +5999,16 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         if (box) {
           box.value = btn.dataset.ngEndposePreset || "";
           node.config.derive_end_pose = box.value;
+          gs.dirtyNodeIds.add(node.id);
+          gs.unsaved = true;
         }
       });
     });
 
     hostEl.querySelector("#ngDeriveEndPoseInput")?.addEventListener("input", (e) => {
       node.config.derive_end_pose = e.target.value;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
     });
 
     hostEl.querySelector("#ngDeriveEndFrameBtn")?.addEventListener("click", async () => {
@@ -6016,6 +6074,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
           has_end_frame: true,
           derive_end_pose: endPose,
         };
+        gs.dirtyNodeIds.delete(node.id);
+        if (gs.dirtyNodeIds.size === 0) gs.unsaved = false;
         saveLocalDemoStore();
         showToast(`演示模式：已基于首帧衍生尾帧 v${nextVer}，点击「★ 锁定尾帧」即可自动连线 FLF！`, "success");
         rerender();
@@ -6035,6 +6095,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
           count: 1,
         });
         node.config.derive_end_pose = endPose;
+        gs.dirtyNodeIds.delete(node.id);
         await persistGraph(activeProj, gs, true, hostEl);
         showToast("已提交 Flux Kontext 尾帧衍生任务，出图后将自动填入本镜尾帧槽位", "success");
         await refreshWorkspace(activeProj.id);
@@ -6050,21 +6111,29 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
 
     hostEl.querySelector("#ngMasterEngineSelect")?.addEventListener("change", (e) => {
       node.config.gen_engine = e.target.value;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
       rerender();
     });
 
     hostEl.querySelector("#ngMasterCountSelect")?.addEventListener("change", (e) => {
       node.config.gen_count = Number(e.target.value) || 1;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
       rerender();
     });
 
     hostEl.querySelector("#ngMasterSeedInput")?.addEventListener("input", (e) => {
       const v = e.target.value.trim();
       node.config.seed = v === "" ? null : Number(v);
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
     });
 
     hostEl.querySelector("#ngMasterShootoutToggle")?.addEventListener("change", (e) => {
       node.config.img_shootout = Boolean(e.target.checked);
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
       rerender();
     });
 
@@ -6137,6 +6206,8 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       };
 
       if (!state.cloudMode) {
+        gs.dirtyNodeIds.delete(node.id);
+        if (gs.dirtyNodeIds.size === 0) gs.unsaved = false;
         showToast(`静态演示模式：已按 ${imgEngine} 汇聚 ${imageUrls.length} 张参考图，连接云端后即可直出 R2`, "info");
         return;
       }
@@ -6162,6 +6233,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
           aspect_ratio: activeProj.aspect_ratio || "9:16",
           include_product: hasSkuEdge,
         });
+        gs.dirtyNodeIds.delete(node.id);
         await persistGraph(activeProj, gs, true, hostEl);
         showToast(
           shootout
@@ -6358,6 +6430,11 @@ export function applyLiveGraphSnapshot(activeProj, srvNodes, srvEdges, srvRevisi
           "selected_urls",
           "shoot_mode",
           "engine",
+          "shot_id",
+          "duration",
+          "seed",
+          "shootout",
+          "shootout_model",
           "camera_control",
           "cfg_scale",
           "negative_prompt",
@@ -6366,6 +6443,10 @@ export function applyLiveGraphSnapshot(activeProj, srvNodes, srvEdges, srvRevisi
           "aleph_source_video_url",
           "multi_shot",
           "generate_audio",
+          "derive_end_pose",
+          "gen_engine",
+          "gen_count",
+          "img_shootout",
           "_advOpen",
         ];
         const mergedCfg = { ...(n.config || {}) };

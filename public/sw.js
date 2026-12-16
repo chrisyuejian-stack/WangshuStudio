@@ -1,4 +1,4 @@
-const CACHE_NAME = "wangshu-studio-pwa-v4.0";
+const CACHE_NAME = "wangshu-studio-pwa-v4.0.1";
 const SHELL_ASSETS = [
   "/",
   "/index.html",

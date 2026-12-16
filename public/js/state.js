@@ -66,6 +66,7 @@ export const state = {
   showComparePanel: false,
   selectedAudioJobId: "",
   batchDraftPrompts: {},
+  prepScriptDraftMap: {},
 
   // Live 实时导演监视器 & 人工介入优先权状态
   liveMonitorEnabled: true,
@@ -691,6 +692,13 @@ export function isUserEditingOrModalOpen() {
     if (!active.closest(".topbar")) return true;
   }
   if (state.uiPrefs.batchGenOpen || state.uiPrefs.scriptPanelOpen) return true;
+  if (
+    state.uiPrefs?.graphInspectorOpen &&
+    (state.graphState?.unsaved || (state.graphState?.dirtyNodeIds?.size || 0) > 0)
+  ) {
+    return true;
+  }
+  if (Object.keys(state.prepScriptDraftMap || {}).length > 0) return true;
   const hasDraft = Object.values(state.batchDraftPrompts || {}).some((v) => String(v || "").trim().length > 0);
   if (hasDraft) return true;
   return false;

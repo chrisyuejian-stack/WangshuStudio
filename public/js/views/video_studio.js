@@ -533,6 +533,12 @@ function renderPrepStageHtml(activeProj, projShots) {
   const elements = getProjectElementsState(activeProj);
   const pools = getElementCandidatePools(activeProj);
   const totalSec = projShots.reduce((acc, s) => acc + Number(s.edit_duration || 3.2), 0);
+  const hasScriptDraft = Boolean(
+    state.prepScriptDraftMap && Object.prototype.hasOwnProperty.call(state.prepScriptDraftMap, activeProj.id)
+  );
+  const prepScriptValue = hasScriptDraft
+    ? state.prepScriptDraftMap[activeProj.id]
+    : (activeProj.script_body ?? "");
 
   return `
     <div class="ws-prep-grid">
@@ -549,9 +555,12 @@ function renderPrepStageHtml(activeProj, projShots) {
                 <span class="ws-badge ws-badge-gold">共 ${projShots.length} 镜 · 约 ${totalSec.toFixed(1)}s</span>
               </div>
             </div>
-            <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" id="savePrepScriptBtn">保存脚本正文</button>
+            <div class="flex-row" style="gap:6px;">
+              <span id="prepScriptDraftBadge" class="ws-badge ws-badge-warn ${hasScriptDraft ? "" : "hidden"}" style="font-size:10.5px;">未保存草稿</span>
+              <button type="button" class="ws-btn ws-btn-sm ws-btn-surface" id="savePrepScriptBtn">保存脚本正文</button>
+            </div>
           </div>
-          <textarea id="prepScriptTextarea" rows="4" class="ws-textarea" placeholder="输入望舒微电影/广告结构化脚本、光影色温（3200K 暖洞石）与镜号流转...">${escHtml(activeProj.script_body || "")}</textarea>
+          <textarea id="prepScriptTextarea" rows="4" class="ws-textarea" placeholder="输入望舒微电影/广告结构化脚本、光影色温（3200K 暖洞石）与镜号流转...">${escHtml(prepScriptValue)}</textarea>
         </div>
 
         <div class="ws-panel stack-sm">
@@ -1735,6 +1744,18 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, projJobs, s
 
   // ==================== Stage ① 筹备事件 ====================
 
+  document.getElementById("prepScriptTextarea")?.addEventListener("input", (e) => {
+    if (!state.prepScriptDraftMap) state.prepScriptDraftMap = {};
+    const val = e.target.value;
+    if (val === (activeProj.script_body ?? "")) {
+      delete state.prepScriptDraftMap[activeProj.id];
+      document.getElementById("prepScriptDraftBadge")?.classList.add("hidden");
+    } else {
+      state.prepScriptDraftMap[activeProj.id] = val;
+      document.getElementById("prepScriptDraftBadge")?.classList.remove("hidden");
+    }
+  });
+
   document.getElementById("savePrepScriptBtn")?.addEventListener("click", async () => {
     const nextScript = document.getElementById("prepScriptTextarea")?.value ?? "";
     activeProj.script_body = nextScript;
@@ -1744,12 +1765,16 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, projJobs, s
           ...activeProj,
           script_body: nextScript,
         });
+        if (state.prepScriptDraftMap) delete state.prepScriptDraftMap[activeProj.id];
+        document.getElementById("prepScriptDraftBadge")?.classList.add("hidden");
         showToast("已保存结构化脚本正文", "success");
       } catch (err) {
         showToast(`保存脚本失败: ${err.message}`, "error");
       }
     } else {
       saveLocalDemoStore();
+      if (state.prepScriptDraftMap) delete state.prepScriptDraftMap[activeProj.id];
+      document.getElementById("prepScriptDraftBadge")?.classList.add("hidden");
       showToast("已保存结构化脚本正文（本地演示模式）", "success");
     }
   });

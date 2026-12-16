@@ -48,23 +48,63 @@ function compileFcpxmlInternal(cfg = {}) {
   const pathToRid = new Map();
   const manifestByFilename = new Map();
 
-  const registerAsset = (srcPath, r2Url, fullDurSec = 5.0, hasVideo = 1, hasAudio = 0, kind = "video") => {
-    const key = srcPath || r2Url;
+  const registerAsset = (
+    srcPath,
+    r2Url,
+    fullDurSec = 5.0,
+    hasVideo = 1,
+    hasAudio = 0,
+    kind = "video",
+    opts = {}
+  ) => {
+    const cleanUrl = String(r2Url || "").trim();
+    const cleanPath = String(srcPath || "").trim();
+    const isUpscaled = Boolean(opts?.isUpscaled);
+    const key = isUpscaled ? (cleanUrl || cleanPath) : (cleanUrl || cleanPath);
     if (pathToRid.has(key)) {
       const existing = pathToRid.get(key);
-      if (r2Url && manifestByFilename.has(existing.filename) && !manifestByFilename.get(existing.filename).r2_url) {
-        manifestByFilename.get(existing.filename).r2_url = r2Url;
+      if (cleanUrl && manifestByFilename.has(existing.filename) && !manifestByFilename.get(existing.filename).r2_url) {
+        manifestByFilename.get(existing.filename).r2_url = cleanUrl;
       }
       return existing.rid;
     }
     const rid = `r_a${assetCounter++}`;
-    const raw = String(srcPath || r2Url || `clip_${assetCounter}.mp4`).split("?")[0].split("#")[0];
-    const filename = raw.split("/").pop() || `clip_${assetCounter}.mp4`;
+    const raw = String(cleanPath || cleanUrl || `clip_${assetCounter}.mp4`).split("?")[0].split("#")[0];
+    let filename = raw.split("/").pop() || `clip_${assetCounter}.mp4`;
+
+    // 若同名文件已指向不同的 R2 URL，自动追加唯一后缀消除覆盖冲突，确保 XML 与 manifest 1:1 严格一致
+    if (
+      manifestByFilename.has(filename) &&
+      cleanUrl &&
+      manifestByFilename.get(filename).r2_url &&
+      manifestByFilename.get(filename).r2_url !== cleanUrl
+    ) {
+      const extMatch = filename.match(/(\.[^.]+)$/);
+      const ext = extMatch ? extMatch[1] : "";
+      const rawStem = ext ? filename.slice(0, -ext.length) : filename;
+      const is4kStem = /_4k$/i.test(rawStem);
+      const baseStem = is4kStem ? rawStem.replace(/_4k$/i, "") : rawStem;
+      const rawTag = String(opts?.uniqueTag || rid).replace(/[^a-zA-Z0-9_-]/g, "_").replace(/^_+|_+$/g, "") || rid;
+      let candidate = is4kStem ? `${baseStem}_${rawTag}_4k${ext}` : `${baseStem}_${rawTag}${ext}`;
+      let suffixNum = 2;
+      while (
+        manifestByFilename.has(candidate) &&
+        manifestByFilename.get(candidate).r2_url &&
+        manifestByFilename.get(candidate).r2_url !== cleanUrl
+      ) {
+        candidate = is4kStem
+          ? `${baseStem}_${rawTag}_${suffixNum}_4k${ext}`
+          : `${baseStem}_${rawTag}_${suffixNum}${ext}`;
+        suffixNum++;
+      }
+      filename = candidate;
+    }
+
     const stem = filename.replace(/\.[^.]+$/, "");
     const fmtAttr = hasVideo ? ' format="r_fmt"' : "";
     const mediaUri = `file://./media/${encodeURIComponent(filename)}`;
-    if (r2Url) {
-      resources.push(`    <!-- R2 Source: ${xmlEscape(r2Url)} -->`);
+    if (cleanUrl) {
+      resources.push(`    <!-- R2 Source: ${xmlEscape(cleanUrl)} -->`);
     }
     resources.push(
       `    <asset id="${rid}" name="${xmlEscape(stem)}" start="0s" duration="${secToFcpTime(fullDurSec, fps)}" hasVideo="${hasVideo}" hasAudio="${hasAudio}"${fmtAttr}><media-rep kind="original-media" src="${xmlEscape(mediaUri)}"/></asset>`
@@ -74,11 +114,11 @@ function compileFcpxmlInternal(cfg = {}) {
       manifestByFilename.set(filename, {
         filename,
         media_path: `media/${filename}`,
-        r2_url: r2Url || "",
+        r2_url: cleanUrl || "",
         kind,
       });
-    } else if (r2Url && !manifestByFilename.get(filename).r2_url) {
-      manifestByFilename.get(filename).r2_url = r2Url;
+    } else if (cleanUrl && !manifestByFilename.get(filename).r2_url) {
+      manifestByFilename.get(filename).r2_url = cleanUrl;
     }
     return rid;
   };
@@ -121,7 +161,7 @@ function compileFcpxmlInternal(cfg = {}) {
   };
 
   const preferUpscaled = cfg.prefer_upscaled !== false;
-  const resolveTakeMedia = (tk) => {
+  const resolveTakeMedia = (tk, shotCode = "") => {
     const upscaledUrl = String(tk?.upscaled_r2_url || "").trim();
     const useUpscaled = Boolean(preferUpscaled && upscaledUrl);
     const r2Url = useUpscaled ? upscaledUrl : String(tk?.r2_url || "").trim();
@@ -141,7 +181,8 @@ function compileFcpxmlInternal(cfg = {}) {
           : `media/${baseName.replace(/\.[^.]+$/, "")}_4k.mp4`;
       }
     }
-    return { srcPath, r2Url, isUpscaled: useUpscaled };
+    const uniqueTag = [tk?.shot_code || shotCode, tk?.job_id].filter(Boolean).join("_");
+    return { srcPath, r2Url, isUpscaled: useUpscaled, uniqueTag };
   };
 
   shots.forEach((shot) => {
@@ -149,6 +190,7 @@ function compileFcpxmlInternal(cfg = {}) {
     const trimIn = Math.max(0, Number(shot.trim_in ?? 0.45));
     const takes = orderShotTakes(shot.takes || []);
     const offsetStr = secToFcpTime(timelineCursor, fps);
+    const itemTimelineOffset = timelineCursor;
     let spineDur = editDur;
 
     if (takes.length === 0) {
@@ -158,19 +200,24 @@ function compileFcpxmlInternal(cfg = {}) {
         open: `            <gap name="${xmlEscape(`${shot.shot_code}_Placeholder`)}" offset="${offsetStr}" start="0s" duration="${editDurStr}">`,
         close: `            </gap>`,
         start: 0.0,
+        timelineOffset: itemTimelineOffset,
       });
     } else if (takes.length === 1) {
       const tk = takes[0];
       const fullDurSec = Number(tk.source_duration || 5.0);
       const { safeIn: tkIn, safeDur: clipDur } = resolveTakeTiming(tk, trimIn, editDur, fullDurSec);
-      const media = resolveTakeMedia(tk);
-      const rid = registerAsset(media.srcPath, media.r2Url, fullDurSec, 1, tk.has_audio ? 1 : 0, "video");
+      const media = resolveTakeMedia(tk, shot.shot_code);
+      const rid = registerAsset(media.srcPath, media.r2Url, fullDurSec, 1, tk.has_audio ? 1 : 0, "video", {
+        isUpscaled: media.isUpscaled,
+        uniqueTag: media.uniqueTag,
+      });
       spineDur = clipDur;
       spineItems.push({
         type: "clip",
         open: `            <asset-clip name="${xmlEscape(tk.name)}" ref="${rid}" offset="${offsetStr}" start="${secToFcpTime(tkIn, fps)}" duration="${secToFcpTime(clipDur, fps)}" format="r_fmt">`,
         close: `            </asset-clip>`,
         start: tkIn,
+        timelineOffset: itemTimelineOffset,
       });
     } else {
       const firstTk = takes[0];
@@ -181,14 +228,18 @@ function compileFcpxmlInternal(cfg = {}) {
         editDur,
         firstFullDur
       );
-      const firstMedia = resolveTakeMedia(firstTk);
+      const firstMedia = resolveTakeMedia(firstTk, shot.shot_code);
       const firstRid = registerAsset(
         firstMedia.srcPath,
         firstMedia.r2Url,
         firstFullDur,
         1,
         firstTk.has_audio ? 1 : 0,
-        "video"
+        "video",
+        {
+          isUpscaled: firstMedia.isUpscaled,
+          uniqueTag: firstMedia.uniqueTag,
+        }
       );
       spineDur = firstClipDur;
       const otherLines = takes.slice(1).map((tk) => {
@@ -199,8 +250,11 @@ function compileFcpxmlInternal(cfg = {}) {
           editDur,
           tkFullDur
         );
-        const media = resolveTakeMedia(tk);
-        const rid = registerAsset(media.srcPath, media.r2Url, tkFullDur, 1, tk.has_audio ? 1 : 0, "video");
+        const media = resolveTakeMedia(tk, shot.shot_code);
+        const rid = registerAsset(media.srcPath, media.r2Url, tkFullDur, 1, tk.has_audio ? 1 : 0, "video", {
+          isUpscaled: media.isUpscaled,
+          uniqueTag: media.uniqueTag,
+        });
         return `              <asset-clip name="${xmlEscape(tk.name)}" ref="${rid}" start="${secToFcpTime(tkIn, fps)}" duration="${secToFcpTime(tkClipDur, fps)}" format="r_fmt"/>`;
       });
       spineItems.push({
@@ -209,6 +263,7 @@ function compileFcpxmlInternal(cfg = {}) {
         firstOpenTag: `              <asset-clip name="${xmlEscape(firstTk.name)}" ref="${firstRid}" start="${secToFcpTime(firstTkIn, fps)}" duration="${secToFcpTime(firstClipDur, fps)}" format="r_fmt"`,
         otherLines,
         start: firstTkIn,
+        timelineOffset: itemTimelineOffset,
       });
     }
 
@@ -223,15 +278,24 @@ function compileFcpxmlInternal(cfg = {}) {
     timelineCursor += spineDur;
   });
 
-  const anchorStart = Math.max(0, spineItems[0]?.start || 0.0);
+  const firstNonGapIdx = spineItems.findIndex((sp) => sp.type !== "gap");
+  const anchorIdx = firstNonGapIdx >= 0 ? firstNonGapIdx : 0;
+  const anchorItem = spineItems[anchorIdx] || null;
+  const anchorTimelineOffset = anchorIdx > 0 ? Number(anchorItem?.timelineOffset || 0) : 0;
+  const anchorStart = Math.max(0, Number(anchorItem?.start || 0.0));
   const totalDur = timelineCursor || 10.0;
+  const toAnchorOffset = (rawAt) => {
+    const safeRel = anchorIdx > 0 ? Math.max(0, Number(rawAt || 0) - anchorTimelineOffset) : Math.max(0, Number(rawAt || 0));
+    return secToFcpTime(anchorStart + safeRel, fps);
+  };
+  const bedDurSec = anchorIdx > 0 ? Math.max(1 / fps, totalDur - anchorTimelineOffset) : totalDur;
   const connected = [];
 
   // 1. BGM 轨 (lane="-2")
   if (cfg.bgm && (cfg.bgm.r2_url || cfg.bgm.path)) {
     const brid = registerAsset(cfg.bgm.path, cfg.bgm.r2_url, Number(cfg.bgm.source_duration || totalDur + 4), 0, 1, "audio");
     connected.push(
-      `              <asset-clip name="${xmlEscape(cfg.bgm.name || "WangShu_BGM")}" lane="-2" offset="${secToFcpTime(anchorStart, fps)}" ref="${brid}" start="0s" duration="${secToFcpTime(totalDur, fps)}" audioRole="music"/>`
+      `              <asset-clip name="${xmlEscape(cfg.bgm.name || "WangShu_BGM")}" lane="-2" offset="${toAnchorOffset(0)}" ref="${brid}" start="0s" duration="${secToFcpTime(bedDurSec, fps)}" audioRole="music"/>`
     );
   }
 
@@ -246,19 +310,18 @@ function compileFcpxmlInternal(cfg = {}) {
       "audio"
     );
     connected.push(
-      `              <asset-clip name="${xmlEscape(cfg.room_tone.name || "WangShu_RoomTone")}" lane="-3" offset="${secToFcpTime(anchorStart, fps)}" ref="${rtRid}" start="0s" duration="${secToFcpTime(totalDur, fps)}" audioRole="effects.room-tone"/>`
+      `              <asset-clip name="${xmlEscape(cfg.room_tone.name || "WangShu_RoomTone")}" lane="-3" offset="${toAnchorOffset(0)}" ref="${rtRid}" start="0s" duration="${secToFcpTime(bedDurSec, fps)}" audioRole="effects.room-tone"/>`
     );
   }
 
   // 2. 俄语配音 & Foley 音效轨 (lane="-1") — 支持 L-Cut / J-Cut 安全钳制，杜绝负偏移
   (cfg.audio_clips || []).forEach((ac, idx) => {
     const rawAt = Number(ac.at || 0) + Number(ac.audio_offset_sec || 0);
-    const safeAt = Math.max(0, rawAt);
     const durSec = Number(ac.duration || 3.0);
     const role = ac.role || "dialogue";
     const arid = registerAsset(ac.path || `media/audio_${idx + 1}.mp3`, ac.r2_url, Math.max(durSec, 4.0), 0, 1, "audio");
     connected.push(
-      `              <asset-clip name="${xmlEscape(ac.name || `Audio_${idx + 1}`)}" lane="-1" offset="${secToFcpTime(anchorStart + safeAt, fps)}" ref="${arid}" start="0s" duration="${secToFcpTime(durSec, fps)}" audioRole="${xmlEscape(role)}"/>`
+      `              <asset-clip name="${xmlEscape(ac.name || `Audio_${idx + 1}`)}" lane="-1" offset="${toAnchorOffset(rawAt)}" ref="${arid}" start="0s" duration="${secToFcpTime(durSec, fps)}" audioRole="${xmlEscape(role)}"/>`
     );
   });
 
@@ -270,7 +333,7 @@ function compileFcpxmlInternal(cfg = {}) {
     const durSec = Math.max(0.5, endSec - startSec);
     const tsId = `ts_${idx + 1}`;
     connected.push(
-      `              <title name="RU_Sub_${idx + 1}" lane="1" offset="${secToFcpTime(anchorStart + startSec, fps)}" ref="r_title" duration="${secToFcpTime(durSec, fps)}" start="3600s"><text><text-style ref="${tsId}">${xmlEscape(sub.text)}</text-style></text><text-style-def id="${tsId}"><text-style font="Georgia" fontSize="42" fontColor="0.96 0.92 0.87 1" alignment="center"/></text-style-def><adjust-transform position="0 -38"/></title>`
+      `              <title name="RU_Sub_${idx + 1}" lane="1" offset="${toAnchorOffset(startSec)}" ref="r_title" duration="${secToFcpTime(durSec, fps)}" start="3600s"><text><text-style ref="${tsId}">${xmlEscape(sub.text)}</text-style></text><text-style-def id="${tsId}"><text-style font="Georgia" fontSize="42" fontColor="0.96 0.92 0.87 1" alignment="center"/></text-style-def><adjust-transform position="0 -38"/></title>`
     );
   });
 
@@ -285,7 +348,7 @@ function compileFcpxmlInternal(cfg = {}) {
     const fallbackPath = fallbackKey.includes(".") ? `media/${fallbackKey}` : `media/${fallbackKey}.png`;
     const vrid = registerAsset(vi.path || fallbackPath, vi.r2_url, 15.0, 1, 0, "image");
     connected.push(
-      `              <video name="${xmlEscape(vi.name || "WANGSHU_VI_Logo")}" lane="${2 + idx}" offset="${secToFcpTime(anchorStart + atSec, fps)}" ref="${vrid}" start="0s" duration="${secToFcpTime(durSec, fps)}"><adjust-transform position="0 ${posY}" scale="${scale} ${scale}"/></video>`
+      `              <video name="${xmlEscape(vi.name || "WANGSHU_VI_Logo")}" lane="${2 + idx}" offset="${toAnchorOffset(atSec)}" ref="${vrid}" start="0s" duration="${secToFcpTime(durSec, fps)}"><adjust-transform position="0 ${posY}" scale="${scale} ${scale}"/></video>`
     );
   });
 
@@ -293,7 +356,7 @@ function compileFcpxmlInternal(cfg = {}) {
   spineItems.forEach((sp, i) => {
     if (sp.type === "audition") {
       const audLines = [`            <audition offset="${sp.offsetStr}">`];
-      if (i === 0 && connected.length > 0) {
+      if (i === anchorIdx && connected.length > 0) {
         audLines.push(`${sp.firstOpenTag}>`);
         for (const c of connected) {
           audLines.push(`  ${c}`);
@@ -305,7 +368,7 @@ function compileFcpxmlInternal(cfg = {}) {
       audLines.push(...sp.otherLines);
       audLines.push(`            </audition>`);
       blocks.push(audLines.join("\n"));
-    } else if (i === 0 && connected.length > 0) {
+    } else if (i === anchorIdx && connected.length > 0) {
       blocks.push(sp.open, ...connected, sp.close);
     } else {
       blocks.push(`${sp.open}\n${sp.close}`);
@@ -352,11 +415,22 @@ function bashSingleQuote(str) {
   return `'${String(str || "").replace(/'/g, `'\\''`)}'`;
 }
 
+function sanitizeSyncFilename(name, fallback = "media_file") {
+  const cleaned = String(name || "")
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .replace(/[\\/]+/g, "_")
+    .replace(/^\.+/, "")
+    .trim();
+  return cleaned || fallback;
+}
+
 export function buildMediaSyncScript(cfg = {}, manifest = null) {
   const items = (Array.isArray(manifest) ? manifest : collectFcpxmlMediaManifest(cfg)).filter(
     (item) => item && item.r2_url && item.filename
   );
-  const projectName = String(cfg?.project_name || "WangShu_Commercial_Edit").replace(/[\r\n]+/g, " ");
+  const projectName = String(cfg?.project_name || "WangShu_Commercial_Edit")
+    .replace(/[\x00-\x1f\x7f\r\n]+/g, " ")
+    .trim();
   const lines = [
     "#!/usr/bin/env bash",
     "# WangShu Creative OS v4.0 — Final Cut Pro 离线母带同步脚本（绕开浏览器 200MB ZIP 内存限制）",
@@ -365,13 +439,14 @@ export function buildMediaSyncScript(cfg = {}, manifest = null) {
     "set -euo pipefail",
     "",
     "mkdir -p media",
-    `echo "[WangShu] 正在同步 ${items.length} 个离线媒资至 ./media/ ..."`,
+    `echo ${bashSingleQuote(`[WangShu] 正在同步 ${items.length} 个离线媒资至 ./media/ ...`)}`,
   ];
 
   items.forEach((item, idx) => {
-    const relPath = item.media_path || `media/${item.filename}`;
+    const safeName = sanitizeSyncFilename(item.filename, `media_${idx + 1}`);
+    const relPath = `media/${safeName}`;
     lines.push(
-      `echo "[${idx + 1}/${items.length}] 下载 ${item.filename} ..."`
+      `echo ${bashSingleQuote(`[${idx + 1}/${items.length}] 下载 ${safeName} ...`)}`
     );
     lines.push(
       `curl -fSL --retry 3 -o ${bashSingleQuote(relPath)} ${bashSingleQuote(item.r2_url)}`

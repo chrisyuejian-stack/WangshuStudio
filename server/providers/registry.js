@@ -246,6 +246,46 @@ function ratioToRunway(ratio = "9:16") {
   return map[ratio] || "720:1280";
 }
 
+export function normalizeKlingO3Elements(elements = []) {
+  if (!Array.isArray(elements)) return [];
+  const rawList = elements.filter((el) => el !== null && el !== undefined);
+  if (rawList.length === 0) return [];
+  const normalized = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const el = rawList[i];
+    if (typeof el === "string") {
+      const u = el.trim();
+      if (u) normalized.push({ frontal_image_url: u, reference_image_urls: [] });
+      continue;
+    }
+    if (typeof el !== "object") continue;
+    const urlsArr = Array.isArray(el.urls) ? el.urls.map((u) => String(u || "").trim()).filter(Boolean) : [];
+    const frontal = String(
+      el.frontal_image_url || urlsArr[0] || el.image_url || el.r2_url || el.url || ""
+    ).trim();
+    if (!frontal) {
+      const tagInfo = el.tag || el.label || `#${i + 1}`;
+      throw new Error(`Kling O3 Pro @Element (${tagInfo}) 缺少有效的正面参考图 URL (frontal_image_url / urls[0])`);
+    }
+    const refUrls = (
+      Array.isArray(el.reference_image_urls) && el.reference_image_urls.length > 0
+        ? el.reference_image_urls
+        : urlsArr.slice(1, 4)
+    )
+      .map((u) => String(u || "").trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    normalized.push({
+      frontal_image_url: frontal,
+      reference_image_urls: refUrls,
+    });
+  }
+  if (rawList.length > 0 && normalized.length === 0) {
+    throw new Error("Kling O3 Pro 传入的 @Element 列表不包含任何有效正面参考图 URL (frontal_image_url)");
+  }
+  return normalized;
+}
+
 export const PROVIDERS = [
   // ==================== 1. 商业平面与母板图像引擎 ====================
   {
@@ -547,7 +587,8 @@ export const PROVIDERS = [
     pricing: { unit: "second", usd: 0.22 },
     async submit(env, input) {
       const startImage = input.imageUrls?.[0] || input.imageUrl || "";
-      const elements = Array.isArray(input.elements) ? input.elements.filter(Boolean) : [];
+      const rawElements = Array.isArray(input.elements) ? input.elements.filter(Boolean) : [];
+      const elements = rawElements.length > 0 ? normalizeKlingO3Elements(rawElements) : [];
       const multiPrompt = Array.isArray(input.multiPrompt) ? input.multiPrompt.filter(Boolean) : [];
       const imageUrls = Array.isArray(input.imageUrls) ? input.imageUrls.filter(Boolean) : [];
       const dur = [5, 10, 15].includes(Number(input.duration))
@@ -582,7 +623,6 @@ export const PROVIDERS = [
       if (!startImage) throw new Error("Kling O3 Pro 需要提供起始首帧母板 URL");
       const payload = {
         image_url: startImage,
-        start_image_url: startImage,
         prompt: promptText,
         duration: String(dur),
         generate_audio: Boolean(input.generateAudio),
@@ -669,8 +709,9 @@ export const PROVIDERS = [
     supportsElements: true,
     pricing: { unit: "second", usd: 0.16 },
     async submit(env, input) {
-      const startImage = input.imageUrls?.[0] || input.imageUrl || "";
+      const startImage = String(input.imageUrls?.[0] || input.imageUrl || "").trim();
       const endImageUrl = String(input.endImageUrl || "").trim();
+      const sourceVideoUrl = String(input.sourceVideoUrl || "").trim();
       const elements = Array.isArray(input.elements) ? input.elements.filter(Boolean) : [];
       const elementUrls = elements.flatMap((el) => {
         if (typeof el === "string") return [el];
@@ -679,37 +720,53 @@ export const PROVIDERS = [
           el?.image_url,
           el?.r2_url,
           el?.url,
+          ...(Array.isArray(el?.urls) ? el.urls : []),
           ...(Array.isArray(el?.reference_image_urls) ? el.reference_image_urls : []),
         ].filter(Boolean);
       });
       const baseRefs = Array.isArray(input.imageUrls) ? input.imageUrls.filter(Boolean) : [];
-      const refUrls = [...new Set([...baseRefs, ...elementUrls].filter(Boolean))];
+      const refUrls = [...new Set([startImage, ...baseRefs, ...elementUrls].filter(Boolean))];
       const primaryImage = startImage || refUrls[0] || "";
-      if (!primaryImage && !input.sourceVideoUrl) {
+      if (!primaryImage && !sourceVideoUrl) {
         throw new Error("Seedance 2.5 需要提供起始首帧或参考图 URL");
       }
-      const useRefRoute = baseRefs.length > 1 || elements.length > 0 || Boolean(input.sourceVideoUrl);
-      const endpoint = useRefRoute
-        ? "bytedance/seedance-2.5/reference-to-video"
-        : "bytedance/seedance-2.5/image-to-video";
-      const dur = [5, 10, 15].includes(Number(input.duration)) ? Number(input.duration) : Number(input.duration) || 5;
+      const useRefRoute = refUrls.length > 1 || elements.length > 0 || Boolean(sourceVideoUrl);
+      const rawDur = String(input.duration ?? "").trim().toLowerCase();
+      const clampedDur =
+        rawDur === "auto"
+          ? "auto"
+          : String(Math.min(Math.max(Math.round(Number(input.duration) || 5), 4), 30));
       const prompt = applyCameraToPrompt(
         input.prompt || "Luxury cosmetics editorial cinema shot with realistic silk, porcelain, and warm 3200K lighting",
         input.cameraControl
       );
+
+      if (useRefRoute) {
+        const imageUrls = [...new Set([startImage, ...baseRefs, ...elementUrls, endImageUrl].filter(Boolean))].slice(0, 30);
+        const payload = {
+          prompt,
+          ...(imageUrls.length > 0 ? { image_urls: imageUrls } : {}),
+          ...(sourceVideoUrl ? { video_urls: [sourceVideoUrl] } : {}),
+          aspect_ratio: input.aspectRatio || "9:16",
+          duration: clampedDur,
+          resolution: input.resolution || "1080p",
+          generate_audio: input.generateAudio !== false,
+          ...buildOptionalSeedObj(input),
+        };
+        return submitFalQueue(env, "bytedance/seedance-2.5/reference-to-video", payload, input.webhookUrl);
+      }
+
       const payload = {
         prompt,
         image_url: primaryImage,
         ...(endImageUrl ? { end_image_url: endImageUrl } : {}),
-        ...(refUrls.length > 1 ? { reference_image_urls: refUrls.slice(0, 6) } : {}),
-        ...(input.sourceVideoUrl ? { video_url: input.sourceVideoUrl } : {}),
-        aspect_ratio: input.aspectRatio || "9:16",
-        duration: Number(dur),
+        aspect_ratio: "auto",
+        duration: clampedDur,
         resolution: input.resolution || "1080p",
         generate_audio: input.generateAudio !== false,
         ...buildOptionalSeedObj(input),
       };
-      return submitFalQueue(env, endpoint, payload, input.webhookUrl);
+      return submitFalQueue(env, "bytedance/seedance-2.5/image-to-video", payload, input.webhookUrl);
     },
     async poll(env, job) {
       return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
@@ -736,7 +793,15 @@ export const PROVIDERS = [
       const startImage = input.imageUrls?.[0] || input.imageUrl;
       if (!startImage) throw new Error("Seedance 2.5 Fast 需要提供起始首帧母板 URL");
       const endImageUrl = String(input.endImageUrl || "").trim();
-      const dur = [5, 10].includes(Number(input.duration)) ? Number(input.duration) : 5;
+      const rawDur = String(input.duration ?? "").trim().toLowerCase();
+      const clampedDur =
+        rawDur === "auto"
+          ? "auto"
+          : String(
+              [5, 10].includes(Number(input.duration))
+                ? Number(input.duration)
+                : Math.min(Math.max(Math.round(Number(input.duration) || 5), 4), 10)
+            );
       const resolution = input.resolution === "720p" ? "720p" : "480p";
       const prompt = applyCameraToPrompt(
         input.prompt || "Luxury cosmetics editorial cinema shot preview",
@@ -746,8 +811,8 @@ export const PROVIDERS = [
         prompt,
         image_url: startImage,
         ...(endImageUrl ? { end_image_url: endImageUrl } : {}),
-        aspect_ratio: input.aspectRatio || "9:16",
-        duration: Number(dur),
+        aspect_ratio: "auto",
+        duration: clampedDur,
         resolution,
         generate_audio: false,
         ...buildOptionalSeedObj(input),
@@ -1010,7 +1075,7 @@ export const PROVIDERS = [
           upscale_mode: "target",
           target_resolution: input.targetResolution || "2160p",
           noise_scale: 0.1,
-          output_format: "mp4",
+          output_format: "X264 (.mp4)",
           ...buildOptionalSeedObj(input),
         },
         input.webhookUrl

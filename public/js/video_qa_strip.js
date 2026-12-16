@@ -153,9 +153,11 @@ export async function extractVideoQaFrames(rawUrl, timestamps = DEFAULT_QA_TIMES
       }
 
       const result = { duration: +realDur.toFixed(2), frames, failed: frames.every((f) => !f.dataUrl) };
-      if (qaFrameCache.size > 40) {
+      if (qaFrameCache.has(playableUrl)) {
+        qaFrameCache.delete(playableUrl);
+      } else if (qaFrameCache.size >= 40) {
         const oldestKey = qaFrameCache.keys().next().value;
-        if (oldestKey) qaFrameCache.delete(oldestKey);
+        if (oldestKey !== undefined) qaFrameCache.delete(oldestKey);
       }
       qaFrameCache.set(playableUrl, result);
       return result;

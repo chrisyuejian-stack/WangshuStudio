@@ -242,6 +242,10 @@ function renderTaskCenterModal() {
 
 export function switchWorkspaceTab(tabName, { skipHash = false } = {}) {
   state.activeTab = tabName;
+  if (tabName !== "video" && state.liveTimer) {
+    clearInterval(state.liveTimer);
+    state.liveTimer = null;
+  }
   const views = {
     sku: "viewSkuHub",
     image: "viewImageStudio",

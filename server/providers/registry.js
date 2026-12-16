@@ -190,6 +190,81 @@ async function submitFalQueue(env, endpointPath, payload, webhookUrl = "") {
   };
 }
 
+const FLUX_KONTEXT_VALID_RATIOS = new Set([
+  "21:9",
+  "16:9",
+  "4:3",
+  "3:2",
+  "1:1",
+  "2:3",
+  "3:4",
+  "9:16",
+  "9:21",
+]);
+
+/**
+ * 归一化 Flux Kontext / Kontext Max Multi 的 aspect_ratio 枚举：
+ * fal.ai 官方仅接受 21:9 / 16:9 / 4:3 / 3:2 / 1:1 / 2:3 / 3:4 / 9:16 / 9:21，
+ * 传入 4:5 会直接触发 HTTP 422 校验失败，此处自动平滑映射至最接近的 3:4 竖版。
+ */
+export function normalizeFluxKontextAspectRatio(rawRatio, fallback = "9:16") {
+  const s = String(rawRatio || "").trim();
+  if (!s || s === "原图比例" || s.toLowerCase() === "auto") return undefined;
+  if (FLUX_KONTEXT_VALID_RATIOS.has(s)) return s;
+  if (s === "4:5") return "3:4";
+  if (s === "5:4") return "4:3";
+  return fallback && FLUX_KONTEXT_VALID_RATIOS.has(fallback) ? fallback : undefined;
+}
+
+/**
+ * 完整解析 fal.ai Webhook / Queue 失败载荷中的 detail（不再吞掉 payload.detail 只留裸 status code）
+ */
+export function formatFalErrorMessage(errObj, payloadObj = null) {
+  const baseErr =
+    typeof errObj === "string"
+      ? errObj.trim()
+      : errObj && typeof errObj === "object"
+        ? String(errObj.message || errObj.detail || JSON.stringify(errObj)).trim()
+        : "";
+
+  let detailText = "";
+  const rawDetail = payloadObj?.detail ?? payloadObj?.error ?? payloadObj?.message ?? null;
+  if (Array.isArray(rawDetail)) {
+    detailText = rawDetail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        const loc = Array.isArray(item?.loc) ? item.loc.filter((x) => x !== "body").join(".") : "";
+        const msg = item?.msg || item?.message || item?.type || JSON.stringify(item);
+        return loc ? `${loc}: ${msg}` : String(msg);
+      })
+      .filter(Boolean)
+      .join("; ");
+  } else if (typeof rawDetail === "string") {
+    detailText = rawDetail.trim();
+  } else if (rawDetail && typeof rawDetail === "object") {
+    detailText = String(rawDetail.msg || rawDetail.message || JSON.stringify(rawDetail)).trim();
+  }
+
+  let combined = baseErr || "fal 任务执行失败";
+  if (detailText && !combined.includes(detailText.slice(0, 40))) {
+    combined = `${combined} | ${detailText}`;
+  }
+
+  const low = combined.toLowerCase();
+  let hint = "";
+  if (low.includes("dimension") && low.includes("mask")) {
+    hint = "（蒙版与底图分辨率不一致）";
+  } else if (low.includes("aspect_ratio")) {
+    hint = "（画幅比例不在引擎枚举范围内）";
+  } else if (low.includes("content_policy") || low.includes("nsfw") || low.includes("safety") || low.includes("moderation")) {
+    hint = "（触发上游内容安全过滤，建议点击「安全化改写重绘」）";
+  } else if (low.includes("403") || low.includes("forbidden")) {
+    hint = "（上游接口或素材抓取 403 限流/拒绝，可重试）";
+  }
+
+  return `${combined}${hint}`.slice(0, 480);
+}
+
 async function pollFalQueue(env, job, extractOutputFn) {
   if (!env.FAL_KEY || !job.status_url) return { status: job.status };
   const stResp = await fetch(job.status_url, {
@@ -203,8 +278,15 @@ async function pollFalQueue(env, job, extractOutputFn) {
       headers: { Authorization: `Key ${env.FAL_KEY}` },
     });
     if (!resResp.ok) {
+      let errPayload = null;
       const txt = await resResp.text();
-      return { status: "FAILED", errorMsg: `fal 结果读取失败 (${resResp.status}): ${txt.slice(0, 200)}` };
+      try {
+        errPayload = JSON.parse(txt);
+      } catch {}
+      return {
+        status: "FAILED",
+        errorMsg: formatFalErrorMessage(`fal 结果读取失败 (${resResp.status})`, errPayload || { detail: txt.slice(0, 240) }),
+      };
     }
     const resData = await resResp.json();
     const extracted = extractOutputFn(resData);
@@ -226,7 +308,21 @@ async function pollFalQueue(env, job, extractOutputFn) {
     };
   }
   if (st.status === "FAILED") {
-    return { status: "FAILED", errorMsg: st.error || "fal 任务执行失败" };
+    let errPayload = st.payload || null;
+    if (!errPayload && job.response_url) {
+      try {
+        const errResp = await fetch(job.response_url, {
+          headers: { Authorization: `Key ${env.FAL_KEY}` },
+        });
+        const txt = await errResp.text();
+        try {
+          errPayload = JSON.parse(txt);
+        } catch {
+          if (txt) errPayload = { detail: txt.slice(0, 260) };
+        }
+      } catch {}
+    }
+    return { status: "FAILED", errorMsg: formatFalErrorMessage(st.error || "fal 任务执行失败", errPayload) };
   }
   if (st.status === "IN_PROGRESS") {
     return { status: "RUNNING" };
@@ -305,13 +401,14 @@ export const PROVIDERS = [
     async submit(env, input) {
       const primaryImage = input.imageUrls?.[0] || input.imageUrl;
       if (!primaryImage) throw new Error("请提供至少 1 张参考图像 URL");
+      const safeRatio = normalizeFluxKontextAspectRatio(input.aspectRatio, "9:16");
       return submitFalQueue(
         env,
         "fal-ai/flux-pro/kontext",
         {
           prompt: input.prompt,
           image_url: primaryImage,
-          aspect_ratio: input.aspectRatio || "9:16",
+          ...(safeRatio ? { aspect_ratio: safeRatio } : {}),
           output_format: "png",
           safety_tolerance: "5",
           ...buildOptionalSeedObj(input),
@@ -333,20 +430,21 @@ export const PROVIDERS = [
     secretKey: "FAL_KEY",
     badge: "SKU 同框旗舰",
     description: "同时输入「签约模特锁脸基准图 + SKU 官方白底图/手持尺度图 + 场景参考图」，精准合成人货同框高定广告大片。",
-    supportedRatios: ["9:16", "4:5", "1:1", "16:9", "3:4"],
+    supportedRatios: ["9:16", "3:4", "1:1", "16:9", "4:5"],
     maxRefImages: 4,
     pricing: { unit: "image", usd: 0.08 },
     async submit(env, input) {
       const urls = (input.imageUrls || []).filter(Boolean);
       if (urls.length === 0 && input.imageUrl) urls.push(input.imageUrl);
       if (urls.length === 0) throw new Error("多图融合需至少选择 1~4 张参考图（如模特图 + SKU 参考图）");
+      const safeRatio = normalizeFluxKontextAspectRatio(input.aspectRatio, "3:4");
       return submitFalQueue(
         env,
         "fal-ai/flux-pro/kontext/max/multi",
         {
           prompt: input.prompt,
           image_urls: urls.slice(0, 4),
-          aspect_ratio: input.aspectRatio || "4:5",
+          ...(safeRatio ? { aspect_ratio: safeRatio } : {}),
           output_format: "png",
           safety_tolerance: "5",
           ...buildOptionalSeedObj(input),

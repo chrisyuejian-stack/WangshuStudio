@@ -76,7 +76,73 @@ import {
   getProvidersCatalog,
   estimateJobCostUsd,
   extractFalOutput,
+  formatFalErrorMessage,
 } from "../../server/providers/registry.js";
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function readImageHeaderDimensions(bytes) {
+  if (!bytes || bytes.byteLength < 24) return null;
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  // PNG signature + IHDR
+  if (u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4e && u8[3] === 0x47) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    return { width: dv.getUint32(16, false), height: dv.getUint32(20, false), format: "png" };
+  }
+  // JPEG SOF0/SOF2
+  if (u8[0] === 0xff && u8[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < u8.byteLength) {
+      if (u8[i] !== 0xff) {
+        i++;
+        continue;
+      }
+      const marker = u8[i + 1];
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        const height = (u8[i + 5] << 8) | u8[i + 6];
+        const width = (u8[i + 7] << 8) | u8[i + 8];
+        return { width, height, format: "jpeg" };
+      }
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        i += 2;
+      } else {
+        const len = (u8[i + 2] << 8) | u8[i + 3];
+        if (len < 2) break;
+        i += 2 + len;
+      }
+    }
+  }
+  return null;
+}
+
+function isTransientFalError(errText = "") {
+  const low = String(errText || "").toLowerCase();
+  if (!low) return false;
+  if (
+    low.includes("content_policy") ||
+    low.includes("nsfw") ||
+    low.includes("moderation") ||
+    low.includes("safety") ||
+    low.includes("validation") ||
+    low.includes("aspect_ratio") ||
+    low.includes("dimension") ||
+    low.includes("status code: 400") ||
+    low.includes("status code: 422")
+  ) {
+    return false;
+  }
+  return (
+    low.includes("status code: 403") ||
+    low.includes("status code: 429") ||
+    low.includes("status code: 502") ||
+    low.includes("status code: 503") ||
+    low.includes("status code: 504") ||
+    low.includes("rate limit") ||
+    low.includes("timeout")
+  );
+}
 
 function safeJsonParse(str, fallback = {}) {
   if (!str) return fallback;
@@ -1242,14 +1308,64 @@ export async function onRequest(context) {
     }
 
     if (statusUpper === "ERROR" || body.error) {
-      const errText =
-        typeof body.error === "string"
-          ? body.error
-          : JSON.stringify(body.error || body.payload?.detail || "fal Webhook 任务执行失败").slice(0, 400);
+      const errText = formatFalErrorMessage(body.error || "fal Webhook 任务执行失败", body.payload || null);
+      const jParams = safeJsonParse(job.params_json, {});
+      const prevRetry = Number(jParams.auto_retry_count || 0);
+      const provider = findProvider(job.engine);
+
+      // 针对瞬时 403/429/5xx（如 R2/BFL 并发抓取抖动，非安全过滤/参数校验错）对图像任务自动静默重试 1 次
+      if (
+        prevRetry < 1 &&
+        isTransientFalError(errText) &&
+        provider &&
+        provider.mediaOutput === "image" &&
+        hasEnvKey(env, provider.secretKey) &&
+        job.status !== "SUCCEEDED" &&
+        job.status !== "FINALIZING"
+      ) {
+        try {
+          const retryWebhookUrl = await makeWebhookUrl(url, env, job.id);
+          const refUrls = Array.isArray(jParams.ref_urls) ? jParams.ref_urls.filter(Boolean) : [];
+          const retryInput =
+            provider.id === "fal:flux-pro-fill"
+              ? {
+                  prompt: job.prompt,
+                  imageUrl: jParams.base_variant_r2_url || refUrls[0] || "",
+                  maskUrl: jParams.mask_r2_url || "",
+                  seed: job.seed ?? jParams.seed ?? null,
+                  webhookUrl: retryWebhookUrl,
+                }
+              : {
+                  prompt: job.prompt,
+                  imageUrl: refUrls[0] || jParams.base_variant_r2_url || "",
+                  imageUrls: refUrls,
+                  aspectRatio: jParams.aspect_ratio || "9:16",
+                  seed: job.seed ?? jParams.seed ?? null,
+                  webhookUrl: retryWebhookUrl,
+                };
+          const retrySub = await provider.submit(env, retryInput);
+          const nextParams = { ...jParams, auto_retry_count: prevRetry + 1, last_transient_error: errText };
+          await env.DB.prepare(
+            `UPDATE jobs
+             SET status='QUEUED', external_id=?, status_url=?, response_url=?, params_json=?, error_msg='', updated_at=?
+             WHERE id=? AND status NOT IN ('SUCCEEDED','FINALIZING')`
+          )
+            .bind(
+              retrySub.externalId || job.external_id || "",
+              retrySub.statusUrl || job.status_url || "",
+              retrySub.responseUrl || job.response_url || "",
+              JSON.stringify(nextParams),
+              now,
+              job.id
+            )
+            .run();
+          return jResp({ ok: true, job_id: job.id, retried: true });
+        } catch {}
+      }
+
       await env.DB.prepare("UPDATE jobs SET status='FAILED', error_msg=?, updated_at=? WHERE id=? AND status NOT IN ('SUCCEEDED','FINALIZING')")
         .bind(errText, now, job.id)
         .run();
-      const jParams = safeJsonParse(job.params_json, {});
       if (jParams.is_anchor) {
         await failWaitingChildrenForAnchor(env, job.id, `上游锚点回调失败：${errText}`);
       }
@@ -2111,6 +2227,35 @@ export async function onRequest(context) {
       return jResp({ ok: false, error: "当前环境未绑定 R2 存储桶 (ASSETS_BUCKET)，无法持久化涂抹蒙版" }, 500);
     }
 
+    if (targetProviderId === "fal:flux-pro-fill") {
+      const maskDims = readImageHeaderDimensions(maskParsed.bytes);
+      let baseDims = null;
+      try {
+        const baseKey = extractR2KeyFromUrl(env, baseVar.r2_url);
+        if (baseKey && env.ASSETS_BUCKET) {
+          const baseObj = await env.ASSETS_BUCKET.get(baseKey, { range: { offset: 0, length: 65536 } });
+          if (baseObj) {
+            baseDims = readImageHeaderDimensions(new Uint8Array(await baseObj.arrayBuffer()));
+          }
+        }
+        if (!baseDims && baseVar.r2_url) {
+          const headResp = await fetch(baseVar.r2_url, { headers: { Range: "bytes=0-65535" } });
+          if (headResp.ok || headResp.status === 206) {
+            baseDims = readImageHeaderDimensions(new Uint8Array(await headResp.arrayBuffer()));
+          }
+        }
+      } catch {}
+      if (maskDims && baseDims && (maskDims.width !== baseDims.width || maskDims.height !== baseDims.height)) {
+        return jResp(
+          {
+            ok: false,
+            error: `蒙版像素尺寸 (${maskDims.width}×${maskDims.height}) 与底图原始尺寸 (${baseDims.width}×${baseDims.height}) 不一致，请强刷页面 (Cmd/Ctrl+Shift+R) 加载最新画板后重试`,
+          },
+          400
+        );
+      }
+    }
+
     const now = new Date().toISOString();
     const safeProj = (resolvedProjectId || "PROJ").replace(/[^a-zA-Z0-9._-]/g, "_");
     const safeShotCode = String(shotRow?.code || baseVar.shot_code || "SHOT").replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -2139,9 +2284,13 @@ export async function onRequest(context) {
       skuRow?.prompt_anchor?.trim() ||
       "WangShu WS-LIP-001 slender 3.93:1 warm ivory porcelain square lipstick tube (#F4EBDE, 20.5x20.5x68.5mm) with 12mm mirror-gold dome finial (total 80.5mm) and champagne-gold (#DEBA76) plum blossom & WANGSHU serif wordmark";
     const userDirective = String(prompt || "").trim();
-    const inpaintDirective = `Replace ONLY the masked region with the exact WangShu lipstick tube (${skuAnchor}), seamlessly matching 3200K lighting, skin tone, and finger contact shadows; preserve face, fingers, and background unchanged.`;
+    const userHasSpec = userDirective.includes("3.93:1") || userDirective.includes(skuId);
+    const inpaintDirective =
+      provider.id === "fal:flux-pro-fill"
+        ? `Replace ONLY the masked region with the exact WangShu lipstick tube${userHasSpec ? "" : ` (${skuAnchor})`}, seamlessly matching 3200K lighting, skin tone, and finger contact shadows; preserve face, fingers, and background unchanged.`
+        : `Keep the exact person, face, hand posture, wardrobe, and warm 3200K background from image 1; replace ONLY the held lipstick in image 1 with the exact WangShu lipstick product from image 2${userHasSpec ? "" : ` (${skuAnchor})`}, preserving true 80.5mm scale and finger contact shadows.`;
     const compiledPrompt = compileCreativePrompt({
-      rawPrompt: userDirective ? `${userDirective}. ${inpaintDirective}` : inpaintDirective,
+      rawPrompt: userDirective ? `${userDirective} ${inpaintDirective}` : inpaintDirective,
       modelCode,
       skuRow,
       includeProduct: true,
@@ -2155,6 +2304,7 @@ export async function onRequest(context) {
     const cleanSkuRefUrl = String(sku_ref_url || "").trim();
     const aspectRatio = baseVar.aspect_ratio || shotRow?.aspect_ratio || proj?.aspect_ratio || "9:16";
 
+    const kontextRefUrls = [baseVar.r2_url, cleanSkuRefUrl].filter(Boolean);
     const sub =
       provider.id === "fal:flux-pro-fill"
         ? await provider.submit(env, {
@@ -2166,13 +2316,13 @@ export async function onRequest(context) {
           })
         : await provider.submit(env, {
             prompt: compiledPrompt,
-            imageUrls: [baseVar.r2_url, cleanSkuRefUrl, maskUrl].filter(Boolean),
+            imageUrls: kontextRefUrls,
             aspectRatio,
             seed: parsedSeed,
             webhookUrl,
           });
 
-    const refUrls = [baseVar.r2_url, cleanSkuRefUrl, maskUrl].filter(Boolean);
+    const refUrls = provider.id === "fal:flux-pro-fill" ? [baseVar.r2_url, cleanSkuRefUrl, maskUrl].filter(Boolean) : kontextRefUrls;
     const jobParams = {
       sku_id: skuId,
       inpaint_mode: true,
@@ -3109,12 +3259,21 @@ export async function onRequest(context) {
     }
 
     const [modelGazeRow, skuAssetsForFilter] = await Promise.all([
-      env.DB.prepare("SELECT gaze_tags_json FROM signed_models WHERE code=?").bind(modelCode).first().catch(() => null),
+      env.DB.prepare("SELECT primary_r2_url, angles_json, gaze_tags_json FROM signed_models WHERE code=?").bind(modelCode).first().catch(() => null),
       isHybridStep1
         ? env.DB.prepare("SELECT * FROM sku_assets WHERE sku_id=?").bind(skuId).all().then((r) => r.results || []).catch(() => [])
         : Promise.resolve([]),
     ]);
     const modelGazeMap = safeJsonParse(modelGazeRow?.gaze_tags_json, {});
+    const fallbackModelRefUrl = (() => {
+      const angles = safeJsonParse(modelGazeRow?.angles_json, {});
+      const entries = Object.entries(angles).filter(([, u]) => Boolean(u));
+      if ((shotRow?.gaze_mode || "off_camera") === "off_camera") {
+        const offEntry = entries.find(([k, u]) => inferModelGazeTag(k, modelGazeMap) === "off_camera" && inferModelGazeTag(u, modelGazeMap) === "off_camera");
+        if (offEntry?.[1]) return offEntry[1];
+      }
+      return modelGazeRow?.primary_r2_url || entries[0]?.[1] || proj?.model_ref_url || "";
+    })();
 
     const rawPrompt = String(body.prompt || "").trim();
 
@@ -3163,8 +3322,8 @@ export async function onRequest(context) {
         if (includeProduct && shotRow?.product_ref_url && !rawRefUrls.includes(shotRow.product_ref_url) && provider.maxRefImages > 1) {
           rawRefUrls.push(shotRow.product_ref_url);
         }
-        if (rawRefUrls.length === 0 && proj?.model_ref_url && provider.maxRefImages > 0) {
-          rawRefUrls.push(proj.model_ref_url);
+        if (rawRefUrls.length === 0 && fallbackModelRefUrl && provider.maxRefImages > 0) {
+          rawRefUrls.push(fallbackModelRefUrl);
         }
         const dedupedRefs = [...new Set(rawRefUrls.filter(Boolean))];
         const refUrls = provider.maxRefImages > 0 ? dedupedRefs.slice(0, provider.maxRefImages) : [];
@@ -3193,6 +3352,7 @@ export async function onRequest(context) {
         let localCost = 0;
 
         for (let i = 0; i < count; i++) {
+          if (i > 0) await sleepMs(300);
           const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
           const webhookUrl = await makeWebhookUrl(url, env, jobId);
           const jobSeed = parsedSeed !== null ? (count > 1 ? parsedSeed + i : parsedSeed) : null;
@@ -3340,7 +3500,7 @@ export async function onRequest(context) {
       variant_id,
       instruction,
       count = 1,
-      aspect_ratio = "9:16",
+      aspect_ratio = "",
       provider_id = "fal:flux-kontext",
       extra_ref_urls = [],
       seed = null,
@@ -3373,6 +3533,8 @@ export async function onRequest(context) {
     const skuId = baseVar.sku_id || proj?.sku_id || "WS-LIP-001";
     const skuRow = await env.DB.prepare("SELECT * FROM skus WHERE id=?").bind(skuId).first();
     const shotRow = await env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(baseVar.shot_id).first();
+    const resolvedAspectRatio =
+      String(aspect_ratio || "").trim() || baseVar.aspect_ratio || shotRow?.aspect_ratio || proj?.aspect_ratio || "9:16";
     const modelCheck = checkModelCode(proj?.model_id || "EU-03");
     if (!modelCheck.ok) return jResp({ ok: false, error: modelCheck.error }, 400);
     const modelCode = modelCheck.code;
@@ -3425,6 +3587,7 @@ export async function onRequest(context) {
     const now = new Date().toISOString();
 
     for (let i = 0; i < n; i++) {
+      if (i > 0) await sleepMs(300);
       const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
       const webhookUrl = await makeWebhookUrl(url, env, jobId);
       const jobSeed = parsedSeed !== null ? (n > 1 ? parsedSeed + i : parsedSeed) : null;
@@ -3435,7 +3598,7 @@ export async function onRequest(context) {
         prompt: mergedPrompt,
         imageUrl: baseVar.r2_url,
         imageUrls: refUrls,
-        aspectRatio: aspect_ratio,
+        aspectRatio: resolvedAspectRatio,
         seed: jobSeed,
         webhookUrl,
       });
@@ -3462,7 +3625,7 @@ export async function onRequest(context) {
             sku_id: skuId,
             tweak_note: String(instruction || "").trim(),
             batch_index: i + 1,
-            aspect_ratio,
+            aspect_ratio: resolvedAspectRatio,
             ref_urls: refUrls,
             seed: jobSeed,
             safe_rewrite: Boolean(safe_rewrite),
@@ -3598,6 +3761,7 @@ export async function onRequest(context) {
     let totalCost = 0;
 
     for (let i = 0; i < n; i++) {
+      if (i > 0) await sleepMs(300);
       const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
       const webhookUrl = await makeWebhookUrl(url, env, jobId);
       const jobSeed = parsedSeed !== null ? (n > 1 ? parsedSeed + i : parsedSeed) : null;
@@ -4265,6 +4429,7 @@ export async function onRequest(context) {
             .run();
           waitingJobIds.push(jobId);
         } else {
+          if (submittedJobIds.length > 0) await sleepMs(300);
           const refUrls = [baseImageUrl, ...extraRefUrls.filter((u) => u !== baseImageUrl)];
           const provider = refUrls.length > 1 ? findProvider("fal:flux-kontext-multi") : findProvider("fal:flux-kontext");
           const webhookUrl = await makeWebhookUrl(url, env, jobId);

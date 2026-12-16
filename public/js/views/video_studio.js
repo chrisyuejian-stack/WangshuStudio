@@ -3025,6 +3025,22 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, projJobs, s
         return;
       }
 
+      const bestStep1Ref = (() => {
+        if (modelObj) {
+          let angles = {};
+          try { angles = JSON.parse(modelObj.angles_json || "{}"); } catch {}
+          const entries = Object.entries(angles).filter(([, u]) => Boolean(u));
+          const shotGaze = getShotGazeMode(shot);
+          if (shotGaze === "off_camera") {
+            const offCam = entries.find(([k, u]) => getModelAngleGazeTag(modelObj, k, u) === "off_camera");
+            if (offCam?.[1]) return offCam[1];
+          }
+          if (modelObj.primary_r2_url) return modelObj.primary_r2_url;
+          if (entries[0]?.[1]) return entries[0][1];
+        }
+        return activeProj.model_ref_url || "";
+      })();
+
       try {
         const res = await apiCall("/generate", "POST", {
           provider_id: "fal:flux-kontext",
@@ -3034,6 +3050,7 @@ function bindVideoStudioEvents(activeProj, sku, projShots, projVars, projJobs, s
           model_code: modelCode,
           aspect_ratio: activeProj.aspect_ratio || "9:16",
           include_product: false,
+          image_urls: bestStep1Ref ? [bestStep1Ref] : [],
           prompt: form.prompt,
         });
         showToast(`已提交 ${shot.code} C 轨步骤 ① 自然姿态首帧生成，成图后可局部涂抹换 SKU`, "success");

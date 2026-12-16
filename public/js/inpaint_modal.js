@@ -281,14 +281,27 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
   }
 
   function exportBinaryMaskDataUrl() {
+    const targetW = rawNaturalW || maskBuffer.width || imgNaturalW;
+    const targetH = rawNaturalH || maskBuffer.height || imgNaturalH;
     const out = document.createElement("canvas");
-    out.width = maskBuffer.width || imgNaturalW;
-    out.height = maskBuffer.height || imgNaturalH;
-    const oCtx = out.getContext("2d");
-    // 纯黑底 (#000000) + 纯白笔迹 (#FFFFFF)
-    oCtx.fillStyle = "#000000";
-    oCtx.fillRect(0, 0, out.width, out.height);
-    oCtx.drawImage(maskBuffer, 0, 0);
+    out.width = targetW;
+    out.height = targetH;
+    const oCtx = out.getContext("2d", { willReadFrequently: true });
+    // 将交互层笔迹精确缩放回底图原始像素宽高，再严格二值化为纯黑 (#000000) + 纯白 (#FFFFFF)
+    oCtx.clearRect(0, 0, targetW, targetH);
+    oCtx.imageSmoothingEnabled = false;
+    oCtx.drawImage(maskBuffer, 0, 0, targetW, targetH);
+    const imgData = oCtx.getImageData(0, 0, targetW, targetH);
+    const d = imgData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const isPainted = d[i + 3] > 16;
+      const v = isPainted ? 255 : 0;
+      d[i] = v;
+      d[i + 1] = v;
+      d[i + 2] = v;
+      d[i + 3] = 255;
+    }
+    oCtx.putImageData(imgData, 0, 0);
     return out.toDataURL("image/png");
   }
 
@@ -319,11 +332,15 @@ export function openSkuInpaintModal({ project, shot, baseVariant, skuAssets = []
   }
 
   // 加载底图（走 /api/r2/proxy 同源代理，零 CORS 污染）
+  let rawNaturalW = 0;
+  let rawNaturalH = 0;
   const img = new Image();
   img.crossOrigin = "anonymous";
   img.onload = () => {
     const rawW = img.naturalWidth || 720;
     const rawH = img.naturalHeight || 1280;
+    rawNaturalW = rawW;
+    rawNaturalH = rawH;
     const maxDim = 1080;
     const ratio = Math.min(1, maxDim / Math.max(rawW, rawH));
     imgNaturalW = Math.max(64, Math.round(rawW * ratio));

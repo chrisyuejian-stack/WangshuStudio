@@ -242,7 +242,9 @@ export function renderImageStudio() {
   const activeSlot = projShots.find((s) => s.id === state._imgSelectedSlotId) || projShots[0] || null;
   if (activeSlot) state._imgSelectedSlotId = activeSlot.id;
 
-  const imageProviders = state.providers.filter((p) => p.capability.startsWith("image."));
+  const imageProviders = state.providers.filter(
+    (p) => p.capability.startsWith("image.") && p.capability !== "image.inpaint"
+  );
   const skuRefAssets = state.skuAssets.filter((a) => a.sku_id === (activeProj.sku_id || sku?.id || "WS-LIP-001"));
   const brandViList = state.skuAssets.filter((a) => a.sku_id === "GLOBAL_VI");
 

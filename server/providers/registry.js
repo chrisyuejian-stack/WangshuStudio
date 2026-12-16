@@ -9,6 +9,7 @@
 
 import { hasEnvKey } from "../auth.js";
 import { uploadBytesToR2 } from "../r2_explorer.js";
+import { buildAlephRelightPrompt } from "../guardrails.js";
 
 function buildOptionalSeedObj(input) {
   if (input?.seed !== undefined && input?.seed !== null && input?.seed !== "") {
@@ -346,6 +347,42 @@ export const PROVIDERS = [
           prompt: input.prompt,
           image_urls: urls.slice(0, 4),
           aspect_ratio: input.aspectRatio || "4:5",
+          output_format: "png",
+          safety_tolerance: "5",
+          ...buildOptionalSeedObj(input),
+        },
+        input.webhookUrl
+      );
+    },
+    async poll(env, job) {
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
+    },
+  },
+  {
+    id: "fal:flux-pro-fill",
+    legacyAliases: ["fal-ai/flux-pro/v1/fill"],
+    name: "Flux Pro Fill（C 轨局部蒙版换物精修）",
+    vendor: "fal.ai",
+    capability: "image.inpaint",
+    mediaOutput: "image",
+    secretKey: "FAL_KEY",
+    badge: "局部换物",
+    description: "基于涂抹蒙版精准替换局部区域为望舒真品 SKU，严格锁定人物五官、手部姿态与 3200K 暖洞石光影不变。",
+    supportedRatios: ["原图比例"],
+    maxRefImages: 1,
+    pricing: { unit: "image", usd: 0.05 },
+    async submit(env, input) {
+      const primaryImage = input.imageUrl || input.imageUrls?.[0];
+      const maskUrl = String(input.maskUrl || "").trim();
+      if (!primaryImage) throw new Error("Flux Pro Fill 需要提供底图 URL (imageUrl)");
+      if (!maskUrl) throw new Error("Flux Pro Fill 需要提供局部涂抹蒙版 URL (maskUrl)");
+      return submitFalQueue(
+        env,
+        "fal-ai/flux-pro/v1/fill",
+        {
+          prompt: input.prompt,
+          image_url: primaryImage,
+          mask_url: maskUrl,
           output_format: "png",
           safety_tolerance: "5",
           ...buildOptionalSeedObj(input),
@@ -967,23 +1004,55 @@ export const PROVIDERS = [
     async submit(env, input) {
       if (!input.sourceVideoUrl) throw new Error("Aleph 2.0 模式必须提供原实拍视频 R2 URL");
       const keyframeUri = input.imageUrls?.[0] || input.imageUrl;
+      const styleRefUrl = String(input.styleRefUrl || "").trim();
       const frameImages = Array.isArray(input.frameImages)
         ? input.frameImages.filter((f) => f && f.url)
         : [];
+      const useRelightBuilder =
+        Boolean(input.relightStrength) || input.preserveForegroundProduct !== undefined;
+      const preserveForegroundProduct =
+        input.preserveForegroundProduct !== undefined ? Boolean(input.preserveForegroundProduct) : true;
+      const relightStrength =
+        input.relightStrength === "scene_swap" || input.relightStrength === "subtle"
+          ? input.relightStrength
+          : "subtle";
+      const composedPrompt = useRelightBuilder
+        ? buildAlephRelightPrompt(input.prompt || "", {
+            preserveForegroundProduct,
+            relightStrength,
+            styleHint: input.styleHint || "",
+          })
+        : input.prompt || "";
+
       const payload = {
         model: "aleph2",
         videoUri: input.sourceVideoUrl,
-        promptText: applyCameraToPrompt(input.prompt || "", input.cameraControl, 980),
+        promptText: applyCameraToPrompt(composedPrompt, input.cameraControl, 980),
         ...buildOptionalSeedObj(input),
       };
-      if (frameImages.length > 0) {
-        payload.keyframes = frameImages.slice(0, 5).map((f) => ({
-          uri: f.url,
-          seconds: Math.max(0, Number(f.timestamp_sec || 0)),
-        }));
-      } else if (keyframeUri) {
-        payload.keyframes = [{ uri: keyframeUri, seconds: 0 }];
+
+      const keyframes = [];
+      const seenUris = new Set();
+      if (styleRefUrl) {
+        keyframes.push({ uri: styleRefUrl, seconds: 0 });
+        seenUris.add(styleRefUrl);
       }
+      for (const f of frameImages) {
+        const uri = String(f.url || "").trim();
+        if (!uri || seenUris.has(uri)) continue;
+        keyframes.push({
+          uri,
+          seconds: Math.max(0, Number(f.timestamp_sec || 0)),
+        });
+        seenUris.add(uri);
+      }
+      if (keyframes.length === 0 && keyframeUri) {
+        keyframes.push({ uri: keyframeUri, seconds: 0 });
+      }
+      if (keyframes.length > 0) {
+        payload.keyframes = keyframes.slice(0, 5);
+      }
+
       const resp = await fetch("https://api.dev.runwayml.com/v1/video_to_video", {
         method: "POST",
         headers: {

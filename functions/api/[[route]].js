@@ -36,6 +36,10 @@ import {
   validateModelCode,
   findEliminatedModelInUrls,
   enforceEu03VideoPrompt,
+  inferModelGazeTag,
+  detectDirectGazeViolation,
+  inferSkuViewTag,
+  filterHybridStep1ProductRefs,
 } from "../../server/guardrails.js";
 import {
   getR2PublicBase,
@@ -143,6 +147,7 @@ function resolveJobType(provider, fallback = "image_gen") {
   if (cap === "video.extend") return "video_extend";
   if (cap === "video.v2v") return "runway_aleph2";
   if (cap === "video.i2v") return "video_i2v";
+  if (cap === "image.inpaint") return "image_inpaint";
   if (cap.startsWith("audio.") || provider?.mediaOutput === "audio") return "audio_gen";
   if (cap.startsWith("image.") || provider?.mediaOutput === "image" || provider?.mediaOutput === "transparent_png") {
     return fallback || "image_gen";
@@ -530,6 +535,44 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
   if (isImage && r2Url) {
     varId = `var_${crypto.randomUUID().slice(0, 10)}`;
     let nextVer = 1;
+    const frameRole = params.frame_role === "end" ? "end" : "start";
+    const isInpaintJob = current.job_type === "image_inpaint" || Boolean(params.inpaint_mode);
+    const refUrlsForVariant = Array.isArray(params.ref_urls) && params.ref_urls.length > 0
+      ? params.ref_urls.filter(Boolean)
+      : isInpaintJob
+        ? [params.base_variant_r2_url || "", params.sku_ref_url || "", params.mask_r2_url || ""].filter(Boolean)
+        : [];
+
+    let shouldAutoLock = false;
+    const isAiJob = current.created_by_actor === "ai" || current.created_by === "ai-director";
+    if (params.auto_lock && qcStatus !== "black_frame" && current.shot_id) {
+      let blockedByHuman = false;
+      if (isAiJob) {
+        const humanLocked = await env.DB.prepare(
+          "SELECT id FROM variants WHERE shot_id=? AND COALESCE(frame_role,'start')=? AND status='locked' AND COALESCE(manual_override,0)=1 LIMIT 1"
+        )
+          .bind(current.shot_id, frameRole)
+          .first()
+          .catch(() => null);
+        if (humanLocked) blockedByHuman = true;
+      }
+      if (!blockedByHuman) {
+        shouldAutoLock = true;
+      }
+    }
+
+    const variantStatus = shouldAutoLock ? "locked" : "candidate";
+    const variantManualOverride = shouldAutoLock && !isAiJob ? 1 : 0;
+
+    if (shouldAutoLock) {
+      await env.DB.prepare(
+        "UPDATE variants SET status='candidate', locked_by='' WHERE shot_id=? AND COALESCE(frame_role,'start')=? AND status='locked'"
+      )
+        .bind(current.shot_id, frameRole)
+        .run()
+        .catch(() => {});
+    }
+
     // 兼容 UNIQUE(shot_id, version) 并发重试
     for (let attempt = 0; attempt < 3; attempt++) {
       const maxRow = await env.DB.prepare("SELECT COALESCE(MAX(version), 0) AS mv FROM variants WHERE shot_id=?")
@@ -537,14 +580,13 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
         .first();
       nextVer = Number(maxRow?.mv || 0) + 1 + attempt;
       try {
-        const frameRole = params.frame_role === "end" ? "end" : "start";
         const notionId =
           attempt === 0
             ? await upsertAssetToNotion(env, {
                 title: `[${skuId}] ${current.project_id}_${current.shot_code}_${frameRole === "end" ? "END_" : ""}v${nextVer} · ${provider?.badge || current.engine}`,
                 r2Url,
                 assetType: frameRole === "end" ? "视频尾帧" : "视频首帧",
-                statusName: qcStatus === "black_frame" ? "废弃" : "待筛选",
+                statusName: qcStatus === "black_frame" ? "废弃" : shouldAutoLock ? "已入选" : "待筛选",
                 modelName: provider?.name || current.engine,
                 prompt: current.prompt,
                 skuId,
@@ -555,9 +597,9 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
         await env.DB.prepare(
           `INSERT INTO variants (
              id, project_id, shot_id, shot_code, version, parent_variant_id, source_job_id, r2_url, prompt, tweak_note,
-             engine, status, created_by, notion_asset_id, sku_id, media_type, aspect_ratio, ref_urls_json,
+             engine, status, locked_by, created_by, notion_asset_id, sku_id, media_type, aspect_ratio, ref_urls_json,
              seed, estimated_cost_usd, qc_status, qc_detail_json, take_role, manual_override, frame_role, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', 0, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, ?)`
         )
           .bind(
             varId,
@@ -569,18 +611,21 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
             current.id,
             r2Url,
             current.prompt,
-            params.tweak_note || (frameRole === "end" ? "基于首帧衍生尾帧 (Flux Kontext)" : `${provider?.name || current.engine} 生成`),
+            params.tweak_note || (isInpaintJob ? "C轨局部涂抹换物 (SKU Inpaint)" : frameRole === "end" ? "基于首帧衍生尾帧 (Flux Kontext)" : `${provider?.name || current.engine} 生成`),
             provider?.id || current.engine,
+            variantStatus,
+            shouldAutoLock ? current.created_by || "chris" : "",
             current.created_by,
             notionId || "",
             skuId,
             provider?.mediaOutput || "image",
             params.aspect_ratio || proj?.aspect_ratio || "9:16",
-            JSON.stringify(params.ref_urls || []),
+            JSON.stringify(refUrlsForVariant),
             finalSeed,
             estCost,
             qcStatus,
             JSON.stringify(qcDetail || {}),
+            variantManualOverride,
             frameRole,
             now
           )
@@ -588,6 +633,20 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
         break;
       } catch (e) {
         if (attempt === 2) throw e;
+      }
+    }
+
+    if (shouldAutoLock && current.shot_id) {
+      if (frameRole === "end") {
+        await env.DB.prepare("UPDATE shots SET locked_end_variant_id=? WHERE id=?")
+          .bind(varId, current.shot_id)
+          .run()
+          .catch(() => {});
+      } else {
+        await env.DB.prepare("UPDATE shots SET locked_start_variant_id=? WHERE id=?")
+          .bind(varId, current.shot_id)
+          .run()
+          .catch(() => {});
       }
     }
 
@@ -610,9 +669,9 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
         engine: provider?.id || current.engine,
         seed: finalSeed,
         qc_status: qcStatus,
-        status: "candidate",
+        status: variantStatus,
         created_by: current.created_by || "",
-        manual_override: 0,
+        manual_override: variantManualOverride,
         prompt: current.prompt,
       };
       await env.DB.prepare(
@@ -1244,6 +1303,307 @@ export async function onRequest(context) {
     return jResp({ ok: true, token, user: { username: uTrim, role: u.role || "成员", actorType } });
   }
 
+  // 1B. v4.5 手机扫码单次实拍底片信息读取（仅限有效单次令牌访问单镜，严禁暴露其他项目或资产）
+  if (route === "/mobile/live-plate-info" && request.method === "GET") {
+    const mobileToken = (url.searchParams.get("token") || "").trim();
+    if (!mobileToken) {
+      return jResp({ ok: false, error: "缺少一次性上传令牌 (token)" }, 401);
+    }
+    const tokenRow = await env.DB.prepare("SELECT * FROM live_upload_tokens WHERE token=?")
+      .bind(mobileToken)
+      .first()
+      .catch(() => null);
+    if (!tokenRow) {
+      return jResp({ ok: false, error: "上传令牌无效或不存在" }, 401);
+    }
+    const nowMs = Date.now();
+    if (String(tokenRow.used_at || "").trim() !== "") {
+      return jResp({ ok: false, error: "该一次性上传令牌已使用，请在电脑端重新生成二维码" }, 410);
+    }
+    if (!tokenRow.expires_at || Date.parse(tokenRow.expires_at) <= nowMs) {
+      return jResp({ ok: false, error: "该上传令牌已过期（有效期 15 分钟），请在电脑端重新生成二维码" }, 410);
+    }
+    const shot = await env.DB.prepare(
+      "SELECT id, code, title, live_shoot_guide_json, live_plate_r2_url FROM shots WHERE id=?"
+    )
+      .bind(tokenRow.shot_id)
+      .first()
+      .catch(() => null);
+    if (!shot) {
+      return jResp({ ok: false, error: "关联分镜不存在" }, 404);
+    }
+    return jResp({
+      ok: true,
+      shot_id: shot.id,
+      shot_code: shot.code || tokenRow.shot_code || "",
+      shot_title: shot.title || "",
+      project_id: tokenRow.project_id,
+      expires_at: tokenRow.expires_at,
+      guide: safeJsonParse(shot.live_shoot_guide_json, {}),
+      has_existing_plate: Boolean(String(shot.live_plate_r2_url || "").trim()),
+    });
+  }
+
+  // 1C. v4.5 实拍底片直传（双鉴权：已登录 Bearer Token 或 15 分钟单次手机上传令牌）
+  if (route === "/shots/upload-live-plate" && request.method === "POST") {
+    if (!env.ASSETS_BUCKET) {
+      return jResp({ ok: false, error: "当前环境未绑定 R2 存储桶 (ASSETS_BUCKET)" }, 500);
+    }
+
+    const authUser = await verifyAuth(request, env);
+    const ctHeader = String(request.headers.get("Content-Type") || "").toLowerCase();
+    let projectId = "";
+    let skuId = "";
+    let shotId = "";
+    let mobileToken = (url.searchParams.get("token") || "").trim();
+    let durationSec = 0;
+    let filename = "live_plate.mp4";
+    let contentType = "video/mp4";
+    let fileBytes = null;
+
+    if (ctHeader.includes("multipart/form-data")) {
+      const form = await request.formData();
+      const file = form.get("file");
+      if (!file || typeof file.arrayBuffer !== "function") {
+        return jResp({ ok: false, error: "请上传 .mp4 / .mov / .webm 实拍视频文件（字段名 file）" }, 400);
+      }
+      projectId = String(form.get("project_id") || "").trim();
+      skuId = String(form.get("sku_id") || "").trim();
+      shotId = String(form.get("shot_id") || "").trim();
+      if (!mobileToken) mobileToken = String(form.get("token") || "").trim();
+      durationSec = Number(form.get("duration_sec") || 0);
+      filename = String(file.name || "live_plate.mp4");
+      const rawMime = String(file.type || "").toLowerCase().split(";")[0].trim();
+      if (rawMime) contentType = rawMime;
+      else if (/\.mov$/i.test(filename)) contentType = "video/quicktime";
+      else if (/\.webm$/i.test(filename)) contentType = "video/webm";
+      else contentType = "video/mp4";
+      fileBytes = new Uint8Array(await file.arrayBuffer());
+    } else {
+      const body = await request.json().catch(() => ({}));
+      projectId = String(body.project_id || "").trim();
+      skuId = String(body.sku_id || "").trim();
+      shotId = String(body.shot_id || "").trim();
+      if (!mobileToken) mobileToken = String(body.token || "").trim();
+      durationSec = Number(body.duration_sec || 0);
+      filename = String(body.filename || "live_plate.mp4");
+      if (!body.data_url && !body.base64) {
+        return jResp({ ok: false, error: "请使用 multipart/form-data 上传 file 或传入 data_url / base64" }, 400);
+      }
+      try {
+        const parsed = parseDataUrlBytes(
+          body.data_url || `data:${/\.mov$/i.test(filename) ? "video/quicktime" : /\.webm$/i.test(filename) ? "video/webm" : "video/mp4"};base64,${body.base64}`
+        );
+        fileBytes = parsed.bytes;
+        contentType = parsed.contentType || (/\.mov$/i.test(filename) ? "video/quicktime" : /\.webm$/i.test(filename) ? "video/webm" : "video/mp4");
+      } catch (e) {
+        return jResp({ ok: false, error: `视频 Base64 解码失败：${e.message}` }, 400);
+      }
+    }
+
+    let actor = "chris";
+    let usedMobileToken = "";
+    if (!authUser) {
+      if (!mobileToken) {
+        return jResp({ ok: false, error: "登录已过期或缺少一次性手机上传令牌，请重新登录或扫码" }, 401);
+      }
+      const tokenRow = await env.DB.prepare("SELECT * FROM live_upload_tokens WHERE token=?")
+        .bind(mobileToken)
+        .first()
+        .catch(() => null);
+      if (!tokenRow) {
+        return jResp({ ok: false, error: "上传令牌无效或不存在" }, 401);
+      }
+      if (String(tokenRow.used_at || "").trim() !== "") {
+        return jResp({ ok: false, error: "该一次性上传令牌已使用，无法重复上传" }, 410);
+      }
+      if (!tokenRow.expires_at || Date.parse(tokenRow.expires_at) <= Date.now()) {
+        return jResp({ ok: false, error: "该上传令牌已过期（有效期 15 分钟），请重新扫码" }, 410);
+      }
+      if (shotId && shotId !== tokenRow.shot_id) {
+        return jResp({ ok: false, error: "上传令牌仅限指定分镜，与传入 shot_id 不匹配" }, 403);
+      }
+      projectId = tokenRow.project_id;
+      shotId = tokenRow.shot_id;
+      skuId = tokenRow.sku_id || "WS-LIP-001";
+      actor = tokenRow.created_by || "mobile";
+      usedMobileToken = mobileToken;
+    } else {
+      actor = resolveActor(request, authUser, null);
+    }
+
+    if (!shotId) {
+      return jResp({ ok: false, error: "缺少目标分镜 shot_id" }, 400);
+    }
+    const shotRow = await env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(shotId).first().catch(() => null);
+    if (!shotRow) {
+      return jResp({ ok: false, error: `目标分镜不存在: ${shotId}` }, 404);
+    }
+    if (!projectId) projectId = shotRow.project_id || "B02-B2_v3";
+    if (!skuId) {
+      const projRow = await env.DB.prepare("SELECT sku_id FROM projects WHERE id=?").bind(projectId).first().catch(() => null);
+      skuId = projRow?.sku_id || "WS-LIP-001";
+    }
+
+    if (!fileBytes || fileBytes.byteLength === 0) {
+      return jResp({ ok: false, error: "上传的实拍视频文件为空" }, 400);
+    }
+    if (fileBytes.byteLength > 95 * 1024 * 1024) {
+      return jResp({ ok: false, error: "单条实拍底片超过 95MB 上限，请适当裁剪后重试" }, 413);
+    }
+
+    const extMatch = filename.match(/\.(mp4|mov|webm)$/i);
+    let ext = extMatch ? extMatch[1].toLowerCase() : "";
+    const lowMime = String(contentType || "").toLowerCase().split(";")[0].trim();
+    if (lowMime === "video/quicktime" || ext === "mov") {
+      contentType = "video/quicktime";
+      ext = "mov";
+    } else if (lowMime === "video/webm" || ext === "webm") {
+      contentType = "video/webm";
+      ext = "webm";
+    } else if (lowMime === "video/mp4" || ext === "mp4") {
+      contentType = "video/mp4";
+      ext = "mp4";
+    } else {
+      return jResp({ ok: false, error: `不支持的实拍视频格式：${lowMime || filename}（仅支持 mp4 / mov / webm）` }, 400);
+    }
+
+    const now = new Date().toISOString();
+    if (usedMobileToken) {
+      const consumeRes = await env.DB.prepare(
+        "UPDATE live_upload_tokens SET used_at=? WHERE token=? AND COALESCE(used_at,'')='' AND expires_at > ?"
+      )
+        .bind(now, usedMobileToken, now)
+        .run();
+      if (Number(consumeRes?.meta?.changes || 0) !== 1) {
+        return jResp({ ok: false, error: "该一次性上传令牌已被使用或已过期，请在电脑端重新扫码" }, 409);
+      }
+    }
+
+    const safeProj = projectId.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const safeShotCode = String(shotRow.code || "SHOT").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ts = now.replace(/[-:T.Z]/g, "").slice(0, 14);
+    const r2Key = `live_plates/${safeProj}/${safeShotCode}/${ts}.${ext}`;
+
+    try {
+      await env.ASSETS_BUCKET.put(r2Key, fileBytes, {
+        httpMetadata: { contentType, cacheControl: "public, max-age=31536000, immutable" },
+      });
+    } catch (err) {
+      if (usedMobileToken) {
+        await env.DB.prepare("UPDATE live_upload_tokens SET used_at='' WHERE token=?")
+          .bind(usedMobileToken)
+          .run()
+          .catch(() => {});
+      }
+      return jResp({ ok: false, error: `实拍底片写入 R2 失败：${err.message}` }, 500);
+    }
+
+    const r2Url = `${getR2PublicBase(env)}/${r2Key}`;
+    let detectedDur = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
+    let detectedHasAudio = 1;
+    try {
+      const qc = await inspectMediaQuality(fileBytes, contentType, "video");
+      if (!detectedDur && Number(qc?.duration_sec || 0) > 0) detectedDur = Number(qc.duration_sec);
+      if (qc?.has_audio !== undefined) detectedHasAudio = Number(qc.has_audio) ? 1 : 0;
+    } catch {}
+    const finalDur = detectedDur > 0 ? detectedDur : 5.0;
+
+    await env.DB.prepare("UPDATE shots SET live_plate_r2_url=? WHERE id=?").bind(r2Url, shotRow.id).run();
+
+    const jobId = `job_plate_${crypto.randomUUID().slice(0, 10)}`;
+    const paramsObj = {
+      source_type: usedMobileToken ? "mobile_live_plate" : "live_plate",
+      sku_id: skuId,
+      filename,
+      r2_key: r2Key,
+      duration: finalDur,
+      trim_in_sec: 0,
+      trim_out_sec: finalDur,
+      size_bytes: fileBytes.byteLength,
+      view_tag: "live_plate",
+    };
+
+    await env.DB.prepare(
+      `INSERT INTO jobs (id, project_id, shot_id, shot_code, source_variant_id, job_type, engine, external_id, status_url, response_url, prompt, params_json, status, output_r2_url, error_msg, seed, estimated_cost_usd, qc_status, take_role, manual_override, actual_duration_sec, has_audio, trim_in_sec, trim_out_sec, created_by_actor, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, '', 'live_footage', 'live:plate', '', '', '', ?, ?, 'SUCCEEDED', ?, '', NULL, 0, 'ok', 'candidate', 1, ?, ?, 0, ?, 'human', ?, ?, ?)`
+    )
+      .bind(
+        jobId,
+        projectId,
+        shotRow.id,
+        shotRow.code || "LIVE",
+        `实拍真品底片 (${shotRow.code || "LIVE"})`,
+        JSON.stringify(paramsObj),
+        r2Url,
+        finalDur,
+        detectedHasAudio,
+        finalDur,
+        actor,
+        now,
+        now
+      )
+      .run();
+
+    await upsertR2IndexRow(env, {
+      r2Key,
+      r2Url,
+      sizeBytes: fileBytes.byteLength,
+      skuId,
+      projectId,
+      shotCode: shotRow.code || "",
+      assetKind: "video_take",
+      displayTitle: `${projectId} · ${shotRow.code || "LIVE"} 实拍真品底片`,
+      linkStatus: "linked",
+      notes: `实拍底片 (${usedMobileToken ? "手机扫码直传" : "工作台直传"}): ${filename}`,
+    }).catch(() => {});
+    await env.DB.prepare("UPDATE r2_objects SET view_tag='live_plate' WHERE r2_key=?")
+      .bind(r2Key)
+      .run()
+      .catch(() => {});
+
+    await logActivity(env, {
+      projectId,
+      actor,
+      actionType: "video_ready",
+      targetType: "shot",
+      targetId: shotRow.id,
+      summary: `[${actor}] ${usedMobileToken ? "手机扫码直传" : "上传"} ${shotRow.code} 实拍真品底片 (${(fileBytes.byteLength / 1024 / 1024).toFixed(2)} MB)，已绑定至分镜并就绪 Aleph 2.0 实拍融合`,
+      detail: {
+        job_id: jobId,
+        shot_id: shotRow.id,
+        shot_code: shotRow.code,
+        r2_key: r2Key,
+        r2_url: r2Url,
+        duration_sec: finalDur,
+        via_mobile_token: Boolean(usedMobileToken),
+      },
+      createdAt: now,
+    });
+
+    const [createdJob, updatedShot] = await Promise.all([
+      env.DB.prepare("SELECT * FROM jobs WHERE id=?").bind(jobId).first().catch(() => null),
+      env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(shotRow.id).first().catch(() => null),
+    ]);
+
+    return jResp({
+      ok: true,
+      r2_key: r2Key,
+      r2_url: r2Url,
+      job_id: jobId,
+      job: createdJob,
+      shot: updatedShot
+        ? {
+            ...updatedShot,
+            shot_mode: updatedShot.shot_mode || "ai_story",
+            gaze_mode: updatedShot.gaze_mode || "off_camera",
+            live_plate_r2_url: updatedShot.live_plate_r2_url || r2Url,
+            live_shoot_guide_json: updatedShot.live_shoot_guide_json || "{}",
+          }
+        : null,
+    });
+  }
+
   // 统一鉴权拦截
   const user = await verifyAuth(request, env);
   if (!user) {
@@ -1337,22 +1697,58 @@ export async function onRequest(context) {
       });
     }
 
+    const normalizedShots = shots.map((s) => ({
+      ...s,
+      shot_mode: s.shot_mode || "ai_story",
+      gaze_mode: s.gaze_mode || "off_camera",
+      live_plate_r2_url: s.live_plate_r2_url || "",
+      live_shoot_guide_json: s.live_shoot_guide_json || "{}",
+    }));
+
+    const normalizedSkuAssets = skuAssets.map((a) => ({
+      ...a,
+      view_tag: a.view_tag || inferSkuViewTag(a),
+    }));
+
+    const normalizedModels = models.map((m) => {
+      const explicitGaze = safeJsonParse(m.gaze_tags_json, {});
+      const anglesObj = safeJsonParse(m.angles_json, {});
+      const mergedGazeTags = {
+        ...(explicitGaze && typeof explicitGaze === "object" && !Array.isArray(explicitGaze) ? explicitGaze : {}),
+      };
+      if (anglesObj && typeof anglesObj === "object") {
+        for (const [angleKey, angleUrl] of Object.entries(anglesObj)) {
+          if (mergedGazeTags[angleKey] !== "off_camera" && mergedGazeTags[angleKey] !== "direct") {
+            mergedGazeTags[angleKey] = inferModelGazeTag(
+              `${angleKey} ${String(angleUrl || "")}`,
+              mergedGazeTags
+            );
+          }
+        }
+      }
+      return {
+        ...m,
+        gaze_tags_json: JSON.stringify(mergedGazeTags),
+        gaze_tags: mergedGazeTags,
+      };
+    });
+
     return jResp({
       ok: true,
       user,
       cloudStatus: getCloudStatus(env),
       providers: getProvidersCatalog(env),
       skus,
-      skuAssets,
+      skuAssets: normalizedSkuAssets,
       sceneAssets,
       activeSkuId,
       projects,
       activeProjectId: activeId,
-      shots,
+      shots: normalizedShots,
       variants,
       comments,
       jobs,
-      models,
+      models: normalizedModels,
       ciReports,
       presets,
       costSummary,
@@ -1360,6 +1756,493 @@ export async function onRequest(context) {
       latestActivitySeq: Number(maxSeqRow?.ms || 0),
       serverTime: new Date().toISOString(),
       counts: { notionAssets: notionAssetCount, r2Objects: r2Count },
+    });
+  }
+
+  // 2B. ==================== v4.5 三轨混合流水线与语义标签接口 ====================
+
+  // 更新分镜轨道模式 / 眼神模式 / 实拍指导卡
+  if (route === "/shots/mode" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const shotId = String(body.shot_id || "").trim();
+    if (!shotId) {
+      return jResp({ ok: false, error: "缺少分镜 shot_id" }, 400);
+    }
+    const existing = await env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(shotId).first().catch(() => null);
+    if (!existing) {
+      return jResp({ ok: false, error: `分镜不存在: ${shotId}` }, 404);
+    }
+    const projectId = String(body.project_id || existing.project_id || "").trim();
+    const actor = resolveActor(request, user, body);
+    const isAi = isAiActorRequest(request, user, body);
+    const pauseBlock = await checkAiPausedGuard(env, projectId, isAi, corsHeaders);
+    if (pauseBlock) return pauseBlock;
+
+    const validShotModes = ["ai_story", "live_relight", "hybrid_inpaint"];
+    const validGazeModes = ["off_camera", "direct"];
+
+    let nextShotMode = existing.shot_mode || "ai_story";
+    if (body.shot_mode !== undefined && body.shot_mode !== null && body.shot_mode !== "") {
+      const m = String(body.shot_mode).trim();
+      if (!validShotModes.includes(m)) {
+        return jResp({ ok: false, error: `无效的轨道模式 shot_mode：${m}（仅允许 ai_story / live_relight / hybrid_inpaint）` }, 400);
+      }
+      nextShotMode = m;
+    }
+
+    let nextGazeMode = existing.gaze_mode || "off_camera";
+    if (body.gaze_mode !== undefined && body.gaze_mode !== null && body.gaze_mode !== "") {
+      const g = String(body.gaze_mode).trim();
+      if (!validGazeModes.includes(g)) {
+        return jResp({ ok: false, error: `无效的眼神模式 gaze_mode：${g}（仅允许 off_camera / direct）` }, 400);
+      }
+      nextGazeMode = g;
+    }
+
+    let nextGuideJson = existing.live_shoot_guide_json || "{}";
+    if (body.live_shoot_guide_json !== undefined) {
+      if (typeof body.live_shoot_guide_json === "string") {
+        nextGuideJson = body.live_shoot_guide_json.trim() || "{}";
+      } else if (body.live_shoot_guide_json && typeof body.live_shoot_guide_json === "object") {
+        nextGuideJson = JSON.stringify(body.live_shoot_guide_json);
+      }
+    }
+
+    let nextIncludeProduct = Number(existing.include_product || 0);
+    if (body.include_product !== undefined) {
+      nextIncludeProduct = body.include_product ? 1 : 0;
+    } else if (nextShotMode === "hybrid_inpaint") {
+      nextIncludeProduct = 0;
+    }
+
+    await env.DB.prepare(
+      "UPDATE shots SET shot_mode=?, gaze_mode=?, live_shoot_guide_json=?, include_product=? WHERE id=?"
+    )
+      .bind(nextShotMode, nextGazeMode, nextGuideJson, nextIncludeProduct, shotId)
+      .run();
+
+    const now = new Date().toISOString();
+    const modeLabelMap = {
+      ai_story: "A轨·AI剧情",
+      live_relight: "B轨·实拍光影融合",
+      hybrid_inpaint: "C轨·局部涂抹换物",
+    };
+    const gazeLabel = nextGazeMode === "direct" ? "直视镜头 (direct)" : "非直视电影眼神 (off_camera)";
+    await logActivity(env, {
+      projectId,
+      actor,
+      actionType: "shot_mode_update",
+      targetType: "shot",
+      targetId: shotId,
+      summary: `[${actor}] 更新 ${existing.code} 制作轨道为「${modeLabelMap[nextShotMode] || nextShotMode}」· 眼神「${gazeLabel}」`,
+      detail: {
+        shot_id: shotId,
+        shot_code: existing.code,
+        shot_mode: nextShotMode,
+        gaze_mode: nextGazeMode,
+        include_product: nextIncludeProduct,
+      },
+      createdAt: now,
+    });
+
+    const updated = await env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(shotId).first();
+    return jResp({
+      ok: true,
+      shot: updated
+        ? {
+            ...updated,
+            shot_mode: updated.shot_mode || "ai_story",
+            gaze_mode: updated.gaze_mode || "off_camera",
+            live_plate_r2_url: updated.live_plate_r2_url || "",
+            live_shoot_guide_json: updated.live_shoot_guide_json || "{}",
+          }
+        : null,
+    });
+  }
+
+  // 更新 SKU 视角标签 / 模特眼神标签 / R2 对象语义标签
+  if (route === "/assets/semantic-tag" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const target = String(body.target || "").trim();
+
+    if (target === "sku_asset") {
+      const id = String(body.id || "").trim();
+      const viewTag = String(body.view_tag || "").trim();
+      if (!id) return jResp({ ok: false, error: "缺少 SKU 资产 id" }, 400);
+      if (!["packshot", "lifestyle", "live_plate"].includes(viewTag)) {
+        return jResp({ ok: false, error: `无效的视角标签 view_tag：${viewTag}（仅允许 packshot / lifestyle / live_plate）` }, 400);
+      }
+      const row = await env.DB.prepare("SELECT * FROM sku_assets WHERE id=?").bind(id).first().catch(() => null);
+      if (!row) return jResp({ ok: false, error: `SKU 资产不存在: ${id}` }, 404);
+      await env.DB.prepare("UPDATE sku_assets SET view_tag=? WHERE id=?").bind(viewTag, id).run();
+      if (row.r2_url) {
+        const key = extractR2KeyFromUrl(env, row.r2_url);
+        if (key) {
+          await env.DB.prepare("UPDATE r2_objects SET view_tag=? WHERE r2_key=? OR r2_url=?")
+            .bind(viewTag, key, row.r2_url)
+            .run()
+            .catch(() => {});
+        } else {
+          await env.DB.prepare("UPDATE r2_objects SET view_tag=? WHERE r2_url=?")
+            .bind(viewTag, row.r2_url)
+            .run()
+            .catch(() => {});
+        }
+      }
+      return jResp({ ok: true, updated: { target: "sku_asset", id, view_tag: viewTag } });
+    }
+
+    if (target === "model_angle") {
+      const modelCheck = checkModelCode(body.model_code || "");
+      if (!modelCheck.ok) return jResp({ ok: false, error: modelCheck.error }, 400);
+      const angleKey = String(body.angle_key || "").trim();
+      const gazeTag = String(body.gaze_tag || "").trim();
+      if (!angleKey) return jResp({ ok: false, error: "缺少模特角度 angle_key" }, 400);
+      if (!["off_camera", "direct"].includes(gazeTag)) {
+        return jResp({ ok: false, error: `无效的眼神标签 gaze_tag：${gazeTag}（仅允许 off_camera / direct）` }, 400);
+      }
+      const mRow = await env.DB.prepare("SELECT * FROM signed_models WHERE code=?").bind(modelCheck.code).first().catch(() => null);
+      if (!mRow) return jResp({ ok: false, error: `签约模特不存在: ${modelCheck.code}` }, 404);
+      const gazeMap = safeJsonParse(mRow.gaze_tags_json, {});
+      gazeMap[angleKey] = gazeTag;
+      await env.DB.prepare("UPDATE signed_models SET gaze_tags_json=? WHERE code=?")
+        .bind(JSON.stringify(gazeMap), modelCheck.code)
+        .run();
+      const angles = safeJsonParse(mRow.angles_json, {});
+      const angleUrl = String(angles?.[angleKey] || "").trim();
+      if (angleUrl) {
+        const key = extractR2KeyFromUrl(env, angleUrl);
+        if (key) {
+          await env.DB.prepare("UPDATE r2_objects SET gaze_tag=? WHERE r2_key=? OR r2_url=?")
+            .bind(gazeTag, key, angleUrl)
+            .run()
+            .catch(() => {});
+        } else {
+          await env.DB.prepare("UPDATE r2_objects SET gaze_tag=? WHERE r2_url=?")
+            .bind(gazeTag, angleUrl)
+            .run()
+            .catch(() => {});
+        }
+      }
+      return jResp({
+        ok: true,
+        updated: {
+          target: "model_angle",
+          model_code: modelCheck.code,
+          angle_key: angleKey,
+          gaze_tag: gazeTag,
+          gaze_tags: gazeMap,
+        },
+      });
+    }
+
+    if (target === "r2_object") {
+      const r2Key = String(body.r2_key || "").trim();
+      if (!r2Key) return jResp({ ok: false, error: "缺少 r2_key" }, 400);
+      const sets = [];
+      const binds = [];
+      if (body.gaze_tag !== undefined) {
+        const gt = String(body.gaze_tag || "").trim();
+        if (gt && !["off_camera", "direct"].includes(gt)) {
+          return jResp({ ok: false, error: `无效的 gaze_tag：${gt}` }, 400);
+        }
+        sets.push("gaze_tag=?");
+        binds.push(gt);
+      }
+      if (body.view_tag !== undefined) {
+        const vt = String(body.view_tag || "").trim();
+        if (vt && !["packshot", "lifestyle", "live_plate"].includes(vt)) {
+          return jResp({ ok: false, error: `无效的 view_tag：${vt}` }, 400);
+        }
+        sets.push("view_tag=?");
+        binds.push(vt);
+      }
+      if (sets.length === 0) {
+        return jResp({ ok: false, error: "请提供 gaze_tag 或 view_tag" }, 400);
+      }
+      binds.push(r2Key);
+      await env.DB.prepare(`UPDATE r2_objects SET ${sets.join(", ")} WHERE r2_key=?`).bind(...binds).run();
+      return jResp({
+        ok: true,
+        updated: {
+          target: "r2_object",
+          r2_key: r2Key,
+          ...(body.gaze_tag !== undefined ? { gaze_tag: String(body.gaze_tag || "").trim() } : {}),
+          ...(body.view_tag !== undefined ? { view_tag: String(body.view_tag || "").trim() } : {}),
+        },
+      });
+    }
+
+    return jResp({ ok: false, error: "不支持的语义标签目标 target（仅支持 sku_asset / model_angle / r2_object）" }, 400);
+  }
+
+  // 生成 15 分钟单次手机实拍上传令牌（严格绑定单个分镜、单次使用）
+  if (route === "/shots/live-upload-token" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const shotId = String(body.shot_id || "").trim();
+    if (!shotId) {
+      return jResp({ ok: false, error: "缺少目标分镜 shot_id" }, 400);
+    }
+    const shot = await env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(shotId).first().catch(() => null);
+    if (!shot) {
+      return jResp({ ok: false, error: `分镜不存在: ${shotId}` }, 404);
+    }
+    const projectId = String(shot.project_id || body.project_id || "").trim();
+    const proj = projectId
+      ? await env.DB.prepare("SELECT sku_id FROM projects WHERE id=?").bind(projectId).first().catch(() => null)
+      : null;
+    const skuId = proj?.sku_id || "WS-LIP-001";
+    const actor = resolveActor(request, user, body);
+
+    const randBytes = new Uint8Array(32);
+    crypto.getRandomValues(randBytes);
+    const token = Array.from(randBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    const now = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+    await env.DB.prepare(
+      `INSERT INTO live_upload_tokens (token, project_id, shot_id, shot_code, sku_id, created_by, expires_at, used_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '', ?)`
+    )
+      .bind(token, projectId, shot.id, shot.code || "", skuId, actor, expiresAt, now)
+      .run();
+
+    return jResp({
+      ok: true,
+      token,
+      expires_at: expiresAt,
+      upload_url: `${url.origin}/mobile-upload.html?token=${token}`,
+      shot: {
+        id: shot.id,
+        code: shot.code || "",
+        title: shot.title || "",
+        project_id: projectId,
+        live_shoot_guide_json: shot.live_shoot_guide_json || "{}",
+      },
+    });
+  }
+
+  // C 轨局部涂抹蒙版换物精修（POST /api/images/inpaint-sku -> Flux Pro Fill / Flux Kontext Max Multi）
+  if (route === "/images/inpaint-sku" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const {
+      project_id = "",
+      shot_id = "",
+      base_variant_id = "",
+      mask_data_url = "",
+      sku_ref_url = "",
+      prompt = "",
+      provider_id = "fal:flux-pro-fill",
+      seed = null,
+      auto_lock = false,
+    } = body;
+
+    if (!base_variant_id) {
+      return jResp({ ok: false, error: "缺少底图母板 base_variant_id" }, 400);
+    }
+    if (!mask_data_url) {
+      return jResp({ ok: false, error: "请先在画布上涂抹需要替换产品的区域以生成蒙版 (mask_data_url)" }, 400);
+    }
+
+    const baseVar = await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(base_variant_id).first().catch(() => null);
+    if (!baseVar) {
+      return jResp({ ok: false, error: `底图母板不存在: ${base_variant_id}` }, 404);
+    }
+
+    const resolvedProjectId = String(project_id || baseVar.project_id || "").trim();
+    const resolvedShotId = String(shot_id || baseVar.shot_id || "").trim();
+    const actor = resolveActor(request, user, body);
+    const isAi = isAiActorRequest(request, user, body);
+    const createdByActor = isAi ? "ai" : "human";
+    const pauseBlock = await checkAiPausedGuard(env, resolvedProjectId, isAi, corsHeaders);
+    if (pauseBlock) return pauseBlock;
+
+    const [proj, shotRow] = await Promise.all([
+      env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(resolvedProjectId).first().catch(() => null),
+      resolvedShotId
+        ? env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(resolvedShotId).first().catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const skuId = baseVar.sku_id || proj?.sku_id || "WS-LIP-001";
+    const skuRow = await env.DB.prepare("SELECT * FROM skus WHERE id=?").bind(skuId).first().catch(() => null);
+
+    const modelCheck = checkModelCode(body.model_code || proj?.model_id || "EU-03");
+    if (!modelCheck.ok) {
+      return jResp({ ok: false, error: modelCheck.error }, 400);
+    }
+    const modelCode = modelCheck.code;
+
+    const eliminatedHit = checkEliminatedUrls([baseVar.r2_url, sku_ref_url].filter(Boolean));
+    if (eliminatedHit) {
+      return jResp({ ok: false, error: `换物参考素材包含已淘汰模特 ${eliminatedHit}，望舒严禁使用` }, 400);
+    }
+
+    const ciIssues = evaluateBrandCi("C轨局部换物指令", prompt || "", false);
+    if (ciIssues.length > 0) {
+      return jResp({ ok: false, error: `局部换物提示词触发望舒品牌红线拦截：${ciIssues.join("；")}` }, 400);
+    }
+
+    let maskParsed;
+    try {
+      maskParsed = parseDataUrlBytes(mask_data_url);
+    } catch (e) {
+      return jResp({ ok: false, error: `蒙版 PNG 解码失败：${e.message}` }, 400);
+    }
+    if (maskParsed.contentType !== "image/png") {
+      return jResp({ ok: false, error: `蒙版必须为 PNG 格式（当前为 ${maskParsed.contentType}）` }, 400);
+    }
+    if (!maskParsed.bytes || maskParsed.bytes.byteLength === 0) {
+      return jResp({ ok: false, error: "蒙版 PNG 数据为空" }, 400);
+    }
+    if (maskParsed.bytes.byteLength > 15 * 1024 * 1024) {
+      return jResp({ ok: false, error: "蒙版 PNG 超过 15MB 限制" }, 413);
+    }
+
+    const allowedProviders = ["fal:flux-pro-fill", "fal:flux-kontext-multi"];
+    const targetProviderId = allowedProviders.includes(provider_id) ? provider_id : "fal:flux-pro-fill";
+    const provider = findProvider(targetProviderId);
+    if (!provider) {
+      return jResp({ ok: false, error: `未找到局部换物引擎：${targetProviderId}` }, 400);
+    }
+    if (!hasEnvKey(env, provider.secretKey)) {
+      return jResp({ ok: false, error: `服务端尚未配置 ${provider.secretKey} 密钥` }, 500);
+    }
+    if (!env.ASSETS_BUCKET) {
+      return jResp({ ok: false, error: "当前环境未绑定 R2 存储桶 (ASSETS_BUCKET)，无法持久化涂抹蒙版" }, 500);
+    }
+
+    const now = new Date().toISOString();
+    const safeProj = (resolvedProjectId || "PROJ").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const safeShotCode = String(shotRow?.code || baseVar.shot_code || "SHOT").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ts = now.replace(/[-:T.Z]/g, "").slice(0, 14);
+    const maskKey = `masks/${safeProj}/${safeShotCode}/${ts}_mask.png`;
+
+    await env.ASSETS_BUCKET.put(maskKey, maskParsed.bytes, {
+      httpMetadata: { contentType: "image/png", cacheControl: "public, max-age=31536000, immutable" },
+    });
+    const maskUrl = `${getR2PublicBase(env)}/${maskKey}`;
+
+    await upsertR2IndexRow(env, {
+      r2Key: maskKey,
+      r2Url: maskUrl,
+      sizeBytes: maskParsed.bytes.byteLength,
+      skuId,
+      projectId: resolvedProjectId,
+      shotCode: safeShotCode,
+      assetKind: "mask",
+      displayTitle: `${resolvedProjectId} · ${safeShotCode} 局部换物蒙版`,
+      linkStatus: "linked",
+      notes: "C轨局部涂抹换物蒙版 (SKU Inpaint Mask)",
+    }).catch(() => {});
+
+    const skuAnchor =
+      skuRow?.prompt_anchor?.trim() ||
+      "WangShu WS-LIP-001 slender 3.93:1 warm ivory porcelain square lipstick tube (#F4EBDE, 20.5x20.5x68.5mm) with 12mm mirror-gold dome finial (total 80.5mm) and champagne-gold (#DEBA76) plum blossom & WANGSHU serif wordmark";
+    const userDirective = String(prompt || "").trim();
+    const inpaintDirective = `Replace ONLY the masked region with the exact WangShu lipstick tube (${skuAnchor}), seamlessly matching 3200K lighting, skin tone, and finger contact shadows; preserve face, fingers, and background unchanged.`;
+    const compiledPrompt = compileCreativePrompt({
+      rawPrompt: userDirective ? `${userDirective}. ${inpaintDirective}` : inpaintDirective,
+      modelCode,
+      skuRow,
+      includeProduct: true,
+      shadeText: shotRow?.lip_state || "",
+    });
+
+    const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
+    const webhookUrl = await makeWebhookUrl(url, env, jobId);
+    const parsedSeed = parseOptionalSeed(seed);
+    const estCost = Number(estimateJobCostUsd(provider.id, { count: 1 }) || 0);
+    const cleanSkuRefUrl = String(sku_ref_url || "").trim();
+    const aspectRatio = baseVar.aspect_ratio || shotRow?.aspect_ratio || proj?.aspect_ratio || "9:16";
+
+    const sub =
+      provider.id === "fal:flux-pro-fill"
+        ? await provider.submit(env, {
+            prompt: compiledPrompt,
+            imageUrl: baseVar.r2_url,
+            maskUrl,
+            seed: parsedSeed,
+            webhookUrl,
+          })
+        : await provider.submit(env, {
+            prompt: compiledPrompt,
+            imageUrls: [baseVar.r2_url, cleanSkuRefUrl, maskUrl].filter(Boolean),
+            aspectRatio,
+            seed: parsedSeed,
+            webhookUrl,
+          });
+
+    const refUrls = [baseVar.r2_url, cleanSkuRefUrl, maskUrl].filter(Boolean);
+    const jobParams = {
+      sku_id: skuId,
+      inpaint_mode: true,
+      base_variant_id: baseVar.id,
+      base_variant_r2_url: baseVar.r2_url,
+      mask_r2_url: maskUrl,
+      sku_ref_url: cleanSkuRefUrl,
+      ref_urls: refUrls,
+      aspect_ratio: aspectRatio,
+      frame_role: baseVar.frame_role === "end" ? "end" : "start",
+      auto_lock: Boolean(auto_lock),
+      seed: parsedSeed,
+      tweak_note: "C轨局部涂抹换物 (SKU Inpaint)",
+    };
+
+    await env.DB.prepare(
+      `INSERT INTO jobs (
+         id, project_id, shot_id, shot_code, source_variant_id, job_type, engine,
+         external_id, status_url, response_url, prompt, params_json, status,
+         seed, estimated_cost_usd, qc_status, take_role, manual_override, created_by_actor, created_by, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, 'image_inpaint', ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, 'ok', 'candidate', 0, ?, ?, ?, ?)`
+    )
+      .bind(
+        jobId,
+        resolvedProjectId,
+        resolvedShotId,
+        safeShotCode,
+        baseVar.id,
+        provider.id,
+        sub.externalId || "",
+        sub.statusUrl || "",
+        sub.responseUrl || "",
+        compiledPrompt,
+        JSON.stringify(jobParams),
+        parsedSeed,
+        estCost,
+        createdByActor,
+        actor,
+        now,
+        now
+      )
+      .run();
+
+    await logActivity(env, {
+      projectId: resolvedProjectId,
+      actor,
+      actionType: "inpaint_submit",
+      targetType: "variant",
+      targetId: baseVar.id,
+      summary: `${isAi ? "[AI 导演]" : `[${actor}]`} 发起 ${safeShotCode} v${baseVar.version} C 轨局部涂抹换物（${provider.name}）`,
+      detail: {
+        job_id: jobId,
+        base_variant_id: baseVar.id,
+        mask_r2_url: maskUrl,
+        sku_ref_url: cleanSkuRefUrl,
+        provider_id: provider.id,
+        auto_lock: Boolean(auto_lock),
+        prompt: compiledPrompt,
+        estimated_cost_usd: estCost,
+      },
+      createdAt: now,
+    });
+
+    return jResp({
+      ok: true,
+      job_id: jobId,
+      job_ids: [jobId],
+      mask_r2_url: maskUrl,
+      compiled_prompt: compiledPrompt,
+      estimated_cost_usd: estCost,
     });
   }
 
@@ -2217,7 +3100,22 @@ export async function onRequest(context) {
       return jResp({ ok: false, error: `参考素材 URL 包含已淘汰模特 ${eliminatedUrlHit}，严禁拉取已淘汰模特进入生成链路` }, 400);
     }
 
-    const includeProduct = Boolean(body.include_product ?? shotRow?.include_product);
+    let includeProduct = Boolean(body.include_product ?? shotRow?.include_product);
+    const isHybridStep1 = shotRow?.shot_mode === "hybrid_inpaint" && !body.force_include_product;
+    let hybridStep1Filtered = false;
+    if (isHybridStep1) {
+      if (includeProduct) hybridStep1Filtered = true;
+      includeProduct = false;
+    }
+
+    const [modelGazeRow, skuAssetsForFilter] = await Promise.all([
+      env.DB.prepare("SELECT gaze_tags_json FROM signed_models WHERE code=?").bind(modelCode).first().catch(() => null),
+      isHybridStep1
+        ? env.DB.prepare("SELECT * FROM sku_assets WHERE sku_id=?").bind(skuId).all().then((r) => r.results || []).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const modelGazeMap = safeJsonParse(modelGazeRow?.gaze_tags_json, {});
+
     const rawPrompt = String(body.prompt || "").trim();
 
     const needsPrompt = targetProviders.some(
@@ -2253,7 +3151,14 @@ export async function onRequest(context) {
     const perProviderResults = await Promise.all(
       targetProviders.map(async (provider) => {
         // 组装该引擎参考图列表（去重并按引擎 maxRefImages 上限安全截断）
-        const rawRefUrls = Array.isArray(body.image_urls) ? body.image_urls.filter(Boolean) : [];
+        let rawRefUrls = Array.isArray(body.image_urls) ? body.image_urls.filter(Boolean) : [];
+        if (isHybridStep1 && rawRefUrls.length > 0) {
+          const { filteredUrls, removedUrls } = filterHybridStep1ProductRefs(rawRefUrls, skuAssetsForFilter);
+          if (removedUrls.length > 0) {
+            hybridStep1Filtered = true;
+            rawRefUrls = filteredUrls;
+          }
+        }
         if (rawRefUrls.length === 0 && baseVar?.r2_url) rawRefUrls.push(baseVar.r2_url);
         if (includeProduct && shotRow?.product_ref_url && !rawRefUrls.includes(shotRow.product_ref_url) && provider.maxRefImages > 1) {
           rawRefUrls.push(shotRow.product_ref_url);
@@ -2341,6 +3246,7 @@ export async function onRequest(context) {
             hero_parent_job_id: v4HeroParentJobId,
             seed: jobSeed,
             safe_rewrite: Boolean(body.safe_rewrite),
+            hybrid_step1_filtered: hybridStep1Filtered,
           };
           if (shootoutGroupId) jobParams.shootout_group_id = shootoutGroupId;
 
@@ -2380,12 +3286,14 @@ export async function onRequest(context) {
           localJobIds.push(jobId);
         }
 
-        return { providerId: provider.id, providerName: provider.name, mediaOutput: provider.mediaOutput, jobIds: localJobIds, compiledPrompt: finalPrompt, cost: localCost };
+        return { providerId: provider.id, providerName: provider.name, mediaOutput: provider.mediaOutput, jobIds: localJobIds, compiledPrompt: finalPrompt, cost: localCost, usedRefUrls: refUrls };
       })
     );
 
     const jobIds = perProviderResults.flatMap((r) => r.jobIds);
     const totalCost = perProviderResults.reduce((acc, r) => acc + r.cost, 0);
+    const allUsedRefs = [...new Set(perProviderResults.flatMap((r) => r.usedRefUrls || []))];
+    const gazeCheck = detectDirectGazeViolation(allUsedRefs, shotRow?.gaze_mode || "off_camera", modelGazeMap);
     const isVideoGen = targetProviders.some((p) => p.mediaOutput === "video");
     const targetPid = proj?.id || body.project_id || "B02-B2_v3";
 
@@ -2405,6 +3313,8 @@ export async function onRequest(context) {
         source_variant_id: baseVar?.id || "",
         estimated_cost_usd: Number(totalCost.toFixed(4)),
         created_by_actor: createdByActor,
+        hybrid_step1_filtered: hybridStep1Filtered,
+        gaze_warning: gazeCheck.warningMessage,
       },
       createdAt: now,
     });
@@ -2417,10 +3327,13 @@ export async function onRequest(context) {
       job_ids: jobIds,
       compiled_prompt: perProviderResults[0]?.compiledPrompt || effectiveRawPrompt,
       estimated_total_cost_usd: Number(totalCost.toFixed(4)),
+      hybrid_step1_filtered: hybridStep1Filtered,
+      gaze_warning: gazeCheck.warningMessage,
+      flagged_direct_gaze_urls: gazeCheck.matchedUrls,
     });
   }
 
-  // 兼容保留 v2.0 /api/tweak（接入 v3.2 护栏编译器、seed、safe_rewrite、frame_role、Webhook 与成本估算）
+  // 兼容保留 v2.0 /api/tweak（接入 v3.2 护栏编译器、seed、safe_rewrite、frame_role、Webhook、C轨过滤与眼神告警）
   if (route === "/tweak" && request.method === "POST") {
     const reqBody = await request.json();
     const {
@@ -2433,6 +3346,7 @@ export async function onRequest(context) {
       seed = null,
       safe_rewrite = false,
       frame_role = "start",
+      force_include_product = false,
     } = reqBody;
     const baseVar = await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(variant_id).first();
     if (!baseVar) return jResp({ ok: false, error: "基准分镜帧不存在" }, 404);
@@ -2449,16 +3363,10 @@ export async function onRequest(context) {
       return jResp({ ok: false, error: `微调指令触发望舒品牌红线拦截：${ciIssues.join("；")}` }, 400);
     }
 
-    const refUrls = [baseVar.r2_url, ...(Array.isArray(extra_ref_urls) ? extra_ref_urls.filter(Boolean) : [])];
-    const eliminatedUrlHit = checkEliminatedUrls(refUrls);
+    const rawRefUrls = [baseVar.r2_url, ...(Array.isArray(extra_ref_urls) ? extra_ref_urls.filter(Boolean) : [])];
+    const eliminatedUrlHit = checkEliminatedUrls(rawRefUrls);
     if (eliminatedUrlHit) {
       return jResp({ ok: false, error: `微调参考图包含已淘汰模特 ${eliminatedUrlHit}，严禁使用` }, 400);
-    }
-
-    const chosenId = refUrls.length > 1 && provider_id === "fal:flux-kontext" ? "fal:flux-kontext-multi" : provider_id;
-    const provider = findProvider(chosenId) || findProvider("fal:flux-kontext");
-    if (!hasEnvKey(env, provider.secretKey)) {
-      return jResp({ ok: false, error: `服务端尚未配置 ${provider.secretKey} Secret` }, 500);
     }
 
     const proj = await env.DB.prepare("SELECT * FROM projects WHERE id=?").bind(baseVar.project_id).first();
@@ -2468,13 +3376,45 @@ export async function onRequest(context) {
     const modelCheck = checkModelCode(proj?.model_id || "EU-03");
     if (!modelCheck.ok) return jResp({ ok: false, error: modelCheck.error }, 400);
     const modelCode = modelCheck.code;
+
+    const isHybridStep1 = shotRow?.shot_mode === "hybrid_inpaint" && !force_include_product;
+    const [modelGazeRow, skuAssetsForFilter] = await Promise.all([
+      env.DB.prepare("SELECT gaze_tags_json FROM signed_models WHERE code=?").bind(modelCode).first().catch(() => null),
+      isHybridStep1
+        ? env.DB.prepare("SELECT * FROM sku_assets WHERE sku_id=?").bind(skuId).all().then((r) => r.results || []).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const modelGazeMap = safeJsonParse(modelGazeRow?.gaze_tags_json, {});
+
+    let refUrls = rawRefUrls;
+    let hybridStep1Filtered = false;
+    let includeProduct = Boolean(shotRow?.include_product) || refUrls.length > 1;
+    if (isHybridStep1) {
+      const { filteredUrls, removedUrls } = filterHybridStep1ProductRefs(rawRefUrls, skuAssetsForFilter);
+      if (removedUrls.length > 0) {
+        hybridStep1Filtered = true;
+        refUrls = filteredUrls.length > 0 ? filteredUrls : [baseVar.r2_url];
+      }
+      if (includeProduct) {
+        hybridStep1Filtered = true;
+        includeProduct = false;
+      }
+    }
+
+    const chosenId = refUrls.length > 1 && provider_id === "fal:flux-kontext" ? "fal:flux-kontext-multi" : provider_id;
+    const provider = findProvider(chosenId) || findProvider("fal:flux-kontext");
+    if (!hasEnvKey(env, provider.secretKey)) {
+      return jResp({ ok: false, error: `服务端尚未配置 ${provider.secretKey} Secret` }, 500);
+    }
+
+    const gazeCheck = detectDirectGazeViolation(refUrls, shotRow?.gaze_mode || "off_camera", modelGazeMap);
     const effectiveInstruction = applySafeRewriteIfEnabled(instruction, modelCode, Boolean(safe_rewrite));
 
     const mergedPrompt = compileCreativePrompt({
       rawPrompt: effectiveInstruction,
       modelCode,
       skuRow,
-      includeProduct: Boolean(shotRow?.include_product) || refUrls.length > 1,
+      includeProduct,
       basePrompt: baseVar.prompt,
     });
 
@@ -2527,6 +3467,7 @@ export async function onRequest(context) {
             seed: jobSeed,
             safe_rewrite: Boolean(safe_rewrite),
             frame_role: resolvedFrameRole,
+            hybrid_step1_filtered: hybridStep1Filtered,
           }),
           jobSeed,
           estCost,
@@ -2557,6 +3498,8 @@ export async function onRequest(context) {
         job_ids: createdJobs,
         estimated_cost_usd: Number(totalCost.toFixed(4)),
         created_by_actor: createdByActor,
+        hybrid_step1_filtered: hybridStep1Filtered,
+        gaze_warning: gazeCheck.warningMessage,
       },
       createdAt: now,
     });
@@ -2567,6 +3510,9 @@ export async function onRequest(context) {
       frame_role: resolvedFrameRole,
       compiled_prompt: mergedPrompt,
       estimated_total_cost_usd: Number(totalCost.toFixed(4)),
+      hybrid_step1_filtered: hybridStep1Filtered,
+      gaze_warning: gazeCheck.warningMessage,
+      flagged_direct_gaze_urls: gazeCheck.matchedUrls,
     });
   }
 
@@ -2735,7 +3681,7 @@ export async function onRequest(context) {
     });
   }
 
-  // 兼容升级 v4.0 /api/video（支持自动识别分镜已锁尾帧启用 FLF + 运镜参数 + @Element + 多镜连拍 + 实拍表演驱动 + Runway/Kling O3/Seedance 2.5 + EU-03 锁脸注入）
+  // 兼容升级 v4.5 /api/video（支持 B 轨 live_plate_r2_url 自动挂载 + Aleph 2.0 前景锁真品 & subtle/scene_swap 双版 PK + FLF + 运镜 + @Element + EU-03 锁脸注入）
   if (route === "/video" && request.method === "POST") {
     const reqBody = await request.json();
     const {
@@ -2769,6 +3715,10 @@ export async function onRequest(context) {
       generate_audio,
       seed = null,
       safe_rewrite = false,
+      preserve_foreground_product = true,
+      style_ref_url = "",
+      relight_strength = "",
+      batch_relight_compare = false,
     } = reqBody;
 
     const v4Elements = Array.isArray(elements) ? elements.filter(Boolean) : [];
@@ -2785,35 +3735,48 @@ export async function onRequest(context) {
     const { obj: v4CameraControlObj, json: v4CameraControlJson } = normalizeCameraControl(camera_control);
     const hasExplicitGenerateAudio = generate_audio !== undefined && generate_audio !== null;
     const baseGenerateAudio = Boolean(generate_audio);
+    const resolvedStyleRefUrl = String(style_ref_url || "").trim();
+    const resolvedPreserveFg = preserve_foreground_product !== false;
+    const resolvedRelightStrength =
+      relight_strength === "subtle" || relight_strength === "scene_swap" ? relight_strength : "";
 
     const baseVar = variant_id ? await env.DB.prepare("SELECT * FROM variants WHERE id=?").bind(variant_id).first() : null;
     if (variant_id && !baseVar) return jResp({ ok: false, error: "分镜首帧不存在" }, 404);
     const resolvedFirstImageUrl = baseVar?.r2_url || String(first_image_url || "").trim();
-    if (!resolvedFirstImageUrl && !source_video_url && !v4PerfVideoUrl && v4Elements.length === 0) {
+
+    const resolvedShotId = baseVar?.shot_id || shot_id || "";
+    const shotRow = resolvedShotId
+      ? await env.DB.prepare("SELECT * FROM shots WHERE id=?").bind(resolvedShotId).first().catch(() => null)
+      : null;
+    const resolvedProjectId = baseVar?.project_id || shotRow?.project_id || project_id || "B02-B2_v3";
+    const resolvedShotCode = baseVar?.shot_code || shotRow?.code || shot_code || "CLIP";
+
+    let resolvedSourceVideoUrl = String(source_video_url || "").trim();
+    if (
+      !resolvedSourceVideoUrl &&
+      shotRow?.live_plate_r2_url &&
+      (model === "runway:aleph2" || shotRow.shot_mode === "live_relight")
+    ) {
+      resolvedSourceVideoUrl = String(shotRow.live_plate_r2_url).trim();
+    }
+
+    if (!resolvedFirstImageUrl && !resolvedSourceVideoUrl && !v4PerfVideoUrl && v4Elements.length === 0) {
       return jResp({ ok: false, error: "分镜首帧不存在，且未提供首帧图片 URL 或原视频 URL" }, 404);
     }
 
-    const resolvedProjectId = baseVar?.project_id || project_id || "B02-B2_v3";
     const actor = resolveActor(request, user, reqBody);
     const isAi = isAiActorRequest(request, user, reqBody);
     const createdByActor = isAi ? "ai" : "human";
     const pauseBlock = await checkAiPausedGuard(env, resolvedProjectId, isAi, corsHeaders);
     if (pauseBlock) return pauseBlock;
 
-    const resolvedShotId = baseVar?.shot_id || shot_id || "";
-    const resolvedShotCode = baseVar?.shot_code || shot_code || "CLIP";
-
     // 自动识别该分镜是否已锁定尾帧 (End Frame)，若调用方未手动传 end_image_url 则自动补齐启用 FLF
     let resolvedEndImageUrl = String(end_image_url || "").trim();
     let autoDetectedEndFrame = false;
-    if (!resolvedEndImageUrl && auto_detect_end_frame && resolvedShotId && !source_video_url && !v4PerfVideoUrl) {
-      const shotObj = await env.DB.prepare("SELECT locked_end_variant_id FROM shots WHERE id=?")
-        .bind(resolvedShotId)
-        .first()
-        .catch(() => null);
-      let endVar = shotObj?.locked_end_variant_id
+    if (!resolvedEndImageUrl && auto_detect_end_frame && resolvedShotId && !resolvedSourceVideoUrl && !v4PerfVideoUrl) {
+      let endVar = shotRow?.locked_end_variant_id
         ? await env.DB.prepare("SELECT r2_url FROM variants WHERE id=? AND r2_url != ''")
-            .bind(shotObj.locked_end_variant_id)
+            .bind(shotRow.locked_end_variant_id)
             .first()
             .catch(() => null)
         : null;
@@ -2849,7 +3812,8 @@ export async function onRequest(context) {
       [
         resolvedFirstImageUrl,
         resolvedEndImageUrl,
-        source_video_url,
+        resolvedSourceVideoUrl,
+        resolvedStyleRefUrl,
         v4PerfVideoUrl,
         ...extraMultiRefs,
         ...extractUrlsFromV4Refs(v4Elements, v4FrameImages),
@@ -2905,13 +3869,37 @@ export async function onRequest(context) {
     const safePrompt = applySafeRewriteIfEnabled(motion_prompt || "", modelCode, Boolean(safe_rewrite));
     const effectivePrompt = enforceEu03VideoPrompt(safePrompt, modelCode);
     const parsedSeed = parseOptionalSeed(seed);
-    const shootoutGroupId = targetProviders.length > 1 ? `so_${crypto.randomUUID().slice(0, 10)}` : "";
     const now = new Date().toISOString();
 
     const refImageList = [...new Set([resolvedFirstImageUrl, ...extraMultiRefs].filter(Boolean))];
 
+    // 支持 Aleph 2.0 双版本并行光影对比 (subtle vs scene_swap)
+    const alephProvider = targetProviders.find((p) => p.id === "runway:aleph2");
+    const isBatchRelightCompare = Boolean(batch_relight_compare && alephProvider);
+    const executionSpecs = isBatchRelightCompare
+      ? [
+          {
+            provider: alephProvider,
+            relightStrength: "subtle",
+            compareLabel: "微调保留 (subtle)",
+          },
+          {
+            provider: alephProvider,
+            relightStrength: "scene_swap",
+            compareLabel: "深换高定场景 (scene_swap)",
+          },
+        ]
+      : targetProviders.map((provider) => ({
+          provider,
+          relightStrength: provider.id === "runway:aleph2" ? resolvedRelightStrength : "",
+          compareLabel: "",
+        }));
+
+    const shootoutGroupId = executionSpecs.length > 1 ? `so_${crypto.randomUUID().slice(0, 10)}` : "";
+
     const created = await Promise.all(
-      targetProviders.map(async (provider) => {
+      executionSpecs.map(async (spec) => {
+        const provider = spec.provider;
         const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
         const webhookUrl = await makeWebhookUrl(url, env, jobId);
         const effectiveGenerateAudio = hasExplicitGenerateAudio
@@ -2922,6 +3910,8 @@ export async function onRequest(context) {
         );
         const jobType = resolveJobType(provider, resolvedEndImageUrl ? "video_flf" : "video_i2v");
         const cappedImageUrls = provider.maxRefImages > 0 ? refImageList.slice(0, provider.maxRefImages) : [];
+        const isAleph = provider.id === "runway:aleph2";
+        const specRelightStrength = isAleph ? spec.relightStrength : "";
 
         const sub = await provider.submit(env, {
           prompt: effectivePrompt,
@@ -2931,7 +3921,7 @@ export async function onRequest(context) {
           imageUrl: resolvedFirstImageUrl,
           imageUrls: cappedImageUrls,
           endImageUrl: resolvedEndImageUrl,
-          sourceVideoUrl: source_video_url,
+          sourceVideoUrl: resolvedSourceVideoUrl,
           performanceVideoUrl: v4PerfVideoUrl,
           elements: v4Elements,
           multiPrompt: v4MultiPrompt,
@@ -2943,7 +3933,18 @@ export async function onRequest(context) {
           generateAudio: effectiveGenerateAudio,
           seed: parsedSeed,
           webhookUrl,
+          ...(isAleph
+            ? {
+                preserveForegroundProduct: resolvedPreserveFg,
+                styleRefUrl: resolvedStyleRefUrl,
+                relightStrength: specRelightStrength || undefined,
+              }
+            : {}),
         });
+
+        const storedPrompt = spec.compareLabel
+          ? `[Aleph 2.0 · ${spec.compareLabel}] ${effectivePrompt}`
+          : effectivePrompt;
 
         const paramsObj = {
           sku_id: skuId,
@@ -2952,7 +3953,7 @@ export async function onRequest(context) {
           first_image_url: resolvedFirstImageUrl,
           ref_urls: cappedImageUrls,
           product_ref_url: product_ref_url || "",
-          source_video_url,
+          source_video_url: resolvedSourceVideoUrl,
           performance_video_url: v4PerfVideoUrl,
           end_image_url: resolvedEndImageUrl,
           auto_detected_end_frame: autoDetectedEndFrame,
@@ -2967,6 +3968,14 @@ export async function onRequest(context) {
           generate_audio: effectiveGenerateAudio,
           seed: parsedSeed,
           safe_rewrite: Boolean(safe_rewrite),
+          ...(isAleph
+            ? {
+                preserve_foreground_product: resolvedPreserveFg,
+                style_ref_url: resolvedStyleRefUrl,
+                relight_strength: specRelightStrength || "subtle",
+                batch_relight_compare: isBatchRelightCompare,
+              }
+            : {}),
         };
         if (shootoutGroupId) paramsObj.shootout_group_id = shootoutGroupId;
 
@@ -2989,7 +3998,7 @@ export async function onRequest(context) {
             sub.externalId || "",
             sub.statusUrl || "",
             sub.responseUrl || "",
-            effectivePrompt,
+            storedPrompt,
             JSON.stringify(paramsObj),
             parsedSeed,
             estCost,
@@ -3002,18 +4011,27 @@ export async function onRequest(context) {
           )
           .run();
 
-        return { jobId, externalId: sub.externalId || "", providerId: provider.id, providerName: provider.name, cost: estCost };
+        return {
+          jobId,
+          externalId: sub.externalId || "",
+          providerId: provider.id,
+          providerName: spec.compareLabel ? `${provider.name} [${spec.compareLabel}]` : provider.name,
+          relightStrength: specRelightStrength,
+          cost: estCost,
+        };
       })
     );
 
     const totalCost = created.reduce((acc, c) => acc + c.cost, 0);
-    const modeLabel = v4PerfVideoUrl
-      ? "实拍动作/表演驱动"
-      : source_video_url
-      ? "尾帧续写/换物"
-      : resolvedEndImageUrl
-      ? "首尾帧衔接 FLF"
-      : "单帧 I2V";
+    const modeLabel = isBatchRelightCompare
+      ? "B轨实拍双档光影 PK (subtle vs scene_swap)"
+      : v4PerfVideoUrl
+        ? "实拍动作/表演驱动"
+        : resolvedSourceVideoUrl
+          ? "实拍光影融合/续写"
+          : resolvedEndImageUrl
+            ? "首尾帧衔接 FLF"
+            : "单帧 I2V";
 
     await logActivity(env, {
       projectId: resolvedProjectId,
@@ -3033,7 +4051,10 @@ export async function onRequest(context) {
         source_node_id: baseVar?.id ? `node_${resolvedProjectId}_var_${baseVar.id}` : "",
         job_ids: created.map((c) => c.jobId),
         end_image_url: resolvedEndImageUrl,
-        source_video_url,
+        source_video_url: resolvedSourceVideoUrl,
+        style_ref_url: resolvedStyleRefUrl,
+        preserve_foreground_product: resolvedPreserveFg,
+        relight_strength: isBatchRelightCompare ? "subtle vs scene_swap" : resolvedRelightStrength,
         performance_video_url: v4PerfVideoUrl,
         estimated_cost_usd: Number(totalCost.toFixed(4)),
         created_by_actor: createdByActor,
@@ -3047,6 +4068,7 @@ export async function onRequest(context) {
       job_ids: created.map((c) => c.jobId),
       external_id: created[0].externalId,
       shootout_group_id: shootoutGroupId || undefined,
+      source_video_url: resolvedSourceVideoUrl || undefined,
       compiled_prompt: effectivePrompt,
       estimated_total_cost_usd: Number(totalCost.toFixed(4)),
     });
@@ -6798,6 +7820,7 @@ export async function onRequest(context) {
         shot_id: s.id,
         shot_code: s.code,
         title: s.title,
+        shot_mode: s.shot_mode || (s._directJob ? "live_relight" : "ai_story"),
         ru_subtitle: s.ru_subtitle || "",
         edit_duration: effectiveEditDur,
         trim_in: trimIn,

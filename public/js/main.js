@@ -27,7 +27,12 @@ import {
   openStudioForm,
   closeStudioDialog,
   syncVideoViewMode,
+  SHOT_MODE_META,
+  getShotMode,
+  getShotGazeMode,
+  getModelAngleGazeTag,
 } from "./state.js";
+import { openSkuInpaintModal } from "./inpaint_modal.js";
 import { renderSkuHub } from "./views/sku_hub.js";
 import { renderImageStudio } from "./views/image_studio.js";
 import { renderVideoStudio } from "./views/video_studio.js";
@@ -432,13 +437,23 @@ function populateDrawer(variantId) {
   if (nextBtn) nextBtn.disabled = siblings.length <= 1;
 
   const roleLabel = v.frame_role === "end" ? "尾帧" : "首帧";
-  document.getElementById("drawerShotTag").textContent = `[${v.sku_id || proj?.sku_id || "WS-LIP-001"}] ${v.project_id} · ${v.shot_code} · ${roleLabel} v${v.version} (${st.label})`;
+  const shotMode = shot ? getShotMode(shot) : "ai_story";
+  const shotModeMeta = SHOT_MODE_META[shotMode] || SHOT_MODE_META.ai_story;
+  const gazeMode = shot ? getShotGazeMode(shot) : "off_camera";
+  document.getElementById("drawerShotTag").textContent =
+    `[${v.sku_id || proj?.sku_id || "WS-LIP-001"}] ${v.project_id} · ${v.shot_code} · ${roleLabel} v${v.version} (${st.label}) · ${shotModeMeta.label}`;
   document.getElementById("drawerTitle").textContent = shot ? shot.title : v.shot_code;
   document.getElementById("drawerImg").src = v.r2_url;
   document.getElementById("drawerR2Link").href = v.r2_url;
   document.getElementById("drawerVersionMeta").textContent =
     `槽位: ${roleLabel} · 引擎: ${v.engine}${v.seed ? ` · 随机种子:${v.seed}` : ""} · 创建: ${v.created_by}${v.locked_by ? ` · 定稿: ${v.locked_by}` : ""}`;
   document.getElementById("drawerPromptText").textContent = v.prompt;
+
+  // C 轨（hybrid_inpaint）快捷「🖌 涂抹换 SKU」按钮
+  const inpaintBtn = document.getElementById("drawerInpaintBtn");
+  if (inpaintBtn) {
+    inpaintBtn.classList.toggle("hidden", shotMode !== "hybrid_inpaint");
+  }
 
   // 质检黑帧哨兵警示条
   const qcBanner = document.getElementById("drawerQcBanner");
@@ -469,14 +484,66 @@ function populateDrawer(variantId) {
         .join("");
   }
 
-  // SKU 参考图下拉
+  // SKU 参考图下拉（标注生活比例 / 棚拍 / 实拍 view_tag）
   const skuId = v.sku_id || proj?.sku_id || "WS-LIP-001";
   const skuRefs = state.skuAssets.filter((a) => a.sku_id === skuId);
   const refSel = document.getElementById("drawerExtraSkuRefSelect");
   if (refSel) {
+    const viewTagLabel = (a) => {
+      const vt = String(a.view_tag || "").toLowerCase();
+      if (vt === "lifestyle") return "[生活比例] ";
+      if (vt === "live_plate") return "[实拍] ";
+      if (vt === "packshot") return "[棚拍] ";
+      return "";
+    };
     refSel.innerHTML =
       `<option value="">仅单图微调（不附加额外产品参考图）</option>` +
-      skuRefs.map((a) => `<option value="${escHtml(a.r2_url)}">+ 融合 SKU 参考：${escHtml(a.title)}</option>`).join("");
+      skuRefs.map((a) => `<option value="${escHtml(a.r2_url)}">+ 融合 SKU 参考：${viewTagLabel(a)}${escHtml(a.title)}</option>`).join("");
+  }
+
+  // 模特参考角度下拉（按 gaze_mode 优先展示「非直视」角度，选中「直视」角度时给琥珀提示）
+  const modelWrap = document.getElementById("drawerModelAngleWrap");
+  const modelSel = document.getElementById("drawerModelAngleRefSelect");
+  const gazeCue = document.getElementById("drawerGazeCue");
+  if (modelWrap && modelSel) {
+    const modelCode = proj?.model_id || "EU-03";
+    const modelObj = (state.models || []).find((m) => m.code === modelCode);
+    const angleEntries = [];
+    const seenUrls = new Set();
+    const pushAngle = (key, url) => {
+      const u = String(url || "").trim();
+      if (!u || seenUrls.has(u)) return;
+      seenUrls.add(u);
+      const tag = getModelAngleGazeTag(modelObj, key, u);
+      angleEntries.push({ key, url: u, tag });
+    };
+    if (modelObj?.angles_json) {
+      try {
+        const parsed = typeof modelObj.angles_json === "string" ? JSON.parse(modelObj.angles_json) : modelObj.angles_json;
+        Object.entries(parsed || {}).forEach(([k, u]) => pushAngle(k, u));
+      } catch {}
+    }
+    if (modelObj?.primary_r2_url) pushAngle("主基准", modelObj.primary_r2_url);
+
+    if (angleEntries.length > 0) {
+      if (gazeMode === "off_camera") {
+        angleEntries.sort((a, b) => (a.tag === "off_camera" ? 0 : 1) - (b.tag === "off_camera" ? 0 : 1));
+      }
+      modelSel.innerHTML =
+        `<option value="" data-gaze-tag="">可选：附加 ${escHtml(modelCode)} 模特参考角度（当前镜头：${gazeMode === "off_camera" ? "非直视优先" : "直视定场"}）</option>` +
+        angleEntries
+          .map((item) => {
+            const gazeLbl = item.tag === "direct" ? "⚠ 直视" : "✓ 非直视";
+            return `<option value="${escHtml(item.url)}" data-gaze-tag="${item.tag}">[${gazeLbl}] ${escHtml(modelCode)} · ${escHtml(item.key)}</option>`;
+          })
+          .join("");
+      modelSel.dataset.shotGazeMode = gazeMode;
+      modelWrap.classList.remove("hidden");
+      gazeCue?.classList.add("hidden");
+    } else {
+      modelWrap.classList.add("hidden");
+      gazeCue?.classList.add("hidden");
+    }
   }
 
   // 视频引擎下拉（含首尾帧衔接与尾帧续写）
@@ -1333,17 +1400,49 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
+  document.getElementById("drawerInpaintBtn")?.addEventListener("click", () => {
+    const v = state.variants.find((x) => x.id === state.drawerVariantId);
+    if (!v) return;
+    const shot = state.shots.find((s) => s.id === v.shot_id);
+    const proj = state.projects.find((p) => p.id === v.project_id);
+    const skuId = v.sku_id || proj?.sku_id || "WS-LIP-001";
+    const skuRefs = state.skuAssets.filter((a) => a.sku_id === skuId && a.asset_role !== "lineart");
+    openSkuInpaintModal({
+      project: proj || { id: v.project_id, sku_id: skuId, model_id: "EU-03" },
+      shot: shot || { id: v.shot_id, code: v.shot_code, title: v.shot_code },
+      baseVariant: v,
+      skuAssets: skuRefs,
+      onSubmitted: async () => {
+        closeDrawer();
+        if (state.cloudMode) await refreshWorkspace(proj?.id || v.project_id);
+        else renderAll();
+      },
+    });
+  });
+
+  document.getElementById("drawerModelAngleRefSelect")?.addEventListener("change", (e) => {
+    const sel = e.currentTarget;
+    const opt = sel.options[sel.selectedIndex];
+    const gazeTag = opt?.dataset?.gazeTag || "";
+    const shotGaze = sel.dataset.shotGazeMode || "off_camera";
+    const cue = document.getElementById("drawerGazeCue");
+    if (cue) {
+      cue.classList.toggle("hidden", !(shotGaze === "off_camera" && gazeTag === "direct"));
+    }
+  });
+
   document.getElementById("drawerSafeRedrawBtn").addEventListener("click", async () => {
     if (!state.drawerVariantId) return;
     if (!state.cloudMode) return showToast("云端模式下可执行一键安全化改写重绘", "info");
     try {
-      await apiCall("/tweak", "POST", {
+      const res = await apiCall("/tweak", "POST", {
         variant_id: state.drawerVariantId,
         instruction: "Luxury cosmetics editorial clean macro close-up portrait, refined natural studio lighting",
         count: 1,
         safe_rewrite: true,
       });
       showToast("已执行安全词改写并重新提交生成", "success");
+      if (res?.gaze_warning) showToast(`👁 视线提示：${res.gaze_warning}`, "info");
       await refreshWorkspace();
     } catch (err) {
       showToast(err.message, "error");
@@ -1355,11 +1454,13 @@ window.addEventListener("DOMContentLoaded", async () => {
     const instruction = document.getElementById("drawerTweakInput").value.trim();
     const count = Number(document.getElementById("drawerTweakCount").value) || 1;
     const extraRef = document.getElementById("drawerExtraSkuRefSelect").value;
+    const modelAngleRef = document.getElementById("drawerModelAngleRefSelect")?.value || "";
+    const extraRefs = [extraRef, modelAngleRef].filter(Boolean);
     const seedRaw = document.getElementById("drawerTweakSeedInput").value.trim();
     if (!instruction) return showToast("请输入微调指令或选择望舒高频预设词", "error");
     if (!state.cloudMode) return showToast("云端模式下可提交真实 Flux Kontext 微调队列", "info");
 
-    const estCost = estimateClientCostUsd(extraRef ? "fal:flux-kontext-multi" : "fal:flux-kontext", { count });
+    const estCost = estimateClientCostUsd(extraRefs.length > 0 ? "fal:flux-kontext-multi" : "fal:flux-kontext", { count });
     if (count > 1) {
       const ok = await openStudioConfirm({
         title: "确认提交多张微调衍生",
@@ -1371,15 +1472,17 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     try {
-      await apiCall("/tweak", "POST", {
+      const res = await apiCall("/tweak", "POST", {
         variant_id: vid,
         instruction,
         count,
         seed: seedRaw ? Number(seedRaw) : null,
-        extra_ref_urls: extraRef ? [extraRef] : [],
+        extra_ref_urls: extraRefs,
       });
       document.getElementById("drawerTweakInput").value = "";
       showToast(`已提交 ${count} 张微调任务（预估 ${formatUsd(estCost)}），成片将自动归档`, "success");
+      if (res?.gaze_warning) showToast(`👁 视线提示：${res.gaze_warning}`, "info");
+      if (res?.hybrid_step1_filtered) showToast("✦ C 轨步骤 1 已自动过滤棚拍图，确保人物自然姿态", "info");
       await refreshWorkspace();
     } catch (err) {
       showToast(err.message, "error");

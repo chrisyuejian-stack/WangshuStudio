@@ -34,11 +34,27 @@ function orderShotTakes(takes = []) {
   return [takes[primaryIdx], ...takes.slice(0, primaryIdx), ...takes.slice(primaryIdx + 1)];
 }
 
+const SHOT_MODE_META = {
+  ai_story: { role: "video.ai-story", label: "AI剧情" },
+  live_relight: { role: "video.live-relight", label: "实拍融合" },
+  hybrid_inpaint: { role: "video.hybrid-inpaint", label: "局部换物" },
+};
+
+function resolveShotModeMeta(shotMode) {
+  const key = String(shotMode || "ai_story").trim().toLowerCase();
+  if (SHOT_MODE_META[key]) {
+    return { shotMode: key, ...SHOT_MODE_META[key] };
+  }
+  return { shotMode: "ai_story", ...SHOT_MODE_META.ai_story };
+}
+
 function compileFcpxmlInternal(cfg = {}) {
   const projectName = cfg.project_name || "WangShu_Commercial_Edit";
   const fps = Number(cfg.fps || 24);
   const width = Number(cfg.width || 1080);
   const height = Number(cfg.height || 1920);
+  const lutPreset = String(cfg.lut_preset || "wangshu_3200k").trim() || "wangshu_3200k";
+  const gradeSummary = `LUT=${lutPreset} | Grade=3200K warm travertine + 35mm grain 12% + sharpness match`;
   const resources = [
     `    <format id="r_fmt" name="FFVideoFormatRateUndefined" frameDuration="100/${fps * 100}s" width="${width}" height="${height}" colorSpace="1-1-1 (Rec. 709)"/>`,
     `    <effect id="r_title" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>`,
@@ -192,12 +208,21 @@ function compileFcpxmlInternal(cfg = {}) {
     const offsetStr = secToFcpTime(timelineCursor, fps);
     const itemTimelineOffset = timelineCursor;
     let spineDur = editDur;
+    const { shotMode, role, label: zhLabel } = resolveShotModeMeta(shot.shot_mode);
+    const trackComment = `            <!-- TrackRole: ${shotMode} (${role}) | LUT: ${xmlEscape(lutPreset)} | FilmGrainMatch: 3200K_35mm_subtle -->`;
+    const noteText = `Track=${shotMode} (${zhLabel}) | Role=${role} | ${gradeSummary}`;
+    const keywordValue = `${zhLabel} (${shotMode})`;
 
     if (takes.length === 0) {
       const editDurStr = secToFcpTime(editDur, fps);
       spineItems.push({
         type: "gap",
+        comment: trackComment,
         open: `            <gap name="${xmlEscape(`${shot.shot_code}_Placeholder`)}" offset="${offsetStr}" start="0s" duration="${editDurStr}">`,
+        noteLine: `              <note>${xmlEscape(noteText)}</note>`,
+        tailLines: [
+          `              <keyword start="0s" duration="${editDurStr}" value="${xmlEscape(keywordValue)}"/>`,
+        ],
         close: `            </gap>`,
         start: 0.0,
         timelineOffset: itemTimelineOffset,
@@ -211,10 +236,18 @@ function compileFcpxmlInternal(cfg = {}) {
         isUpscaled: media.isUpscaled,
         uniqueTag: media.uniqueTag,
       });
+      const startStr = secToFcpTime(tkIn, fps);
+      const durStr = secToFcpTime(clipDur, fps);
       spineDur = clipDur;
       spineItems.push({
         type: "clip",
-        open: `            <asset-clip name="${xmlEscape(tk.name)}" ref="${rid}" offset="${offsetStr}" start="${secToFcpTime(tkIn, fps)}" duration="${secToFcpTime(clipDur, fps)}" format="r_fmt">`,
+        comment: trackComment,
+        open: `            <asset-clip name="${xmlEscape(tk.name)}" ref="${rid}" offset="${offsetStr}" start="${startStr}" duration="${durStr}" format="r_fmt">`,
+        noteLine: `              <note>${xmlEscape(noteText)}</note>`,
+        tailLines: [
+          `              <keyword start="${startStr}" duration="${durStr}" value="${xmlEscape(keywordValue)}"/>`,
+          `              <metadata><md key="com.apple.proapps.studio.reel" value="${xmlEscape(role)}"/></metadata>`,
+        ],
         close: `            </asset-clip>`,
         start: tkIn,
         timelineOffset: itemTimelineOffset,
@@ -241,6 +274,8 @@ function compileFcpxmlInternal(cfg = {}) {
           uniqueTag: firstMedia.uniqueTag,
         }
       );
+      const firstStartStr = secToFcpTime(firstTkIn, fps);
+      const firstDurStr = secToFcpTime(firstClipDur, fps);
       spineDur = firstClipDur;
       const otherLines = takes.slice(1).map((tk) => {
         const tkFullDur = Number(tk.source_duration || 5.0);
@@ -255,12 +290,26 @@ function compileFcpxmlInternal(cfg = {}) {
           isUpscaled: media.isUpscaled,
           uniqueTag: media.uniqueTag,
         });
-        return `              <asset-clip name="${xmlEscape(tk.name)}" ref="${rid}" start="${secToFcpTime(tkIn, fps)}" duration="${secToFcpTime(tkClipDur, fps)}" format="r_fmt"/>`;
+        const tkStartStr = secToFcpTime(tkIn, fps);
+        const tkDurStr = secToFcpTime(tkClipDur, fps);
+        return [
+          `              <asset-clip name="${xmlEscape(tk.name)}" ref="${rid}" start="${tkStartStr}" duration="${tkDurStr}" format="r_fmt">`,
+          `                <note>${xmlEscape(noteText)}</note>`,
+          `                <keyword start="${tkStartStr}" duration="${tkDurStr}" value="${xmlEscape(keywordValue)}"/>`,
+          `                <metadata><md key="com.apple.proapps.studio.reel" value="${xmlEscape(role)}"/></metadata>`,
+          `              </asset-clip>`,
+        ].join("\n");
       });
       spineItems.push({
         type: "audition",
+        comment: trackComment,
         offsetStr,
-        firstOpenTag: `              <asset-clip name="${xmlEscape(firstTk.name)}" ref="${firstRid}" start="${secToFcpTime(firstTkIn, fps)}" duration="${secToFcpTime(firstClipDur, fps)}" format="r_fmt"`,
+        firstOpenTag: `              <asset-clip name="${xmlEscape(firstTk.name)}" ref="${firstRid}" start="${firstStartStr}" duration="${firstDurStr}" format="r_fmt">`,
+        firstNoteLine: `                <note>${xmlEscape(noteText)}</note>`,
+        firstTailLines: [
+          `                <keyword start="${firstStartStr}" duration="${firstDurStr}" value="${xmlEscape(keywordValue)}"/>`,
+          `                <metadata><md key="com.apple.proapps.studio.reel" value="${xmlEscape(role)}"/></metadata>`,
+        ],
         otherLines,
         start: firstTkIn,
         timelineOffset: itemTimelineOffset,
@@ -354,24 +403,33 @@ function compileFcpxmlInternal(cfg = {}) {
 
   const blocks = [];
   spineItems.forEach((sp, i) => {
+    if (sp.comment) blocks.push(sp.comment);
     if (sp.type === "audition") {
       const audLines = [`            <audition offset="${sp.offsetStr}">`];
+      audLines.push(sp.firstOpenTag);
+      if (sp.firstNoteLine) audLines.push(sp.firstNoteLine);
       if (i === anchorIdx && connected.length > 0) {
-        audLines.push(`${sp.firstOpenTag}>`);
         for (const c of connected) {
           audLines.push(`  ${c}`);
         }
-        audLines.push(`              </asset-clip>`);
-      } else {
-        audLines.push(`${sp.firstOpenTag}/>`);
       }
+      if (Array.isArray(sp.firstTailLines)) audLines.push(...sp.firstTailLines);
+      audLines.push(`              </asset-clip>`);
       audLines.push(...sp.otherLines);
       audLines.push(`            </audition>`);
       blocks.push(audLines.join("\n"));
     } else if (i === anchorIdx && connected.length > 0) {
-      blocks.push(sp.open, ...connected, sp.close);
+      blocks.push(
+        sp.open,
+        ...(sp.noteLine ? [sp.noteLine] : []),
+        ...connected,
+        ...(sp.tailLines || []),
+        sp.close
+      );
     } else {
-      blocks.push(`${sp.open}\n${sp.close}`);
+      blocks.push(
+        [sp.open, ...(sp.noteLine ? [sp.noteLine] : []), ...(sp.tailLines || []), sp.close].join("\n")
+      );
     }
   });
 
@@ -385,10 +443,13 @@ function compileFcpxmlInternal(cfg = {}) {
     "  <library>",
     `    <event name="${xmlEscape(projectName)}">`,
     `      <project name="${xmlEscape(projectName)}">`,
+    `        <!-- WangShu Master Color & Grain Grade: LUT=${xmlEscape(lutPreset)} | 3200K warm travertine + 35mm film grain 12% + sharpness match -->`,
     `        <sequence format="r_fmt" duration="${secToFcpTime(totalDur, fps)}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">`,
+    `          <note>${xmlEscape(`WangShu Master Grade | ${gradeSummary}`)}</note>`,
     "          <spine>",
     ...blocks,
     "          </spine>",
+    `          <metadata><md key="com.apple.proapps.studio.lutPreset" value="${xmlEscape(lutPreset)}"/><md key="com.apple.proapps.studio.filmGrainMatch" value="3200K_35mm_subtle"/></metadata>`,
     "        </sequence>",
     "      </project>",
     "    </event>",

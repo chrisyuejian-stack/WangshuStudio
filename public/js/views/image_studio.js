@@ -33,6 +33,122 @@ function aspectClass(ar = "4:5") {
   return "aspect-4-5";
 }
 
+const ELIMINATED_MODEL_CODES = new Set(["EU-02", "AS-01", "AS-02"]);
+
+function parseModelGazeTags(model) {
+  if (!model) return {};
+  const raw = model.gaze_tags ?? model.gaze_tags_json ?? null;
+  if (!raw) return {};
+  if (typeof raw === "object") return raw;
+  try {
+    return JSON.parse(raw) || {};
+  } catch {
+    return {};
+  }
+}
+
+function inferLocalGazeTag(angleKey, url = "", explicitTag = "") {
+  const explicit = String(explicitTag || "").trim();
+  if (explicit === "off_camera" || explicit === "direct") return explicit;
+  const hay = `${angleKey || ""} ${url || ""}`.toLowerCase();
+  if (
+    /(off_camera|off-camera|08_gaze_down|09_gaze_mirror_side|09_gaze_mirror|10_profile_candid|11_eyes_closed|gaze_down|mirror_side|profile_candid|eyes_closed|05_profile|profile_left|profile_right|06_macro|07_macro|macro_|candid|looking_away|side_gaze|非直视)/.test(
+      hay
+    )
+  ) {
+    return "off_camera";
+  }
+  if (/(direct|01_front|02_3quarter|03_3quarter|04_halfbody_hand|04_halfbody|00_master|front|直视)/.test(hay)) {
+    return "direct";
+  }
+  return "direct";
+}
+
+function inferLocalViewTag(asset) {
+  const explicit = String(asset?.view_tag || "").trim();
+  if (explicit === "packshot" || explicit === "lifestyle" || explicit === "live_plate") return explicit;
+  const hay = [
+    asset?.asset_role,
+    asset?.asset_kind,
+    asset?.sub_key,
+    asset?.r2_key,
+    asset?.r2_url,
+    asset?.title,
+    asset?.usage_note,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  if (/(live_plate|live-plate|footage|raw_plate|实拍底片|底片)/.test(hay)) return "live_plate";
+  if (/(handheld|lifestyle|scale-ref|scale_ref|手持|生活比例|生活)/.test(hay)) return "lifestyle";
+  return "packshot";
+}
+
+function gazeTagLabel(tag) {
+  return tag === "off_camera" ? "非直视" : "直视定场";
+}
+
+function viewTagShortLabel(tag) {
+  if (tag === "live_plate") return "实拍底片";
+  if (tag === "lifestyle") return "生活比例";
+  return "棚拍";
+}
+
+function viewTagBadgeClass(tag) {
+  if (tag === "live_plate") return "ws-badge-crimson";
+  if (tag === "lifestyle") return "ws-badge-ok";
+  return "ws-badge-gold";
+}
+
+function sortRefCandidatesForSlot(candidates, activeSlot) {
+  const preferOffCamera = (activeSlot?.gaze_mode || "off_camera") !== "direct";
+  const modelRefs = candidates.filter((rc) => !rc.isSku);
+  const skuRefs = candidates.filter((rc) => rc.isSku);
+  modelRefs.sort((a, b) => {
+    const aScore = preferOffCamera
+      ? (a.gazeTag === "off_camera" ? 0 : 1)
+      : (a.gazeTag === "direct" ? 0 : 1);
+    const bScore = preferOffCamera
+      ? (b.gazeTag === "off_camera" ? 0 : 1)
+      : (b.gazeTag === "direct" ? 0 : 1);
+    return aScore - bScore;
+  });
+  return [...modelRefs, ...skuRefs];
+}
+
+function renderRefPickerCardsHtml(candidates) {
+  return candidates
+    .map((rc) => {
+      const invalid = isRefCandidateInvalid(rc);
+      const sel = !invalid && state.selectedRefUrls.includes(rc.url);
+      const badgeHtml = rc.isSku
+        ? `<span class="ws-badge ${viewTagBadgeClass(rc.viewTag)}" style="position:absolute;top:4px;left:4px;z-index:2;font-size:9.5px;padding:1px 5px;backdrop-filter:blur(4px);">${escHtml(viewTagShortLabel(rc.viewTag))}</span>`
+        : `<span class="ws-badge ${rc.gazeTag === "off_camera" ? "ws-badge-ok" : ""}" style="position:absolute;top:4px;left:4px;z-index:2;font-size:9.5px;padding:1px 5px;backdrop-filter:blur(4px);${rc.gazeTag === "off_camera" ? "" : "background:rgba(21,18,16,0.78);color:var(--ws-ivory-muted);border-color:rgba(244,235,222,0.18);"}">${escHtml(gazeTagLabel(rc.gazeTag))}</span>`;
+      return `
+        <div
+          class="ref-pick-card ${sel ? "selected" : ""} ${invalid ? "is-invalid-media" : ""}"
+          role="button"
+          tabindex="0"
+          aria-pressed="${sel ? "true" : "false"}"
+          ${invalid ? 'aria-disabled="true" data-media-invalid="black"' : ""}
+          data-toggle-img-ref="${escHtml(rc.url)}"
+        >
+          ${badgeHtml}
+          <img
+            src="${escHtml(toThumbUrl(rc.url, 480))}"
+            alt="${escHtml(rc.label)}"
+            data-health-probe="${escHtml(rc.url)}"
+            data-deep-black-probe="1"
+            loading="lazy"
+            decoding="async"
+          />
+          ${invalid ? `<div class="ws-invalid-media-mask"><span class="ws-badge ws-badge-err">⚠ 素材无效 · 纯黑图</span></div>` : ""}
+          <div class="ref-caption">${sel ? "✓ " : ""}${escHtml(rc.label)}</div>
+        </div>`;
+    })
+    .join("");
+}
+
 function isRefCandidateInvalid(rc) {
   if (!rc || !rc.url) return true;
   if (rc.qcStatus === "black_frame") return true;
@@ -40,11 +156,12 @@ function isRefCandidateInvalid(rc) {
   return false;
 }
 
-function pickDefaultRefUrls(activeProj, refCandidates) {
+function pickDefaultRefUrls(activeProj, refCandidates, activeSlot = null) {
   const valid = refCandidates.filter((rc) => !isRefCandidateInvalid(rc));
   if (valid.length === 0) return [];
 
   const targetModel = String(activeProj?.model_id || "").trim().toUpperCase();
+  const preferOffCamera = (activeSlot?.gaze_mode || "off_camera") !== "direct";
   const modelRefs = valid.filter((rc) => !rc.isSku);
   const skuRefs = valid.filter((rc) => rc.isSku);
 
@@ -56,6 +173,7 @@ function pickDefaultRefUrls(activeProj, refCandidates) {
   };
 
   let pickedModel =
+    (preferOffCamera ? modelRefs.find((rc) => matchModel(rc) && rc.gazeTag === "off_camera") : null) ||
     modelRefs.find((rc) => matchModel(rc) && rc.isPrimary) ||
     modelRefs.find((rc) => matchModel(rc)) ||
     modelRefs[0] ||
@@ -121,32 +239,49 @@ export function renderImageStudio() {
   const projActiveJobs = state.jobs.filter(
     (j) => j.project_id === activeProj.id && (j.status === "QUEUED" || j.status === "RUNNING")
   );
+  const activeSlot = projShots.find((s) => s.id === state._imgSelectedSlotId) || projShots[0] || null;
+  if (activeSlot) state._imgSelectedSlotId = activeSlot.id;
 
   const imageProviders = state.providers.filter((p) => p.capability.startsWith("image."));
   const skuRefAssets = state.skuAssets.filter((a) => a.sku_id === (activeProj.sku_id || sku?.id || "WS-LIP-001"));
   const brandViList = state.skuAssets.filter((a) => a.sku_id === "GLOBAL_VI");
 
-  // 收集可选参考图（签约模特各视角 + 当前 SKU 白底与手持参考）
-  const refCandidates = [];
-  state.models.forEach((m) => {
-    if (m.primary_r2_url) {
-      refCandidates.push({
-        label: `模特 ${m.code} 主基准`,
-        url: m.primary_r2_url,
-        modelCode: m.code,
-        subKey: "primary",
-        isPrimary: true,
-        isSku: false,
-        qcStatus: m.qc_status || "",
-      });
-    }
-    try {
-      const angles = JSON.parse(m.angles_json || "{}");
-      Object.entries(angles).forEach(([ak, u]) => {
-        const urlStr = typeof u === "string" ? u : u?.r2_url;
-        const qcStatus = typeof u === "object" && u ? u.qc_status || "" : "";
-        if (urlStr && !refCandidates.some((x) => x.url === urlStr)) {
-          refCandidates.push({
+  // 收集可选参考图（在役签约模特各视角 + 当前 SKU 白底与手持参考）
+  const rawRefCandidates = [];
+  (state.models || [])
+    .filter((m) => m && !ELIMINATED_MODEL_CODES.has(String(m.code || "").trim().toUpperCase()))
+    .forEach((m) => {
+      const gazeMap = parseModelGazeTags(m);
+      if (m.primary_r2_url) {
+        const explicitPrimary = gazeMap["00_master"] || gazeMap["primary"] || gazeMap[m.primary_r2_url] || "";
+        rawRefCandidates.push({
+          label: `模特 ${m.code} 主基准`,
+          url: m.primary_r2_url,
+          modelCode: m.code,
+          subKey: "primary",
+          isPrimary: true,
+          isSku: false,
+          qcStatus: m.qc_status || "",
+          gazeTag: inferLocalGazeTag("primary", m.primary_r2_url, explicitPrimary),
+        });
+      }
+      try {
+        const angles = typeof m.angles_json === "string" ? JSON.parse(m.angles_json || "{}") : m.angles_json || {};
+        Object.entries(angles).forEach(([ak, u]) => {
+          const urlStr = typeof u === "string" ? u : u?.r2_url;
+          const qcStatus = typeof u === "object" && u ? u.qc_status || "" : "";
+          const explicitAngle =
+            gazeMap[ak] ||
+            (urlStr ? gazeMap[urlStr] : "") ||
+            (typeof u === "object" && u ? u.gaze_tag || "" : "");
+          const gazeTag = inferLocalGazeTag(ak, urlStr, explicitAngle);
+          if (!urlStr) return;
+          const existing = rawRefCandidates.find((x) => x.url === urlStr);
+          if (existing) {
+            if (explicitAngle) existing.gazeTag = gazeTag;
+            return;
+          }
+          rawRefCandidates.push({
             label: `${m.code} · ${ak}`,
             url: urlStr,
             modelCode: m.code,
@@ -154,14 +289,14 @@ export function renderImageStudio() {
             isPrimary: false,
             isSku: false,
             qcStatus,
+            gazeTag,
           });
-        }
-      });
-    } catch {}
-  });
+        });
+      } catch {}
+    });
   skuRefAssets.forEach((a) => {
-    if (a.r2_url && !refCandidates.some((x) => x.url === a.r2_url)) {
-      refCandidates.push({
+    if (a.r2_url && !rawRefCandidates.some((x) => x.url === a.r2_url)) {
+      rawRefCandidates.push({
         label: `SKU · ${a.title.slice(0, 14)}`,
         url: a.r2_url,
         modelCode: "",
@@ -169,9 +304,13 @@ export function renderImageStudio() {
         isPrimary: false,
         isSku: true,
         qcStatus: a.qc_status || "",
+        viewTag: inferLocalViewTag(a),
       });
     }
   });
+
+  const refCandidates = sortRefCandidatesForSlot(rawRefCandidates, activeSlot);
+  const preferOffCamera = (activeSlot?.gaze_mode || "off_camera") !== "direct";
 
   // 剔除已知无效/纯黑参考图；未选择时按 activeProj.model_id 精准匹配默认参考图
   state.selectedRefUrls = (state.selectedRefUrls || []).filter((u) => {
@@ -180,7 +319,7 @@ export function renderImageStudio() {
     return !hit || hit.qcStatus !== "black_frame";
   });
   if (state.selectedRefUrls.length === 0 && !state._imgRefsManuallyCleared) {
-    state.selectedRefUrls = pickDefaultRefUrls(activeProj, refCandidates);
+    state.selectedRefUrls = pickDefaultRefUrls(activeProj, refCandidates, activeSlot);
   }
   if (!state.compositorBaseUrl && projVars[0]) {
     state.compositorBaseUrl = (projVars.find((v) => v.status === "locked") || projVars[0]).r2_url;
@@ -279,7 +418,10 @@ export function renderImageStudio() {
               <label class="ws-label">目标版位</label>
               <select id="imgGenSlotSelect" class="ws-select">
                 ${projShots
-                  .map((s) => `<option value="${escHtml(s.id)}">${escHtml(s.code)} · ${escHtml(s.title.slice(0, 16))}</option>`)
+                  .map(
+                    (s) =>
+                      `<option value="${escHtml(s.id)}" ${activeSlot && s.id === activeSlot.id ? "selected" : ""}>${escHtml(s.code)} · ${escHtml(s.title.slice(0, 16))}</option>`
+                  )
                   .join("")}
               </select>
             </div>
@@ -316,37 +458,15 @@ export function renderImageStudio() {
           </div>
 
           <div>
-            <div class="flex-row justify-between" style="margin-bottom:6px;">
-              <span class="ws-label" style="margin:0;">点选参考锚点图（已选 ${state.selectedRefUrls.length} / 4 张 · 匹配模特 ${escHtml(activeProj.model_id || "EU-03")}）：</span>
+            <div class="flex-row justify-between flex-wrap" style="margin-bottom:6px;gap:6px;">
+              <div class="flex-row flex-wrap" style="gap:6px;">
+                <span class="ws-label" style="margin:0;">点选参考锚点图（已选 ${state.selectedRefUrls.length} / 4 张 · 匹配模特 ${escHtml(activeProj.model_id || "EU-03")}）：</span>
+                <span id="imgRefGazeHintBadge" class="ws-badge ${preferOffCamera ? "ws-badge-ok" : ""}" style="font-size:10px;padding:1px 6px;">${preferOffCamera ? "✦ 非直视优先排序" : "◎ 直视定场版位"}</span>
+              </div>
               <button type="button" class="text-xxs text-gold" style="background:none;border:none;cursor:pointer;" id="clearSelectedRefsBtn">清空重选</button>
             </div>
-            <div class="ws-grid-5" style="max-height:225px;overflow-y:auto;padding:2px;">
-              ${refCandidates
-                .map((rc) => {
-                  const invalid = isRefCandidateInvalid(rc);
-                  const sel = !invalid && state.selectedRefUrls.includes(rc.url);
-                  return `
-                    <div
-                      class="ref-pick-card ${sel ? "selected" : ""} ${invalid ? "is-invalid-media" : ""}"
-                      role="button"
-                      tabindex="0"
-                      aria-pressed="${sel ? "true" : "false"}"
-                      ${invalid ? 'aria-disabled="true" data-media-invalid="black"' : ""}
-                      data-toggle-img-ref="${escHtml(rc.url)}"
-                    >
-                      <img
-                        src="${escHtml(toThumbUrl(rc.url, 480))}"
-                        alt="${escHtml(rc.label)}"
-                        data-health-probe="${escHtml(rc.url)}"
-                        data-deep-black-probe="1"
-                        loading="lazy"
-                        decoding="async"
-                      />
-                      ${invalid ? `<div class="ws-invalid-media-mask"><span class="ws-badge ws-badge-err">⚠ 素材无效 · 纯黑图</span></div>` : ""}
-                      <div class="ref-caption">${sel ? "✓ " : ""}${escHtml(rc.label)}</div>
-                    </div>`;
-                })
-                .join("")}
+            <div id="imgRefPickerGrid" class="ws-grid-5" style="max-height:225px;overflow-y:auto;padding:2px;">
+              ${renderRefPickerCardsHtml(refCandidates)}
             </div>
           </div>
 
@@ -689,6 +809,7 @@ async function drawViPosterPreview() {
 function bindImageStudioEvents(activeProj, sku, projShots, refCandidates = []) {
   document.getElementById("imgCampaignSelect")?.addEventListener("change", async (e) => {
     state.activeImageProjectId = e.target.value;
+    state._imgSelectedSlotId = "";
     state.selectedRefUrls = [];
     state._imgRefsManuallyCleared = false;
     state.compositorBaseUrl = "";
@@ -705,7 +826,10 @@ function bindImageStudioEvents(activeProj, sku, projShots, refCandidates = []) {
       document.getElementById("addImageSlotBtn")?.click();
     } else if (mode === "generate") {
       const sel = document.getElementById("imgGenSlotSelect");
-      if (sel && target) sel.value = target;
+      if (sel && target) {
+        sel.value = target;
+        sel.dispatchEvent(new Event("change"));
+      }
       document.getElementById("imgMultiRefPanel")?.scrollIntoView({ behavior: "smooth", block: "start" });
       setTimeout(() => document.getElementById("imgGenPromptInput")?.focus(), 250);
     } else if (mode === "review" && target) {
@@ -866,14 +990,36 @@ function bindImageStudioEvents(activeProj, sku, projShots, refCandidates = []) {
     renderImageStudio();
   };
 
-  document.querySelectorAll("[data-toggle-img-ref]").forEach((card) => {
-    card.addEventListener("click", () => handleToggleRefCard(card));
-    card.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        handleToggleRefCard(card);
-      }
+  const bindRefPickerCards = () => {
+    document.querySelectorAll("#imgRefPickerGrid [data-toggle-img-ref]").forEach((card) => {
+      card.addEventListener("click", () => handleToggleRefCard(card));
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          handleToggleRefCard(card);
+        }
+      });
     });
+  };
+  bindRefPickerCards();
+
+  document.getElementById("imgGenSlotSelect")?.addEventListener("change", (e) => {
+    const slotId = e.target.value;
+    state._imgSelectedSlotId = slotId;
+    const slot = projShots.find((s) => s.id === slotId) || null;
+    const sorted = sortRefCandidatesForSlot(refCandidates, slot);
+    const preferOff = (slot?.gaze_mode || "off_camera") !== "direct";
+    const grid = document.getElementById("imgRefPickerGrid");
+    if (grid) {
+      grid.innerHTML = renderRefPickerCardsHtml(sorted);
+      bindRefPickerCards();
+      attachMediaHealthProbes(grid);
+    }
+    const hint = document.getElementById("imgRefGazeHintBadge");
+    if (hint) {
+      hint.className = `ws-badge ${preferOff ? "ws-badge-ok" : ""}`;
+      hint.textContent = preferOff ? "✦ 非直视优先排序" : "◎ 直视定场版位";
+    }
   });
 
   document.getElementById("clearSelectedRefsBtn")?.addEventListener("click", () => {
@@ -973,7 +1119,7 @@ function bindImageStudioEvents(activeProj, sku, projShots, refCandidates = []) {
     btn.disabled = true;
     btn.textContent = "正在提交云端队列...";
     try {
-      await apiCall("/generate", "POST", {
+      const res = await apiCall("/generate", "POST", {
         provider_id: providerId,
         sku_id: activeProj.sku_id || "WS-LIP-001",
         project_id: activeProj.id,
@@ -986,6 +1132,9 @@ function bindImageStudioEvents(activeProj, sku, projShots, refCandidates = []) {
         include_product: includeProduct,
         tweak_note: `[${providerId.split(":")[1]}] ${prompt.slice(0, 72)}`,
       });
+      if (res && res.gaze_warning) {
+        showToast(res.gaze_warning, "warn");
+      }
       showToast(`已提交 ${count} 张图像任务（预估 ${formatUsd(estCost)}），完成后 Webhook 自动归档 R2`, "success");
       await refreshWorkspace(activeProj.id);
     } catch (err) {
@@ -1054,13 +1203,16 @@ function bindImageStudioEvents(activeProj, sku, projShots, refCandidates = []) {
       const vid = btn.dataset.vid;
       const providerId = btn.dataset.quickUtil;
       try {
-        await apiCall("/generate", "POST", {
+        const res = await apiCall("/generate", "POST", {
           provider_id: providerId,
           sku_id: activeProj.sku_id || "WS-LIP-001",
           project_id: activeProj.id,
           source_variant_id: vid,
           prompt: "Remove background cleanly",
         });
+        if (res && res.gaze_warning) {
+          showToast(res.gaze_warning, "warn");
+        }
         showToast("已提交 BiRefNet 透明抠图任务", "success");
         await refreshWorkspace(activeProj.id);
       } catch (err) {

@@ -1522,3 +1522,203 @@ export async function generateSkuCreativePlan(env, {
   }
   return { engine: "wangshu:builtin-director-v3", slots: videoTemplates.slice(0, count) };
 }
+
+/* ==================== v4.5 三轨混合流水线：眼神护栏 / SKU 视角过滤 / Aleph 2.0 实拍融合提示词 ==================== */
+
+const OFF_CAMERA_GAZE_RE =
+  /(08_gaze_down|09_gaze_mirror_side|10_profile_candid|11_eyes_closed|gaze_down|mirror_side|profile_candid|eyes_closed|off_camera|candid|looking_away|side_profile)/i;
+const DIRECT_GAZE_RE = /(01_front|02_3quarter|03_profile|04_halfbody|direct_gaze|front_face)/i;
+const DIRECT_GAZE_URL_SCAN_RE =
+  /(01_front|02_3quarter|03_|04_halfbody_hand|04_halfbody|direct_gaze|front_face)/i;
+const NON_MODEL_URL_RE = /(?:^|\/)(?:sku|scenes|brand_vi|live_plates|masks|footage)\//i;
+
+function normalizeExplicitGazeMap(explicitGazeMap) {
+  if (!explicitGazeMap) return {};
+  if (typeof explicitGazeMap === "string") {
+    try {
+      const parsed = JSON.parse(explicitGazeMap);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof explicitGazeMap === "object" && !Array.isArray(explicitGazeMap) ? explicitGazeMap : {};
+}
+
+function lookupExplicitGazeTag(angleKeyOrUrl, gazeMap) {
+  const raw = String(angleKeyOrUrl || "").trim();
+  if (!raw || !gazeMap || typeof gazeMap !== "object") return "";
+  if (gazeMap[raw] === "off_camera" || gazeMap[raw] === "direct") {
+    return gazeMap[raw];
+  }
+  const cleanPath = raw.split("?")[0].split("#")[0];
+  const baseWithExt = cleanPath.split("/").pop() || cleanPath;
+  const baseStem = baseWithExt.replace(/\.[^.]+$/, "");
+  if (gazeMap[baseWithExt] === "off_camera" || gazeMap[baseWithExt] === "direct") {
+    return gazeMap[baseWithExt];
+  }
+  if (gazeMap[baseStem] === "off_camera" || gazeMap[baseStem] === "direct") {
+    return gazeMap[baseStem];
+  }
+  const lowerRaw = cleanPath.toLowerCase();
+  const entries = Object.entries(gazeMap)
+    .filter(([, v]) => v === "off_camera" || v === "direct")
+    .sort((a, b) => b[0].length - a[0].length);
+  for (const [k, v] of entries) {
+    const lk = String(k || "").trim().toLowerCase();
+    if (!lk) continue;
+    if (lowerRaw === lk || baseStem.toLowerCase() === lk || lowerRaw.includes(lk)) {
+      return v;
+    }
+  }
+  return "";
+}
+
+/**
+ * 推断或读取模特参考图的眼神语义标签 ('off_camera' | 'direct')
+ */
+export function inferModelGazeTag(angleKeyOrUrl = "", explicitGazeMap = {}) {
+  const gazeMap = normalizeExplicitGazeMap(explicitGazeMap);
+  const explicit = lookupExplicitGazeTag(angleKeyOrUrl, gazeMap);
+  if (explicit === "off_camera" || explicit === "direct") {
+    return explicit;
+  }
+  const target = String(angleKeyOrUrl || "").trim();
+  if (!target) return "off_camera";
+  if (OFF_CAMERA_GAZE_RE.test(target)) return "off_camera";
+  if (DIRECT_GAZE_RE.test(target)) return "direct";
+  return "off_camera";
+}
+
+/**
+ * 检测「非直视电影眼神 (off_camera)」镜头是否误混入了直视镜头母版（01_front–04_halfbody_hand 或显式 direct 标签）
+ */
+export function detectDirectGazeViolation(urls = [], gazeMode = "off_camera", explicitGazeMap = {}) {
+  if (String(gazeMode || "off_camera").trim().toLowerCase() !== "off_camera") {
+    return { hasWarning: false, matchedUrls: [], warningMessage: "" };
+  }
+  const list = Array.isArray(urls) ? urls : [urls];
+  const gazeMap = normalizeExplicitGazeMap(explicitGazeMap);
+  const matched = [];
+
+  for (const raw of list) {
+    const str = String(raw || "").trim();
+    if (!str) continue;
+    if (NON_MODEL_URL_RE.test(str)) continue;
+
+    const explicit = lookupExplicitGazeTag(str, gazeMap);
+    if (explicit === "off_camera") continue;
+    if (explicit === "direct") {
+      matched.push(str);
+      continue;
+    }
+    if (OFF_CAMERA_GAZE_RE.test(str)) continue;
+    if (DIRECT_GAZE_URL_SCAN_RE.test(str)) {
+      matched.push(str);
+    }
+  }
+
+  return {
+    hasWarning: matched.length > 0,
+    matchedUrls: matched,
+    warningMessage: matched.length
+      ? "当前镜头为「非直视电影眼神 (off_camera)」，但参考图包含直视镜头母版（如 01_front–04_halfbody_hand），建议改用 08–11 非直视母版以避免眼神呆板直盯镜头。"
+      : "",
+  };
+}
+
+/**
+ * 推断 SKU 素材的视觉视角标签 ('packshot' | 'lifestyle' | 'live_plate')
+ */
+export function inferSkuViewTag(assetOrUrl = "") {
+  if (assetOrUrl && typeof assetOrUrl === "object") {
+    const explicit = String(assetOrUrl.view_tag || "").trim().toLowerCase();
+    if (explicit === "packshot" || explicit === "lifestyle" || explicit === "live_plate") {
+      return explicit;
+    }
+    if (String(assetOrUrl.asset_role || "").trim().toLowerCase() === "handheld_ref") {
+      return "lifestyle";
+    }
+    const combined = `${assetOrUrl.r2_url || ""} ${assetOrUrl.r2_key || ""} ${assetOrUrl.sub_key || ""} ${assetOrUrl.title || ""}`;
+    if (/(handheld|lifestyle|in_hand)/i.test(combined)) return "lifestyle";
+    if (/(live_plate|footage)/i.test(combined)) return "live_plate";
+    return "packshot";
+  }
+  const str = String(assetOrUrl || "").trim();
+  if (/(handheld|lifestyle|in_hand)/i.test(str)) return "lifestyle";
+  if (/(live_plate|footage)/i.test(str)) return "live_plate";
+  return "packshot";
+}
+
+/**
+ * C 轨 Step 1 自动剥离纯白底棚拍 SKU 参考图（packshot / white_bg），防止画面中提前粘连变形假管身
+ */
+export function filterHybridStep1ProductRefs(refUrls = [], skuAssets = []) {
+  const list = Array.isArray(refUrls) ? refUrls.filter(Boolean) : [];
+  const assets = Array.isArray(skuAssets) ? skuAssets : [];
+  const packshotUrlSet = new Set();
+  const nonPackshotUrlSet = new Set();
+
+  for (const asset of assets) {
+    const url = String(asset?.r2_url || "").trim();
+    if (!url) continue;
+    if (inferSkuViewTag(asset) === "packshot") {
+      packshotUrlSet.add(url);
+    } else {
+      nonPackshotUrlSet.add(url);
+    }
+  }
+
+  const filteredUrls = [];
+  const removedUrls = [];
+  for (const raw of list) {
+    const u = String(raw || "").trim();
+    if (!u) continue;
+    const isExplicitPackshot = packshotUrlSet.has(u);
+    const isUrlPackshot = !nonPackshotUrlSet.has(u) && (/\/packshot\//i.test(u) || /white_bg/i.test(u));
+    if (isExplicitPackshot || isUrlPackshot) {
+      removedUrls.push(u);
+    } else {
+      filteredUrls.push(u);
+    }
+  }
+
+  return { filteredUrls, removedUrls };
+}
+
+/**
+ * 为 Runway Aleph 2.0 实拍视频融合组装电影级光影与前景真品几何锁定提示词
+ */
+export function buildAlephRelightPrompt(
+  basePrompt = "",
+  { preserveForegroundProduct = true, relightStrength = "subtle", styleHint = "" } = {}
+) {
+  const parts = [];
+  const cleanBase = String(basePrompt || "").trim();
+  if (cleanBase) parts.push(cleanBase);
+
+  if (preserveForegroundProduct) {
+    parts.push(
+      "Strictly lock and preserve the exact foreground lipstick tube geometry (slender 20.5x20.5x80.5mm warm ivory porcelain square casing with champagne-gold finial), exact hand grip, and natural finger motion from the live video plate without warping or resizing."
+    );
+  }
+
+  const mode = String(relightStrength || "subtle").trim().toLowerCase();
+  if (mode === "scene_swap") {
+    parts.push(
+      "Replace the background with a deep European travertine luxury vanity suite with directional 3200K warm cinema key light and soft ambient reflections matching the reference scene."
+    );
+  } else if (mode === "subtle") {
+    parts.push(
+      "Apply gentle 3200K warm cinema relighting, subtle travertine tone grading, and delicate shadow harmony while keeping maximum fidelity to the original live plate."
+    );
+  }
+
+  const cleanHint = String(styleHint || "").trim();
+  if (cleanHint) {
+    parts.push(cleanHint);
+  }
+
+  return parts.join(" ").replace(/\s{2,}/g, " ").trim();
+}
+

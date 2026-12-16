@@ -4,16 +4,29 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#151210" />
-  <meta name="description" content="望舒 WangShu Creative OS v4.0 — 四阶段影棚（筹备/分镜/片场/精剪交付）、多视角 @Element 绑定、3200K LUT 与 4K SeedVR2 母带工作台。" />
+  <meta name="description" content="望舒 WangShu Creative OS v4.5 — 三轨混合影棚（A 纯AI剧情 / B 实拍融合 / C 局部换物）、手机扫码直传、Canvas 蒙版换 SKU 与 3200K 胶片颗粒母带工作台。" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>望舒 WangShu · SKU 商业视觉、四阶段视频影棚与 R2 DAM 总控台 v4.0</title>
+  <title>望舒 WangShu · SKU 商业视觉、四阶段三轨视频影棚与 R2 DAM 总控台 v4.5</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/css/studio.css" />
   <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" defer></script>
 </head>
 <body>
+
+  <!-- 隐藏 SVG 35mm 胶片颗粒滤镜定义（供 Stage ④ 3200K + 胶片颗粒统一预览使用） -->
+  <svg class="ws-svg-filters" aria-hidden="true" focusable="false" width="0" height="0">
+    <defs>
+      <filter id="wsFilmGrain3200k" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.72" numOctaves="3" seed="11" stitchTiles="stitch" result="noise" />
+        <feColorMatrix type="saturate" values="0" in="noise" result="monoNoise" />
+        <feComponentTransfer in="monoNoise" result="softGrain">
+          <feFuncA type="linear" slope="0.22" />
+        </feComponentTransfer>
+      </filter>
+    </defs>
+  </svg>
 
   <!-- Toast 消息栈（右下角不遮挡导航） -->
   <div id="toastHost" class="toast-host" aria-live="polite"></div>
@@ -25,9 +38,9 @@
         <div class="brand-monogram">WS</div>
         <div>
           <div class="text-xxs text-gold" style="letter-spacing:0.18em;text-transform:uppercase;font-weight:600;">
-            WANGSHU CREATIVE OS v4.0
+            WANGSHU CREATIVE OS v4.5
           </div>
-          <h1 style="font-size:19px;margin-top:2px;">SKU 商业视觉、四阶段影棚与 R2 资产总控台</h1>
+          <h1 style="font-size:19px;margin-top:2px;">SKU 商业视觉、三轨混合影棚与 R2 资产总控台</h1>
         </div>
       </div>
 
@@ -43,7 +56,7 @@
         <div id="loginError" class="hidden ws-badge ws-badge-err" style="padding:8px 12px;border-radius:8px;width:100%;"></div>
 
         <button type="submit" id="loginSubmitBtn" class="ws-btn ws-btn-gold" style="width:100%;padding:11px;">
-          登录进入望舒 Creative OS v4.0
+          登录进入望舒 Creative OS v4.5
         </button>
       </form>
 
@@ -134,6 +147,9 @@
             <button type="button" data-set-status="candidate" class="ws-btn ws-btn-sm ws-btn-ghost drawer-status-btn">设为候选</button>
             <button type="button" data-set-status="rejected" class="ws-btn ws-btn-sm ws-btn-ghost drawer-status-btn" style="color:var(--ws-rose);">✕ 淘汰</button>
           </div>
+          <button type="button" id="drawerInpaintBtn" class="hidden ws-btn ws-btn-sm ws-btn-gold" style="width:100%;margin-top:4px;">
+            🖌 涂抹换 SKU（C 轨局部蒙版精修）
+          </button>
           <div class="text-xxs text-muted" style="text-align:center;opacity:0.85;">
             快捷键：<span class="mono">L</span> 定稿 · <span class="mono">T</span> 待微调 · <span class="mono">←/→</span> 切版 · <span class="mono">Esc</span> 关闭
           </div>
@@ -159,6 +175,12 @@
                 </select>
               </div>
               <select id="drawerExtraSkuRefSelect" class="ws-select"></select>
+              <div id="drawerModelAngleWrap" class="hidden stack-xs">
+                <select id="drawerModelAngleRefSelect" class="ws-select" style="font-size:12px;"></select>
+                <div id="drawerGazeCue" class="hidden ws-badge ws-badge-warn" style="padding:6px 10px;border-radius:8px;white-space:normal;line-height:1.45;font-size:11.5px;">
+                  ⚠ 当前分镜设为「非直视」视线模式，你选中的模特参考角度标记为「直视镜头」，可能导致人物直勾勾盯镜头破坏电影感，建议改选上方 [非直视] 角度。
+                </div>
+              </div>
               <textarea id="drawerTweakInput" rows="3" class="ws-textarea" placeholder="输入自然语言修改指令（自动拼接 EU-03 无沟锁脸与 SKU 3.93:1 物理约束）..."></textarea>
               <div class="flex-row justify-between flex-wrap">
                 <div class="flex-row flex-wrap">

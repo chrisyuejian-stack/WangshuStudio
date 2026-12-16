@@ -190,6 +190,41 @@ export function takeRoleMeta(role) {
   }
 }
 
+export const SHOT_MODE_META = {
+  ai_story: { id: "ai_story", shortLabel: "AI", label: "A 纯AI剧情", badgeCls: "ws-badge-gold" },
+  live_relight: { id: "live_relight", shortLabel: "实拍融合", label: "B 实拍融合", badgeCls: "ws-badge-crimson" },
+  hybrid_inpaint: { id: "hybrid_inpaint", shortLabel: "局部换物", label: "C 局部换物", badgeCls: "ws-badge-ok" },
+};
+
+export function getShotMode(shot) {
+  const raw = String(shot?.shot_mode || "").trim();
+  if (raw === "live_relight" || raw === "hybrid_inpaint" || raw === "ai_story") return raw;
+  return "ai_story";
+}
+
+export function getShotGazeMode(shot) {
+  const raw = String(shot?.gaze_mode || "").trim();
+  return raw === "direct" ? "direct" : "off_camera";
+}
+
+export function getModelAngleGazeTag(modelObj, angleKey = "", url = "") {
+  const tags = modelObj?.gaze_tags;
+  if (tags && typeof tags === "object") {
+    const byKey = angleKey ? tags[angleKey] : "";
+    const byUrl = url ? tags[url] : "";
+    const found = byKey || byUrl;
+    if (found === "direct" || found === "off_camera") return found;
+  }
+  const probe = `${angleKey || ""} ${url || ""}`.toLowerCase();
+  if (/(08_gaze_down|09_gaze_mirror_side|10_profile_candid|11_eyes_closed|gaze_down|mirror_side|profile_candid|eyes_closed|off_camera|look_away|candid|非直视|侧眸|垂眸|闭眼)/.test(probe)) {
+    return "off_camera";
+  }
+  if (/(01_front|02_3quarter|03_profile|04_halfbody|direct_gaze|front_face|eye_contact|stare|直视|正面凝视)/.test(probe)) {
+    return "direct";
+  }
+  return "off_camera";
+}
+
 export async function probeApiBackend() {
   if (window.location.protocol !== "http:" && window.location.protocol !== "https:") {
     state.apiDetected = false;
@@ -458,6 +493,16 @@ export function toPlayableVideoUrl(rawUrl) {
   return toCanvasSafeUrl(rawUrl);
 }
 
+/**
+ * Canvas 绘图与无污染像素读取专用同源 R2 代理 URL
+ */
+export function toProxyMediaUrl(r2Url) {
+  const src = String(r2Url || "").trim();
+  if (!src) return "";
+  if (src.startsWith("data:") || src.startsWith("blob:") || src.startsWith("/api/r2/proxy")) return src;
+  return toCanvasSafeUrl(src);
+}
+
 // ==================== v3.3 站内通用确认 / 表单弹窗（全面替代原生 prompt/confirm） ====================
 
 let activeDialogResolver = null;
@@ -682,7 +727,16 @@ export function openStudioForm({
 // ==================== v3.3 实时同步编辑态保护判定 ====================
 
 export function isUserEditingOrModalOpen() {
-  const modalIds = ["drawerBackdrop", "skuModal", "campaignModal", "jsonModal", "taskCenterModal", "studioDialogModal"];
+  const modalIds = [
+    "drawerBackdrop",
+    "skuModal",
+    "campaignModal",
+    "jsonModal",
+    "taskCenterModal",
+    "studioDialogModal",
+    "wsInpaintModal",
+    "wsQrModal",
+  ];
   for (const id of modalIds) {
     const el = document.getElementById(id);
     if (el && !el.classList.contains("hidden")) return true;

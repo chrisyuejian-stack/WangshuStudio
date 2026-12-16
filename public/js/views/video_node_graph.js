@@ -18,6 +18,7 @@ import {
   openStudioConfirm,
   attachMediaHealthProbes,
   saveLocalDemoStore,
+  getShotMode,
 } from "../state.js";
 import { INITIAL_SEED } from "../demo_seed.js";
 import {
@@ -1741,10 +1742,15 @@ function parseProjectElements(activeProj) {
 /**
  * 解析视频节点当前生效的 4 模式之一（优先读取用户手动选择的 node.config.shoot_mode，否则按连线语义自动推断）
  */
-function resolveEffectiveShootMode(node, sem) {
+function resolveEffectiveShootMode(node, sem, projShots = state.shots || []) {
   const manual = node?.config?.shoot_mode;
   if (manual && ["i2v", "flf", "performance", "aleph"].includes(manual)) {
     return manual;
+  }
+  const linkedShotId = node?.config?.shot_id || sem?.firstInfo?.shot?.id || "";
+  const linkedShot = linkedShotId ? (projShots || []).find((s) => s.id === linkedShotId) : null;
+  if (linkedShot && getShotMode(linkedShot) === "live_relight") {
+    return "aleph";
   }
   const curEng = node?.config?.engine;
   if (curEng && VIDEO_MODEL_CATALOG[curEng]?.isPerformance) {
@@ -2717,8 +2723,13 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
       : toPlayableVideoUrl(perfVideoUrl)
     : "";
 
-  // Aleph 模式源视频与钉入参考帧 (frame_images, 最多 5 帧)
-  const alephSrcUrl = sem.extendInfo?.r2Url || cfg.aleph_source_video_url || perfVideos[0]?.url || "";
+  // Aleph 模式源视频与钉入参考帧 (frame_images, 最多 5 帧) + v4.5 B 轨实拍融合参数
+  const alephSrcUrl =
+    sem.extendInfo?.r2Url ||
+    cfg.aleph_source_video_url ||
+    activeShot?.live_plate_r2_url ||
+    perfVideos[0]?.url ||
+    "";
   const alephSrcJob =
     sem.extendInfo?.entity ||
     perfVideos.find((pv) => pv.url === alephSrcUrl)?.job ||
@@ -2736,6 +2747,16 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
       : toPlayableVideoUrl(alephSrcUrl)
     : "";
   const skuScenePortfolio = shootMode === "aleph" ? getProjectSkuAndScenePortfolio(gs, activeProj) : [];
+  const alephSceneOptions =
+    shootMode === "aleph"
+      ? (state.sceneAssets && state.sceneAssets.length > 0 ? state.sceneAssets : INITIAL_SEED.sceneAssets || []).filter(
+          (sc) => sc && sc.r2_url
+        )
+      : [];
+  const alephStyleRefUrl = cfg.style_ref_url || alephSceneOptions[0]?.r2_url || "";
+  const alephPreserveFg = cfg.preserve_foreground_product !== false;
+  const alephBatchCompare = Boolean(cfg.batch_relight_compare ?? (activeShot && getShotMode(activeShot) === "live_relight"));
+  const alephStrength = cfg.relight_strength === "scene_swap" ? "scene_swap" : "subtle";
   const frameImages = Array.isArray(cfg.frame_images)
     ? cfg.frame_images
         .filter((f) => f && Number.isFinite(Number(f.timestamp_sec)))
@@ -2990,16 +3011,52 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
 
         ${
           shootMode === "aleph"
-            ? `<!-- Aleph 实拍换景模式：源视频 5 帧 QA 抽检条（allowPinAleph） + 钉入参考帧列表 -->
+            ? `<!-- Aleph 实拍融合模式（v4.5 极简工作台 + 源视频 5 帧 QA 抽检钉图） -->
                <div class="ws-panel-subtle stack-sm" style="border-color:rgba(158,27,36,0.45);">
                  <div class="flex-row justify-between flex-wrap" style="gap:6px;">
-                   <span class="text-xs text-gold" style="font-weight:600;">🎬 Aleph 2.0 源视频帧级钉图（最多 5 帧）</span>
+                   <div class="flex-row" style="gap:6px;">
+                     <span class="text-xs text-gold" style="font-weight:600;">🎬 Aleph 2.0 实拍融合台</span>
+                     <span class="ws-badge ws-badge-gold" style="font-size:10px;padding:1px 6px;">✦ 3200K LUT 锁</span>
+                   </div>
                    <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="ngAlephUploadBtn" style="padding:2px 8px;font-size:11px;">+ 上传实拍原片</button>
                  </div>
+                 <div>
+                   <label class="ws-label" style="margin-bottom:3px;">目标融合场景（style_ref_url）</label>
+                   <select id="ngAlephStyleRefSelect" class="ws-select" style="font-size:12px;">
+                     <option value="">不指定额外场景参考（仅按提示词重打光）</option>
+                     ${alephSceneOptions
+                       .map(
+                         (sc) =>
+                           `<option value="${escHtml(sc.r2_url)}" ${sc.r2_url === alephStyleRefUrl ? "selected" : ""}>${escHtml(sc.scene_code || "SCN-01")} · ${escHtml(sc.title || "暖洞石剧院")}</option>`
+                       )
+                       .join("")}
+                   </select>
+                 </div>
+                 <label class="flex-row text-xs text-ivory" style="cursor:pointer;gap:7px;">
+                   <input type="checkbox" id="ngAlephPreserveFgChk" ${alephPreserveFg ? "checked" : ""} />
+                   <span>锁死前景产品与手部形态（preserve_foreground_product）</span>
+                 </label>
+                 <label class="flex-row text-xs text-gold" style="cursor:pointer;gap:7px;">
+                   <input type="checkbox" id="ngAlephBatchCompareChk" ${alephBatchCompare ? "checked" : ""} />
+                   <span>⚡ 并发双版融合对比（轻度重打光 + 深度换景）</span>
+                 </label>
+                 ${
+                   !alephBatchCompare
+                     ? `<select id="ngAlephStrengthSelect" class="ws-select" style="font-size:12px;">
+                          <option value="subtle" ${alephStrength === "subtle" ? "selected" : ""}>融合强度：轻度重打光 (subtle · 最高真品保真)</option>
+                          <option value="scene_swap" ${alephStrength === "scene_swap" ? "selected" : ""}>融合强度：深度换景 (scene_swap · 全景氛围重塑)</option>
+                        </select>`
+                     : ""
+                 }
                  ${
                    !sem.extendInfo?.r2Url
                      ? `<select id="ngAlephSourceSelect" class="ws-select" style="font-size:12px;">
                           <option value="">选择实拍原片或已出片视频作为 Aleph 换景源…</option>
+                          ${
+                            activeShot?.live_plate_r2_url && !perfVideos.some((pv) => pv.url === activeShot.live_plate_r2_url)
+                              ? `<option value="${escHtml(activeShot.live_plate_r2_url)}" ${activeShot.live_plate_r2_url === alephSrcUrl ? "selected" : ""}>★ 本镜实拍原片 (${escHtml(activeShot.code)})</option>`
+                              : ""
+                          }
                           ${perfVideos
                             .map(
                               (pv) =>
@@ -5236,7 +5293,28 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       hostEl.querySelector("#ngAddLiveFootageBtn")?.click();
     });
 
-    // 6. Aleph 模式（源视频选择 / 上传 / 修改或移除钉入参考帧）
+    // 6. Aleph 模式（源视频选择 / 上传 / v4.5 场景与前景锁 / 修改或移除钉入参考帧）
+    hostEl.querySelector("#ngAlephStyleRefSelect")?.addEventListener("change", (e) => {
+      node.config.style_ref_url = e.target.value || "";
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
+    });
+    hostEl.querySelector("#ngAlephPreserveFgChk")?.addEventListener("change", (e) => {
+      node.config.preserve_foreground_product = Boolean(e.target.checked);
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
+    });
+    hostEl.querySelector("#ngAlephBatchCompareChk")?.addEventListener("change", (e) => {
+      node.config.batch_relight_compare = Boolean(e.target.checked);
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
+      rerender();
+    });
+    hostEl.querySelector("#ngAlephStrengthSelect")?.addEventListener("change", (e) => {
+      node.config.relight_strength = e.target.value === "scene_swap" ? "scene_swap" : "subtle";
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
+    });
     hostEl.querySelector("#ngAlephSourceSelect")?.addEventListener("change", (e) => {
       node.config.aleph_source_video_url = e.target.value || "";
       gs.dirtyNodeIds.add(node.id);
@@ -5460,9 +5538,15 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         shootMode === "performance"
           ? hostEl.querySelector("#ngPerfVideoSelect")?.value || node.config.performance_video_url || wiredLiveUrl || ""
           : "";
+      const linkedShotForSubmit = projShots.find((s) => s.id === (hostEl.querySelector("#ngVidShotSelect")?.value || node.config.shot_id));
       const alephSrcUrl =
         shootMode === "aleph"
-          ? sem.extendInfo?.r2Url || hostEl.querySelector("#ngAlephSourceSelect")?.value || node.config.aleph_source_video_url || perfVideos[0]?.url || ""
+          ? sem.extendInfo?.r2Url ||
+            hostEl.querySelector("#ngAlephSourceSelect")?.value ||
+            node.config.aleph_source_video_url ||
+            linkedShotForSubmit?.live_plate_r2_url ||
+            perfVideos[0]?.url ||
+            ""
           : "";
 
       if (shootMode === "performance") {
@@ -5573,23 +5657,41 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       const skuRefUrls = [...new Set(rawRefUrls)];
       const imageUrls = [...new Set([firstUrl, ...skuRefUrls].filter(Boolean))].slice(0, maxRefs);
 
+      const alephStyleRefUrl =
+        shootMode === "aleph"
+          ? hostEl.querySelector("#ngAlephStyleRefSelect")?.value ?? node.config.style_ref_url ?? ""
+          : "";
+      const alephPreserveFg =
+        shootMode === "aleph"
+          ? Boolean(hostEl.querySelector("#ngAlephPreserveFgChk")?.checked ?? node.config.preserve_foreground_product ?? true)
+          : undefined;
+      const alephBatchCompare =
+        shootMode === "aleph"
+          ? Boolean(hostEl.querySelector("#ngAlephBatchCompareChk")?.checked ?? node.config.batch_relight_compare ?? false)
+          : undefined;
+      const alephRelightStrength =
+        shootMode === "aleph"
+          ? hostEl.querySelector("#ngAlephStrengthSelect")?.value || node.config.relight_strength || "subtle"
+          : undefined;
+
       if (
         (shootMode === "aleph" || model === "runway:aleph2") &&
         validFrameImages.length === 0 &&
-        imageUrls.length === 0
+        imageUrls.length === 0 &&
+        !alephStyleRefUrl
       ) {
         const proceedWithoutKeyframes = await openStudioConfirm({
-          title: "⚠ Runway Aleph 2.0 未绑定参考关键帧",
+          title: "⚠ Runway Aleph 2.0 未绑定参考场景或关键帧",
           message:
-            "Runway Aleph 2.0 官方要求至少提供 1 张参考关键帧（可在上方 5 帧 QA 抽检条点击「+ 钉入参考帧」，或从 SKU/场景母版连线接入参考图）。\n当前未检测到任何已钉入参考帧或连线参考图，直接提交可能无法准确换景或被接口拒绝。\n\n建议先取消并钉入参考帧，是否仍要忽略提醒继续提交？",
+            "Runway Aleph 2.0 建议绑定至少 1 张目标场景（style_ref_url）或钉入参考关键帧。\n当前未检测到参考场景或关键帧，是否仍要忽略提醒继续提交？",
           confirmText: "忽略提醒继续提交",
-          cancelText: "取消并先钉入参考帧",
+          cancelText: "取消并先选择场景",
           tone: "crimson",
         });
         if (!proceedWithoutKeyframes) return;
       }
 
-      const cost1 = estimateModelCostUsd(model, duration);
+      const cost1 = estimateModelCostUsd(model, duration) * (shootMode === "aleph" && alephBatchCompare ? 2 : 1);
       const cost2 = shootout ? estimateModelCostUsd(secondModel, duration) : 0;
       const totalCost = +(cost1 + cost2).toFixed(2);
 
@@ -5599,6 +5701,11 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       if (elementsPayload) extraNotes.push(`@Element 标签：${elementsPayload.map((e) => e.tag).join(" ")}`);
       if (multiPromptPayload) extraNotes.push(`Kling O3 多镜连拍：2 镜合并（${multiPromptPayload.map((s) => `${s.duration}s`).join(" + ")}）`);
       if (perfVideoUrl) extraNotes.push(`实拍表演驱动源：已绑定`);
+      if (shootMode === "aleph") {
+        extraNotes.push(`前景产品与手部保护：${alephPreserveFg ? "开启" : "关闭"}`);
+        extraNotes.push(alephBatchCompare ? `融合策略：并发双版（轻度重打光 + 深度换景）` : `融合强度：${alephRelightStrength}`);
+        if (alephStyleRefUrl) extraNotes.push(`目标融合场景：已绑定 style_ref_url`);
+      }
       if (frameImagesPayload) extraNotes.push(`Aleph 钉入参考帧：${frameImagesPayload.length} 帧`);
       if (generateAudio) extraNotes.push(`原生音画同步：开启`);
       const extraBlock = extraNotes.length > 0 ? `\n${extraNotes.join("\n")}` : "";
@@ -5629,6 +5736,10 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         camera_control: camCtrlNorm,
         performance_video_url: perfVideoUrl || node.config?.performance_video_url || "",
         aleph_source_video_url: alephSrcUrl || node.config?.aleph_source_video_url || "",
+        style_ref_url: alephStyleRefUrl || node.config?.style_ref_url || "",
+        preserve_foreground_product: alephPreserveFg ?? node.config?.preserve_foreground_product ?? true,
+        batch_relight_compare: alephBatchCompare ?? node.config?.batch_relight_compare ?? false,
+        relight_strength: alephRelightStrength || node.config?.relight_strength || "subtle",
         frame_images: Array.isArray(node.config.frame_images) ? node.config.frame_images : [],
         multi_shot: isMultiShot,
         generate_audio: Boolean(generateAudio),
@@ -5655,13 +5766,14 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       try {
         const aspectRatio = activeProj.aspect_ratio || "9:16";
         const shootoutProviders = shootout && secondModel && secondModel !== model ? [model, secondModel] : undefined;
+        const isAlephRelight = shootMode === "aleph" || model === "runway:aleph2";
         const mustUseGenerate =
-          model === "fal:flux3-extend" ||
-          model === "fal:veo3.1-flf" ||
-          secondModel === "fal:veo3.1-flf" ||
-          shootMode === "performance" ||
-          shootMode === "aleph" ||
-          !firstVarId;
+          !isAlephRelight &&
+          (model === "fal:flux3-extend" ||
+            model === "fal:veo3.1-flf" ||
+            secondModel === "fal:veo3.1-flf" ||
+            shootMode === "performance" ||
+            !firstVarId);
 
         const v4Fields = {
           negative_prompt: negativePrompt,
@@ -5672,11 +5784,19 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
           multi_prompt: multiPromptPayload,
           frame_images: frameImagesPayload,
           generate_audio: generateAudio,
+          ...(isAlephRelight
+            ? {
+                preserve_foreground_product: alephPreserveFg,
+                style_ref_url: alephStyleRefUrl || undefined,
+                relight_strength: alephRelightStrength,
+                batch_relight_compare: alephBatchCompare,
+              }
+            : {}),
         };
 
         const res = !mustUseGenerate
           ? await apiCall("/video", "POST", {
-              variant_id: firstVarId,
+              variant_id: firstVarId || undefined,
               model,
               shootout_providers: shootoutProviders,
               motion_prompt: prompt,

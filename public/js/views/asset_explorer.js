@@ -237,6 +237,140 @@ function linkStatusBadge(st) {
   return `<span class="ws-badge ws-badge-warn">◎ 孤儿待认领</span>`;
 }
 
+// ==================== v4.5 语义标签辅助（眼神 / 视角） ====================
+
+function isModelAssetItem(item) {
+  if (!item) return false;
+  const k = String(item.r2_key || "").toLowerCase();
+  return item.category === "models" || item.asset_kind === "model_ref" || k.startsWith("models/");
+}
+
+function isProductOrPlateAssetItem(item) {
+  if (!item) return false;
+  const k = String(item.r2_key || "").toLowerCase();
+  return (
+    item.category === "sku" ||
+    item.asset_kind === "packshot" ||
+    item.asset_kind === "handheld_ref" ||
+    k.startsWith("sku/") ||
+    k.startsWith("live_plates/") ||
+    k.startsWith("footage/")
+  );
+}
+
+function inferDamGazeTag(item, ignoreExplicit = false) {
+  if (!ignoreExplicit) {
+    const explicit = String(item?.gaze_tag || "").trim();
+    if (explicit === "off_camera" || explicit === "direct") return explicit;
+  }
+  const hay = [item?.r2_key, item?.display_title, item?.notes]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  if (
+    /(off_camera|off-camera|08_gaze_down|09_gaze_mirror_side|09_gaze_mirror|10_profile_candid|11_eyes_closed|gaze_down|mirror_side|profile_candid|eyes_closed|05_profile|06_macro|07_macro|macro_|candid|looking_away|非直视)/.test(
+      hay
+    )
+  ) {
+    return "off_camera";
+  }
+  if (/(direct|01_front|02_3quarter|03_3quarter|04_halfbody_hand|04_halfbody|00_master|front|直视)/.test(hay)) {
+    return "direct";
+  }
+  return "direct";
+}
+
+function inferDamViewTag(item, ignoreExplicit = false) {
+  if (!ignoreExplicit) {
+    const explicit = String(item?.view_tag || "").trim();
+    if (explicit === "packshot" || explicit === "lifestyle" || explicit === "live_plate") return explicit;
+  }
+  const k = String(item?.r2_key || "").toLowerCase();
+  const hay = [k, item?.asset_kind, item?.display_title, item?.category, item?.notes]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  if (k.startsWith("live_plates/") || k.startsWith("footage/") || /(live_plate|live-plate|footage|raw_plate|实拍底片)/.test(hay)) {
+    return "live_plate";
+  }
+  if (item?.asset_kind === "handheld_ref" || /(handheld|lifestyle|scale-ref|scale_ref|手持|生活比例)/.test(hay)) {
+    return "lifestyle";
+  }
+  return "packshot";
+}
+
+function damGazeLabel(tag) {
+  return tag === "off_camera" ? "非直视" : "直视定场";
+}
+
+function damViewLabel(tag) {
+  if (tag === "live_plate") return "实拍底片";
+  if (tag === "lifestyle") return "生活比例";
+  return "棚拍";
+}
+
+function semanticPillHtml(item) {
+  if (!item) return "";
+  if (isModelAssetItem(item)) {
+    const g = inferDamGazeTag(item);
+    const isOff = g === "off_camera";
+    return `<span class="ws-badge ${isOff ? "ws-badge-ok" : ""}" title="v4.5 模特眼神语义标签">${escHtml(damGazeLabel(g))}</span>`;
+  }
+  if (isProductOrPlateAssetItem(item)) {
+    const v = inferDamViewTag(item);
+    const cls = v === "live_plate" ? "ws-badge-crimson" : v === "lifestyle" ? "ws-badge-ok" : "ws-badge-gold";
+    return `<span class="ws-badge ${cls}" title="v4.5 产品/底片视角语义标签">${escHtml(damViewLabel(v))}</span>`;
+  }
+  if (item.gaze_tag === "off_camera" || item.gaze_tag === "direct") {
+    const isOff = item.gaze_tag === "off_camera";
+    return `<span class="ws-badge ${isOff ? "ws-badge-ok" : ""}" title="v4.5 眼神语义标签">${escHtml(damGazeLabel(item.gaze_tag))}</span>`;
+  }
+  if (item.view_tag === "packshot" || item.view_tag === "lifestyle" || item.view_tag === "live_plate") {
+    const cls = item.view_tag === "live_plate" ? "ws-badge-crimson" : item.view_tag === "lifestyle" ? "ws-badge-ok" : "ws-badge-gold";
+    return `<span class="ws-badge ${cls}" title="v4.5 视角语义标签">${escHtml(damViewLabel(item.view_tag))}</span>`;
+  }
+  return "";
+}
+
+async function saveR2ObjectSemanticTag(r2Key, fields) {
+  const dam = ensureDamState();
+  if (!r2Key) return;
+  const payload = { target: "r2_object", r2_key: r2Key };
+  if (Object.prototype.hasOwnProperty.call(fields, "gaze_tag")) {
+    payload.gaze_tag = fields.gaze_tag;
+  }
+  if (Object.prototype.hasOwnProperty.call(fields, "view_tag")) {
+    payload.view_tag = fields.view_tag;
+  }
+
+  try {
+    if (state.cloudMode) {
+      await apiCall("/assets/semantic-tag", "POST", payload);
+    }
+    const applyPatch = (obj) => {
+      if (!obj) return;
+      if (Object.prototype.hasOwnProperty.call(fields, "gaze_tag")) obj.gaze_tag = fields.gaze_tag;
+      if (Object.prototype.hasOwnProperty.call(fields, "view_tag")) obj.view_tag = fields.view_tag;
+    };
+    applyPatch(dam.items.find((x) => x.r2_key === r2Key));
+    if (dam.peekDetail?.asset?.r2_key === r2Key) applyPatch(dam.peekDetail.asset);
+    if (Array.isArray(dam.demoItems)) applyPatch(dam.demoItems.find((x) => x.r2_key === r2Key));
+
+    const descParts = [];
+    if (Object.prototype.hasOwnProperty.call(fields, "gaze_tag")) {
+      descParts.push(fields.gaze_tag ? `眼神：${damGazeLabel(fields.gaze_tag)}` : "眼神：恢复自动推断");
+    }
+    if (Object.prototype.hasOwnProperty.call(fields, "view_tag")) {
+      descParts.push(fields.view_tag ? `视角：${damViewLabel(fields.view_tag)}` : "视角：恢复自动推断");
+    }
+    showToast(`已保存 v4.5 语义标签（${descParts.join(" · ") || "已更新"}）`, "success");
+    renderAssetExplorer();
+  } catch (err) {
+    showToast(err.message || "保存语义标签失败", "error");
+    renderAssetExplorer();
+  }
+}
+
 function basenameOfKey(key) {
   const parts = String(key || "").split("/");
   return parts[parts.length - 1] || key || "未命名资产";
@@ -1836,6 +1970,7 @@ function renderDamGallery(dam) {
                 <div class="flex-row flex-wrap" style="gap:5px;">
                   <span class="ws-badge ${rev.cls}">${escHtml(rev.label)}</span>
                   <span class="ws-badge ${kMeta.cls}">${escHtml(kMeta.short)}</span>
+                  ${semanticPillHtml(item)}
                   ${item.link_status === "orphan" ? `<span class="ws-badge ws-badge-warn">孤儿</span>` : ""}
                   ${item.model_code ? `<span class="ws-badge">${escHtml(item.model_code)}</span>` : ""}
                 </div>
@@ -1977,6 +2112,7 @@ function renderDamTable(dam) {
                   <td>
                     <div class="stack-sm" style="gap:4px;">
                       <div class="flex-row flex-wrap" style="gap:3px;">
+                        ${semanticPillHtml(item)}
                         ${(item.tags || [])
                           .slice(0, 3)
                           .map(
@@ -2123,6 +2259,7 @@ function renderDamBoard(dam) {
                               <div class="flex-row flex-wrap" style="gap:4px;">
                                 ${item.sku_id ? `<span class="ws-badge ws-badge-crimson">${escHtml(item.sku_id)}</span>` : ""}
                                 <span class="ws-badge ${kMeta.cls}">${escHtml(kMeta.short)}</span>
+                                ${semanticPillHtml(item)}
                                 ${Number(item.manual_override) === 1 ? `<span class="ws-badge badge-human-override">★</span>` : ""}
                               </div>
                             </div>
@@ -2244,6 +2381,7 @@ function renderSidePeek(dam) {
             <div class="flex-row flex-wrap" style="gap:6px;">
               ${linkStatusBadge(asset.link_status)}
               ${qcBadgeHtml(asset.qc_status)}
+              ${semanticPillHtml(asset)}
               ${Number(asset.manual_override) === 1 ? `<span class="ws-badge badge-human-override">★ 人工锁定保护</span>` : ""}
               ${asset.shot_code ? `<span class="ws-badge ws-badge-gold">${escHtml(asset.shot_code)}${asset.version ? ` v${escHtml(asset.version)}` : ""}</span>` : ""}
               ${asset.model_code ? `<span class="ws-badge">${escHtml(asset.model_code)}</span>` : ""}
@@ -2333,6 +2471,65 @@ function renderSidePeek(dam) {
               <span>保存时同步回写至 Notion 素材库 (DB 4)</span>
             </label>
           </div>
+
+          <!-- v4.5 语义标签（眼神 / 视角） -->
+          ${(() => {
+            const isModel = isModelAssetItem(asset);
+            const isProd = isProductOrPlateAssetItem(asset);
+            const showGaze = isModel || !isProd;
+            const showView = isProd || !isModel;
+            const autoGaze = inferDamGazeTag(asset, true);
+            const curGaze = String(asset.gaze_tag || "");
+            const effGaze = inferDamGazeTag(asset);
+            const autoView = inferDamViewTag(asset, true);
+            const curView = String(asset.view_tag || "");
+            const effView = inferDamViewTag(asset);
+            return `
+            <div class="dam-detail-card stack-sm">
+              <div class="flex-row justify-between flex-wrap" style="gap:6px;">
+                <span class="dam-section-label">v4.5 语义标签（眼神 / 视角）</span>
+                ${semanticPillHtml(asset) || `<span class="text-xxs text-muted">按需标记 · 即选即存</span>`}
+              </div>
+              <div class="dam-prop-grid">
+                ${
+                  showGaze
+                    ? `
+                    <label class="dam-prop-label" for="peekSemanticGazeSelect">模特眼神</label>
+                    <div class="stack-sm" style="gap:6px;">
+                      <select id="peekSemanticGazeSelect" class="ws-select" data-semantic-r2-key="${escHtml(asset.r2_key)}">
+                        <option value="" ${curGaze === "" ? "selected" : ""}>自动推断（${escHtml(damGazeLabel(autoGaze))}）</option>
+                        <option value="off_camera" ${curGaze === "off_camera" ? "selected" : ""}>非直视 · 电影自然眼神 (off_camera)</option>
+                        <option value="direct" ${curGaze === "direct" ? "selected" : ""}>直视定场 · 直视镜头 (direct)</option>
+                      </select>
+                      <div class="flex-row flex-wrap" style="gap:6px;">
+                        <button type="button" class="ws-btn ws-btn-sm ${effGaze === "off_camera" ? "ws-btn-gold" : "ws-btn-surface"}" data-peek-semantic-field="gaze_tag" data-peek-semantic-val="off_camera" data-semantic-r2-key="${escHtml(asset.r2_key)}">✦ 设为非直视</button>
+                        <button type="button" class="ws-btn ws-btn-sm ${effGaze === "direct" ? "ws-btn-gold" : "ws-btn-surface"}" data-peek-semantic-field="gaze_tag" data-peek-semantic-val="direct" data-semantic-r2-key="${escHtml(asset.r2_key)}">◎ 设为直视定场</button>
+                      </div>
+                    </div>`
+                    : ""
+                }
+                ${
+                  showView
+                    ? `
+                    <label class="dam-prop-label" for="peekSemanticViewSelect">产品 / 底片视角</label>
+                    <div class="stack-sm" style="gap:6px;">
+                      <select id="peekSemanticViewSelect" class="ws-select" data-semantic-r2-key="${escHtml(asset.r2_key)}">
+                        <option value="" ${curView === "" ? "selected" : ""}>自动推断（${escHtml(damViewLabel(autoView))}）</option>
+                        <option value="packshot" ${curView === "packshot" ? "selected" : ""}>棚拍 · 标准正视/白底 (packshot)</option>
+                        <option value="lifestyle" ${curView === "lifestyle" ? "selected" : ""}>生活比例 · 手持/场景尺度 (lifestyle)</option>
+                        <option value="live_plate" ${curView === "live_plate" ? "selected" : ""}>实拍底片 · 真景/实拍素材 (live_plate)</option>
+                      </select>
+                      <div class="flex-row flex-wrap" style="gap:6px;">
+                        <button type="button" class="ws-btn ws-btn-sm ${effView === "packshot" ? "ws-btn-gold" : "ws-btn-surface"}" data-peek-semantic-field="view_tag" data-peek-semantic-val="packshot" data-semantic-r2-key="${escHtml(asset.r2_key)}">棚拍</button>
+                        <button type="button" class="ws-btn ws-btn-sm ${effView === "lifestyle" ? "ws-btn-gold" : "ws-btn-surface"}" data-peek-semantic-field="view_tag" data-peek-semantic-val="lifestyle" data-semantic-r2-key="${escHtml(asset.r2_key)}">生活比例</button>
+                        <button type="button" class="ws-btn ws-btn-sm ${effView === "live_plate" ? "ws-btn-crimson" : "ws-btn-surface"}" data-peek-semantic-field="view_tag" data-peek-semantic-val="live_plate" data-semantic-r2-key="${escHtml(asset.r2_key)}">实拍底片</button>
+                      </div>
+                    </div>`
+                    : ""
+                }
+              </div>
+            </div>`;
+          })()}
 
           <!-- QC 像素质检详情卡 -->
           <div class="dam-detail-card stack-sm">
@@ -3524,6 +3721,33 @@ function bindAssetExplorerEvents() {
       } catch {
         showToast("复制失败，请点击右上角「原件 ↗」获取链接", "error");
       }
+    });
+  });
+
+  host.querySelector("#peekSemanticGazeSelect")?.addEventListener("change", (e) => {
+    const sel = e.currentTarget;
+    const key = sel.dataset.semanticR2Key || dam.peekKey;
+    if (!key) return;
+    sel.disabled = true;
+    saveR2ObjectSemanticTag(key, { gaze_tag: sel.value });
+  });
+
+  host.querySelector("#peekSemanticViewSelect")?.addEventListener("change", (e) => {
+    const sel = e.currentTarget;
+    const key = sel.dataset.semanticR2Key || dam.peekKey;
+    if (!key) return;
+    sel.disabled = true;
+    saveR2ObjectSemanticTag(key, { view_tag: sel.value });
+  });
+
+  host.querySelectorAll("[data-peek-semantic-field]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.semanticR2Key || dam.peekKey;
+      const field = btn.dataset.peekSemanticField;
+      const val = btn.dataset.peekSemanticVal;
+      if (!key || !field) return;
+      btn.disabled = true;
+      saveR2ObjectSemanticTag(key, { [field]: val });
     });
   });
 

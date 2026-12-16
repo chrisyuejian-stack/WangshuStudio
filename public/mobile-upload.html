@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#151210" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>望舒 WangShu · 手机实拍原片直传</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <style>
+    :root {
+      --ws-bg: #151210;
+      --ws-surface: #1A1613;
+      --ws-surface-2: #221D19;
+      --ws-border: rgba(244, 235, 222, 0.12);
+      --ws-border-gold: rgba(222, 186, 118, 0.48);
+      --ws-ivory: #F4EBDE;
+      --ws-muted: #B8ACA0;
+      --ws-gold: #DEBA76;
+      --ws-crimson: #9E1B24;
+      --ws-crimson-soft: rgba(158, 27, 36, 0.24);
+      --ws-ok: #4ADE80;
+      --ws-ok-bg: rgba(22, 74, 45, 0.42);
+      --ws-ok-border: rgba(74, 222, 128, 0.52);
+      --ws-err: #FF9BA2;
+      --ws-err-bg: rgba(120, 22, 30, 0.45);
+      --ws-err-border: rgba(226, 93, 102, 0.56);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: radial-gradient(circle at top center, #231C16 0%, var(--ws-bg) 56%);
+      color: var(--ws-ivory);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Noto Sans SC", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .page-wrap {
+      max-width: 480px;
+      margin: 0 auto;
+      padding: max(18px, env(safe-area-inset-top)) 16px max(32px, env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .brand-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 14px;
+      background: rgba(26, 22, 19, 0.92);
+      border: 1px solid var(--ws-border);
+    }
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .monogram {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 13px;
+      letter-spacing: 0.08em;
+      color: #151210;
+      background: linear-gradient(135deg, #F0D699 0%, var(--ws-gold) 58%, #B48A45 100%);
+      box-shadow: 0 4px 14px rgba(222, 186, 118, 0.25);
+      flex-shrink: 0;
+    }
+    .brand-eyebrow {
+      font-size: 10px;
+      letter-spacing: 0.16em;
+      color: var(--ws-gold);
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .brand-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ws-ivory);
+      margin-top: 2px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      border: 1px solid var(--ws-border);
+      background: var(--ws-surface-2);
+      color: var(--ws-muted);
+    }
+    .pill-gold {
+      color: var(--ws-gold);
+      border-color: var(--ws-border-gold);
+      background: rgba(222, 186, 118, 0.14);
+    }
+    .pill-crimson {
+      color: #FFD1D5;
+      border-color: rgba(158, 27, 36, 0.65);
+      background: var(--ws-crimson-soft);
+    }
+    .pill-ok {
+      color: #B4F5CE;
+      border-color: var(--ws-ok-border);
+      background: var(--ws-ok-bg);
+    }
+    .card {
+      background: rgba(26, 22, 19, 0.96);
+      border: 1px solid var(--ws-border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+    }
+    .card-gold {
+      border-color: var(--ws-border-gold);
+      background: linear-gradient(180deg, rgba(36, 29, 22, 0.96) 0%, rgba(24, 20, 17, 0.98) 100%);
+    }
+    .card-ok {
+      border-color: var(--ws-ok-border);
+      background: linear-gradient(180deg, rgba(20, 56, 36, 0.65) 0%, rgba(18, 28, 22, 0.96) 100%);
+    }
+    .card-err {
+      border-color: var(--ws-err-border);
+      background: linear-gradient(180deg, rgba(84, 18, 24, 0.56) 0%, rgba(28, 16, 17, 0.96) 100%);
+    }
+    .shot-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .shot-code-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: #151210;
+      background: var(--ws-gold);
+    }
+    .shot-title {
+      margin: 8px 0 0;
+      font-size: 17px;
+      line-height: 1.4;
+      font-weight: 700;
+      color: var(--ws-ivory);
+    }
+    .expiry-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--ws-border);
+      font-size: 12px;
+      color: var(--ws-muted);
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .sop-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ws-gold);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .sop-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .sop-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 9px 11px;
+      border-radius: 10px;
+      background: rgba(16, 13, 11, 0.78);
+      border: 1px solid var(--ws-border);
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--ws-ivory);
+    }
+    .sop-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: rgba(222, 186, 118, 0.18);
+      border: 1px solid rgba(222, 186, 118, 0.45);
+      color: var(--ws-gold);
+      font-size: 11px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .btn {
+      width: 100%;
+      border: 1px solid transparent;
+      border-radius: 12px;
+      padding: 14px 16px;
+      font-size: 15px;
+      font-weight: 700;
+      font-family: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform 0.12s ease, opacity 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:active { transform: scale(0.985); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary {
+      background: linear-gradient(135deg, #B5232E 0%, var(--ws-crimson) 100%);
+      color: #FFF8F2;
+      border-color: rgba(244, 235, 222, 0.22);
+      box-shadow: 0 8px 22px rgba(158, 27, 36, 0.36);
+    }
+    .btn-gold {
+      background: linear-gradient(135deg, #EAD094 0%, var(--ws-gold) 100%);
+      color: #151210;
+      box-shadow: 0 8px 20px rgba(222, 186, 118, 0.24);
+    }
+    .btn-secondary {
+      background: var(--ws-surface-2);
+      color: var(--ws-ivory);
+      border-color: var(--ws-border-gold);
+      font-size: 14px;
+      padding: 12px 14px;
+    }
+    .btn-ghost {
+      background: transparent;
+      color: var(--ws-muted);
+      border-color: var(--ws-border);
+      font-size: 13px;
+      padding: 10px 12px;
+    }
+    .preview-box {
+      border-radius: 12px;
+      overflow: hidden;
+      background: #0A0807;
+      border: 1px solid var(--ws-border-gold);
+    }
+    .preview-box video {
+      width: 100%;
+      max-height: 360px;
+      display: block;
+      object-fit: contain;
+      background: #080706;
+    }
+    .preview-meta {
+      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--ws-muted);
+      border-top: 1px solid var(--ws-border);
+    }
+    .progress-track {
+      width: 100%;
+      height: 10px;
+      border-radius: 999px;
+      background: rgba(244, 235, 222, 0.1);
+      overflow: hidden;
+      border: 1px solid var(--ws-border);
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--ws-crimson) 0%, var(--ws-gold) 100%);
+      transition: width 0.14s ease;
+    }
+    .inline-msg {
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 1.45;
+      border: 1px solid var(--ws-err-border);
+      background: var(--ws-err-bg);
+      color: var(--ws-err);
+    }
+    .hidden { display: none !important; }
+    .footer-note {
+      text-align: center;
+      font-size: 11px;
+      color: var(--ws-muted);
+      opacity: 0.78;
+      padding-top: 4px;
+    }
+  </style>
+</head>
+<body>
+  <main class="page-wrap">
+    <header class="brand-bar">
+      <div class="brand-left">
+        <div class="monogram">WS</div>
+        <div>
+          <div class="brand-eyebrow">WANGSHU STUDIO · B 轨实拍直传</div>
+          <div class="brand-title">手机直传桌面片场</div>
+        </div>
+      </div>
+      <span id="connStatusPill" class="pill pill-gold">核验凭证中…</span>
+    </header>
+
+    <!-- 加载中状态 -->
+    <section id="loadingCard" class="card" style="text-align:center;padding:32px 18px;">
+      <div style="font-size:15px;font-weight:600;color:var(--ws-gold);">正在连接望舒云端工作台…</div>
+      <div style="font-size:12.5px;color:var(--ws-muted);">校验本次 15 分钟一次性手机直传安全令牌</div>
+    </section>
+
+    <!-- 错误 / 失效状态 -->
+    <section id="errorCard" class="card card-err hidden">
+      <div style="font-size:16px;font-weight:700;color:var(--ws-err);">⚠ 上传链接已失效或不可用</div>
+      <div id="errorCardMsg" style="font-size:13.5px;line-height:1.55;color:var(--ws-ivory);">
+        请回到电脑端望舒工作台，在对应 B 轨分镜卡重新点击「📱 手机扫码直传」生成新的二维码。
+      </div>
+    </section>
+
+    <!-- 主上传交互区 -->
+    <div id="mainContent" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <section class="card card-gold">
+        <div class="shot-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span id="shotCodeBadge" class="shot-code-badge">M-S2</span>
+            <span class="pill pill-crimson">B 实拍融合</span>
+            <span id="existingPlatePill" class="pill pill-ok hidden">已有旧版原片 · 上传将覆盖</span>
+          </div>
+          <span id="projectIdPill" class="pill mono"></span>
+        </div>
+        <h1 id="shotTitleEl" class="shot-title">实拍镜号加载中…</h1>
+        <div class="expiry-row">
+          <span>安全令牌有效期（15 分钟内有效）</span>
+          <span id="expiryCountdown" class="mono" style="color:var(--ws-gold);font-weight:700;">--:--</span>
+        </div>
+      </section>
+
+      <!-- 4 条望舒手机实拍 SOP 核对清单 -->
+      <section class="card">
+        <div class="sop-title">
+          <span>📋 实拍采集 4 点核对清单</span>
+          <span style="font-size:11px;color:var(--ws-muted);font-weight:500;">适配 Aleph 2.0 融合</span>
+        </div>
+        <ul id="sopChecklist" class="sop-list"></ul>
+      </section>
+
+      <!-- 文件选择 + 摄像头直拍 -->
+      <section id="uploadPanel" class="card">
+        <input id="filePickInput" type="file" accept="video/mp4,video/quicktime,video/*" class="hidden" />
+        <input id="cameraPickInput" type="file" accept="video/*" capture="environment" class="hidden" />
+
+        <div id="pickButtonsWrap" style="display:flex;flex-direction:column;gap:10px;">
+          <button type="button" id="chooseVideoBtn" class="btn btn-primary">
+            📤 从相册 / 文件选择实拍视频
+          </button>
+          <button type="button" id="recordCameraBtn" class="btn btn-secondary">
+            🎥 调用后置摄像头立即拍摄
+          </button>
+        </div>
+
+        <!-- 本地即时预览区 -->
+        <div id="previewWrap" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="preview-box">
+            <video id="localPreviewVideo" controls playsinline muted preload="metadata"></video>
+            <div class="preview-meta">
+              <span id="previewFileName" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+              <span id="previewFileMeta" class="mono" style="color:var(--ws-gold);flex-shrink:0;"></span>
+            </div>
+          </div>
+
+          <div id="progressWrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+            <div style="display:flex;justify-content:space-between;font-size:12.5px;">
+              <span id="progressLabel" style="color:var(--ws-gold);font-weight:600;">正在直传至望舒 R2 云端…</span>
+              <span id="progressPct" class="mono" style="color:var(--ws-ivory);font-weight:700;">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="progressFill" class="progress-fill"></div>
+            </div>
+          </div>
+
+          <div id="uploadErrorMsg" class="inline-msg hidden"></div>
+
+          <button type="button" id="startUploadBtn" class="btn btn-gold">
+            ✦ 确认上传并同步至桌面片场
+          </button>
+          <button type="button" id="rechooseBtn" class="btn btn-ghost">
+            重新选择 / 重拍一条
+          </button>
+        </div>
+      </section>
+
+      <!-- 上传成功回执卡 -->
+      <section id="successCard" class="card card-ok hidden">
+        <div style="font-size:18px;font-weight:800;color:var(--ws-ok);">✓ 实拍原片已同步至桌面端！</div>
+        <div id="successDetail" style="font-size:13.5px;line-height:1.55;color:var(--ws-ivory);">
+          电脑端分镜工作台将在 5 秒内自动出现本镜实拍原片与 3 帧透视核对条。现在可直接关闭此页，回到桌面点击「🎬 去片场 Aleph 融合」。
+        </div>
+        <div id="successMetaRow" style="font-size:12px;color:#B4F5CE;" class="mono"></div>
+        <button type="button" id="uploadAnotherBtn" class="btn btn-ghost" style="border-color:var(--ws-ok-border);color:#D7FCE5;">
+          如需重拍替换，点击再传一条
+        </button>
+      </section>
+    </div>
+
+    <div class="footer-note">WangShu Creative OS v4.5 · 全云端 R2 直传通道</div>
+  </main>
+
+  <script>
+    (() => {
+      const DEFAULT_SOP = [
+        "纯色浅哑光桌面，避开杂乱反光",
+        "9:16 竖屏固定支架，4K 30fps",
+        "侧暖光方向与目标场景 SCN-01 一致",
+        "手部与抽拉动作放慢 1.5 倍，拍摄 4–5 秒",
+      ];
+
+      const $ = (id) => document.getElementById(id);
+      const params = new URLSearchParams(window.location.search);
+      const token = (params.get("token") || "").trim();
+
+      let tokenInfo = null;
+      let selectedFile = null;
+      let detectedDurationSec = 0;
+      let previewObjectUrl = "";
+      let countdownTimer = null;
+
+      function formatSize(bytes) {
+        const n = Number(bytes || 0);
+        if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+        return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+      }
+
+      function showFatalError(msg) {
+        $("loadingCard").classList.add("hidden");
+        $("mainContent").classList.add("hidden");
+        $("errorCard").classList.remove("hidden");
+        $("errorCardMsg").textContent = msg;
+        const pill = $("connStatusPill");
+        pill.textContent = "凭证失效";
+        pill.className = "pill pill-crimson";
+      }
+
+      function renderSopList(guide) {
+        let items = DEFAULT_SOP;
+        if (Array.isArray(guide) && guide.length > 0) {
+          items = guide.map((x) => (typeof x === "string" ? x : x?.text || x?.label || "")).filter(Boolean);
+        } else if (guide && Array.isArray(guide.checklist) && guide.checklist.length > 0) {
+          items = guide.checklist.map((x) => (typeof x === "string" ? x : x?.text || x?.label || "")).filter(Boolean);
+        } else if (guide && Array.isArray(guide.items) && guide.items.length > 0) {
+          items = guide.items.map((x) => (typeof x === "string" ? x : x?.text || x?.label || "")).filter(Boolean);
+        }
+        if (items.length === 0) items = DEFAULT_SOP;
+
+        const ul = $("sopChecklist");
+        ul.innerHTML = "";
+        items.forEach((txt, idx) => {
+          const li = document.createElement("li");
+          li.className = "sop-item";
+          const num = document.createElement("span");
+          num.className = "sop-num";
+          num.textContent = String(idx + 1);
+          const span = document.createElement("span");
+          span.textContent = txt;
+          li.appendChild(num);
+          li.appendChild(span);
+          ul.appendChild(li);
+        });
+      }
+
+      function startExpiryCountdown(expiresAt) {
+        if (countdownTimer) clearInterval(countdownTimer);
+        const targetMs = expiresAt ? Date.parse(expiresAt) : Date.now() + 15 * 60 * 1000;
+        const tick = () => {
+          const leftSec = Math.max(0, Math.floor((targetMs - Date.now()) / 1000));
+          const mm = String(Math.floor(leftSec / 60)).padStart(2, "0");
+          const ss = String(leftSec % 60).padStart(2, "0");
+          $("expiryCountdown").textContent = leftSec > 0 ? `剩余 ${mm}:${ss}` : "已过期";
+          if (leftSec <= 0) {
+            clearInterval(countdownTimer);
+            $("startUploadBtn").disabled = true;
+            const pill = $("connStatusPill");
+            pill.textContent = "已过期";
+            pill.className = "pill pill-crimson";
+          }
+        };
+        tick();
+        countdownTimer = setInterval(tick, 1000);
+      }
+
+      function handleFileSelected(file) {
+        if (!file) return;
+        selectedFile = file;
+        detectedDurationSec = 0;
+        $("uploadErrorMsg").classList.add("hidden");
+        $("progressWrap").classList.add("hidden");
+        $("progressFill").style.width = "0%";
+        $("progressPct").textContent = "0%";
+        $("successCard").classList.add("hidden");
+        $("uploadPanel").classList.remove("hidden");
+
+        if (previewObjectUrl) {
+          URL.revokeObjectURL(previewObjectUrl);
+          previewObjectUrl = "";
+        }
+        previewObjectUrl = URL.createObjectURL(file);
+        const vid = $("localPreviewVideo");
+        vid.src = previewObjectUrl;
+        vid.load();
+
+        $("previewFileName").textContent = file.name || "live_plate.mp4";
+        $("previewFileMeta").textContent = `${formatSize(file.size)} · 读取时长中…`;
+
+        vid.onloadedmetadata = () => {
+          if (Number.isFinite(vid.duration) && vid.duration > 0) {
+            detectedDurationSec = Math.round(vid.duration * 100) / 100;
+            $("previewFileMeta").textContent = `${formatSize(file.size)} · ${detectedDurationSec.toFixed(1)}s`;
+          } else {
+            $("previewFileMeta").textContent = formatSize(file.size);
+          }
+        };
+        vid.onerror = () => {
+          $("previewFileMeta").textContent = formatSize(file.size);
+        };
+
+        $("pickButtonsWrap").classList.add("hidden");
+        $("previewWrap").classList.remove("hidden");
+        $("startUploadBtn").disabled = false;
+        $("startUploadBtn").textContent = "✦ 确认上传并同步至桌面片场";
+      }
+
+      function resetPicker() {
+        selectedFile = null;
+        detectedDurationSec = 0;
+        $("filePickInput").value = "";
+        $("cameraPickInput").value = "";
+        $("previewWrap").classList.add("hidden");
+        $("pickButtonsWrap").classList.remove("hidden");
+        $("uploadErrorMsg").classList.add("hidden");
+        $("progressWrap").classList.add("hidden");
+      }
+
+      function uploadSelectedFile() {
+        if (!selectedFile || !tokenInfo) return;
+        const errBox = $("uploadErrorMsg");
+        errBox.classList.add("hidden");
+
+        const fd = new FormData();
+        fd.append("file", selectedFile);
+        fd.append("token", token);
+        if (tokenInfo.project_id) fd.append("project_id", tokenInfo.project_id);
+        if (tokenInfo.shot_id) fd.append("shot_id", tokenInfo.shot_id);
+        if (detectedDurationSec > 0) fd.append("duration_sec", String(detectedDurationSec));
+
+        $("progressWrap").classList.remove("hidden");
+        $("progressFill").style.width = "4%";
+        $("progressPct").textContent = "4%";
+        $("progressLabel").textContent = "正在直传至望舒 R2 云端…";
+        $("startUploadBtn").disabled = true;
+        $("rechooseBtn").disabled = true;
+
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/shots/upload-live-plate", true);
+
+        xhr.upload.onprogress = (ev) => {
+          if (!ev.lengthComputable) return;
+          const pct = Math.max(4, Math.min(96, Math.round((ev.loaded / ev.total) * 100)));
+          $("progressFill").style.width = `${pct}%`;
+          $("progressPct").textContent = `${pct}%`;
+          if (pct >= 95) {
+            $("progressLabel").textContent = "云端正在写入 R2 并通知桌面端…";
+          }
+        };
+
+        xhr.onload = () => {
+          $("rechooseBtn").disabled = false;
+          let res = {};
+          try {
+            res = JSON.parse(xhr.responseText || "{}");
+          } catch {
+            res = {};
+          }
+          if (xhr.status >= 200 && xhr.status < 300 && res.ok !== false) {
+            $("progressFill").style.width = "100%";
+            $("progressPct").textContent = "100%";
+            $("progressLabel").textContent = "✓ 已归档至望舒 R2";
+            $("uploadPanel").classList.add("hidden");
+            $("successCard").classList.remove("hidden");
+            $("successMetaRow").textContent =
+              `镜号 ${tokenInfo.shot_code} · ${selectedFile.name || "live_plate.mp4"} (${formatSize(selectedFile.size)}${detectedDurationSec > 0 ? ` · ${detectedDurationSec.toFixed(1)}s` : ""})`;
+            const pill = $("connStatusPill");
+            pill.textContent = "已同步桌面";
+            pill.className = "pill pill-ok";
+          } else {
+            const msg = res.error || `上传失败 (HTTP ${xhr.status})`;
+            errBox.textContent = `⚠ ${msg}`;
+            errBox.classList.remove("hidden");
+            $("startUploadBtn").disabled = false;
+            $("startUploadBtn").textContent = "重试上传至桌面片场";
+          }
+        };
+
+        xhr.onerror = () => {
+          $("rechooseBtn").disabled = false;
+          errBox.textContent = "⚠ 网络连接中断，请检查手机网络后点击重试";
+          errBox.classList.remove("hidden");
+          $("startUploadBtn").disabled = false;
+          $("startUploadBtn").textContent = "重试上传至桌面片场";
+        };
+
+        xhr.send(fd);
+      }
+
+      async function init() {
+        if (!token) {
+          return showFatalError("URL 缺少上传安全令牌 (?token=...)。请通过电脑端望舒工作台扫描二维码进入本页。");
+        }
+        try {
+          const resp = await fetch(`/api/mobile/live-plate-info?token=${encodeURIComponent(token)}`, {
+            method: "GET",
+            cache: "no-store",
+          });
+          let data = {};
+          try {
+            data = await resp.json();
+          } catch {
+            data = {};
+          }
+          if (!resp.ok || data.ok === false) {
+            return showFatalError(data.error || `上传凭证无效或已过期 (HTTP ${resp.status})，请回到电脑端重新扫码。`);
+          }
+          tokenInfo = data;
+          $("shotCodeBadge").textContent = data.shot_code || "B 轨实拍";
+          $("shotTitleEl").textContent = data.shot_title || "桌面实拍原片上传";
+          $("projectIdPill").textContent = data.project_id || "";
+          if (data.has_existing_plate) {
+            $("existingPlatePill").classList.remove("hidden");
+          }
+          renderSopList(data.guide);
+          startExpiryCountdown(data.expires_at);
+
+          const pill = $("connStatusPill");
+          pill.textContent = "通道已连接";
+          pill.className = "pill pill-ok";
+
+          $("loadingCard").classList.add("hidden");
+          $("mainContent").classList.remove("hidden");
+        } catch (err) {
+          showFatalError(`无法连接望舒云端服务：${err.message || "网络异常"}`);
+        }
+      }
+
+      $("chooseVideoBtn").addEventListener("click", () => $("filePickInput").click());
+      $("recordCameraBtn").addEventListener("click", () => $("cameraPickInput").click());
+      $("filePickInput").addEventListener("change", (e) => handleFileSelected(e.target.files?.[0]));
+      $("cameraPickInput").addEventListener("change", (e) => handleFileSelected(e.target.files?.[0]));
+      $("rechooseBtn").addEventListener("click", resetPicker);
+      $("startUploadBtn").addEventListener("click", uploadSelectedFile);
+      $("uploadAnotherBtn").addEventListener("click", () => {
+        $("successCard").classList.add("hidden");
+        $("uploadPanel").classList.remove("hidden");
+        resetPicker();
+      });
+
+      init();
+    })();
+  </script>
+</body>
+</html>

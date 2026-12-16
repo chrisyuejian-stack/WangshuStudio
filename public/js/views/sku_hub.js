@@ -10,11 +10,164 @@ import {
   toThumbUrl,
   attachMediaHealthProbes,
   isMediaUrlKnownInvalid,
+  apiCall,
+  showToast,
+  saveLocalDemoStore,
 } from "../state.js";
+
+const ELIMINATED_MODEL_CODES = new Set(["EU-02", "AS-01", "AS-02"]);
+
+function inferLocalViewTag(asset) {
+  const explicit = String(asset?.view_tag || "").trim();
+  if (explicit === "packshot" || explicit === "lifestyle" || explicit === "live_plate") {
+    return explicit;
+  }
+  const hay = [
+    asset?.asset_role,
+    asset?.asset_kind,
+    asset?.sub_key,
+    asset?.r2_key,
+    asset?.r2_url,
+    asset?.title,
+    asset?.usage_note,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  if (/(live_plate|live-plate|footage|raw_plate|实拍底片|底片)/.test(hay)) {
+    return "live_plate";
+  }
+  if (/(handheld|lifestyle|scale-ref|scale_ref|手持|生活比例|生活)/.test(hay)) {
+    return "lifestyle";
+  }
+  return "packshot";
+}
+
+function viewTagLabel(tag) {
+  if (tag === "lifestyle") return "生活比例";
+  if (tag === "live_plate") return "实拍底片";
+  return "棚拍正视";
+}
+
+function viewTagBadgeClass(tag) {
+  if (tag === "lifestyle") return "ws-badge-ok";
+  if (tag === "live_plate") return "ws-badge-crimson";
+  return "ws-badge-gold";
+}
+
+function parseModelGazeTags(model) {
+  if (!model) return {};
+  const raw = model.gaze_tags ?? model.gaze_tags_json ?? null;
+  if (!raw) return {};
+  if (typeof raw === "object") return raw;
+  try {
+    return JSON.parse(raw) || {};
+  } catch {
+    return {};
+  }
+}
+
+function inferLocalGazeTag(angleKey, url = "", explicitTag = "") {
+  const explicit = String(explicitTag || "").trim();
+  if (explicit === "off_camera" || explicit === "direct") {
+    return explicit;
+  }
+  const hay = `${angleKey || ""} ${url || ""}`.toLowerCase();
+  if (
+    /(off_camera|off-camera|08_gaze_down|09_gaze_mirror|10_profile_candid|11_eyes_closed|gaze_down|gaze_mirror|mirror_side|profile_candid|eyes_closed|05_profile|profile_left|profile_right|06_macro|07_macro|macro_|candid|looking_away|side_gaze|非直视)/.test(
+      hay
+    )
+  ) {
+    return "off_camera";
+  }
+  if (/(direct|01_front|02_3quarter|03_3quarter|04_halfbody|00_master|front|直视)/.test(hay)) {
+    return "direct";
+  }
+  return "direct";
+}
+
+function gazeTagLabel(tag) {
+  return tag === "off_camera" ? "非直视" : "直视定场";
+}
+
+function bindSkuHubV45Events(host) {
+  if (!host || host.dataset.v45Bound) return;
+  host.dataset.v45Bound = "1";
+
+  host.addEventListener("change", async (e) => {
+    const sel = e.target.closest("select[data-sku-view-tag]");
+    if (!sel) return;
+    const assetId = sel.dataset.skuViewTag;
+    const viewTag = sel.value;
+    if (!assetId || !["packshot", "lifestyle", "live_plate"].includes(viewTag)) return;
+
+    sel.disabled = true;
+    try {
+      if (state.cloudMode) {
+        await apiCall("/assets/semantic-tag", "POST", {
+          target: "sku_asset",
+          id: assetId,
+          view_tag: viewTag,
+        });
+      }
+      const targetAsset = (state.skuAssets || []).find((a) => String(a.id) === String(assetId));
+      if (targetAsset) {
+        targetAsset.view_tag = viewTag;
+      }
+      if (!state.cloudMode) saveLocalDemoStore();
+      showToast(`已更新产品视角标签为「${viewTagLabel(viewTag)}」`, "success");
+      renderSkuHub();
+    } catch (err) {
+      showToast(err.message || "更新产品视角标签失败", "error");
+      renderSkuHub();
+    }
+  });
+
+  host.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-toggle-model-gaze]");
+    if (!btn) return;
+    const modelCode = btn.dataset.modelCode;
+    const angleKey = btn.dataset.angleKey;
+    const nextGaze = btn.dataset.nextGaze;
+    if (!modelCode || !angleKey || !["off_camera", "direct"].includes(nextGaze)) return;
+
+    btn.disabled = true;
+    const prevText = btn.textContent;
+    btn.textContent = "保存中...";
+    try {
+      if (state.cloudMode) {
+        await apiCall("/assets/semantic-tag", "POST", {
+          target: "model_angle",
+          model_code: modelCode,
+          angle_key: angleKey,
+          gaze_tag: nextGaze,
+        });
+      }
+      const model = (state.models || []).find(
+        (m) => String(m.code || "").toUpperCase() === String(modelCode).toUpperCase()
+      );
+      if (model) {
+        const nextMap = { ...parseModelGazeTags(model), [angleKey]: nextGaze };
+        if (btn.dataset.angleUrl && nextMap[btn.dataset.angleUrl]) {
+          nextMap[btn.dataset.angleUrl] = nextGaze;
+        }
+        model.gaze_tags = nextMap;
+      }
+      if (!state.cloudMode) saveLocalDemoStore();
+      showToast(`${modelCode} · ${angleKey} 已标记为「${gazeTagLabel(nextGaze)}」`, "success");
+      renderSkuHub();
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+      showToast(err.message || "更新模特眼神标签失败", "error");
+    }
+  });
+}
 
 export function renderSkuHub() {
   const host = document.getElementById("viewSkuHub");
   if (!host) return;
+  bindSkuHubV45Events(host);
 
   const sku = getActiveSku();
   if (!sku) {
@@ -208,16 +361,28 @@ export function renderSkuHub() {
           ${[...packshots, ...extraAssets]
             .map((a) => {
               const invalid = isMediaUrlKnownInvalid(a.r2_url) || a.qc_status === "black_frame";
+              const vTag = inferLocalViewTag(a);
               return `
               <div class="media-card ${invalid ? "is-invalid-media" : ""}">
                 <div class="media-thumb-wrap aspect-4-5 contain-mode alpha-checker">
                   <img src="${escHtml(toThumbUrl(a.r2_url, 480))}" alt="${escHtml(a.title)}" data-health-probe="${escHtml(a.r2_url)}" data-deep-black-probe="1" loading="lazy" decoding="async" />
+                  <div class="media-overlay-top">
+                    <span class="ws-badge ${viewTagBadgeClass(vTag)}" style="backdrop-filter:blur(4px);">${escHtml(viewTagLabel(vTag))}</span>
+                  </div>
                   ${invalid ? `<div class="ws-invalid-media-mask"><span class="ws-badge ws-badge-err">⚠ 素材无效</span></div>` : ""}
                 </div>
                 <div class="media-card-body">
                   <div>
                     <div class="text-xs" style="font-weight:600;">${escHtml(a.title)}</div>
                     <div class="text-xxs text-muted" style="margin-top:2px;">${escHtml(a.usage_note || a.asset_role)}</div>
+                  </div>
+                  <div class="flex-row justify-between flex-wrap" style="gap:6px;padding-top:4px;border-top:1px solid rgba(222,186,118,0.12);">
+                    <span class="text-xxs text-muted">视角语义</span>
+                    <select class="ws-select" data-sku-view-tag="${escHtml(a.id)}" aria-label="产品视角语义标签" style="width:auto;min-width:96px;padding:3px 8px;font-size:11px;height:auto;">
+                      <option value="packshot" ${vTag === "packshot" ? "selected" : ""}>棚拍正视</option>
+                      <option value="lifestyle" ${vTag === "lifestyle" ? "selected" : ""}>生活比例</option>
+                      <option value="live_plate" ${vTag === "live_plate" ? "selected" : ""}>实拍底片</option>
+                    </select>
                   </div>
                   <div class="flex-row justify-between">
                     <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-use-ref-in-image="${escHtml(a.r2_url)}" data-block-when-invalid="1" ${invalid ? "disabled" : ""}>送入平面融合</button>
@@ -234,16 +399,28 @@ export function renderSkuHub() {
           ${handhelds
             .map((a) => {
               const invalid = isMediaUrlKnownInvalid(a.r2_url) || a.qc_status === "black_frame";
+              const vTag = inferLocalViewTag(a);
               return `
               <div class="media-card ${invalid ? "is-invalid-media" : ""}">
                 <div class="media-thumb-wrap aspect-4-5">
                   <img src="${escHtml(toThumbUrl(a.r2_url, 480))}" alt="${escHtml(a.title)}" data-health-probe="${escHtml(a.r2_url)}" data-deep-black-probe="1" loading="lazy" decoding="async" />
+                  <div class="media-overlay-top">
+                    <span class="ws-badge ${viewTagBadgeClass(vTag)}" style="backdrop-filter:blur(4px);">${escHtml(viewTagLabel(vTag))}</span>
+                  </div>
                   ${invalid ? `<div class="ws-invalid-media-mask"><span class="ws-badge ws-badge-err">⚠ 素材无效</span></div>` : ""}
                 </div>
                 <div class="media-card-body">
                   <div>
                     <div class="text-xs" style="font-weight:600;">${escHtml(a.title)}</div>
                     <div class="text-xxs text-muted" style="margin-top:2px;">${escHtml(a.usage_note || "")}</div>
+                  </div>
+                  <div class="flex-row justify-between flex-wrap" style="gap:6px;padding-top:4px;border-top:1px solid rgba(222,186,118,0.12);">
+                    <span class="text-xxs text-muted">视角语义</span>
+                    <select class="ws-select" data-sku-view-tag="${escHtml(a.id)}" aria-label="产品视角语义标签" style="width:auto;min-width:96px;padding:3px 8px;font-size:11px;height:auto;">
+                      <option value="packshot" ${vTag === "packshot" ? "selected" : ""}>棚拍正视</option>
+                      <option value="lifestyle" ${vTag === "lifestyle" ? "selected" : ""}>生活比例</option>
+                      <option value="live_plate" ${vTag === "live_plate" ? "selected" : ""}>实拍底片</option>
+                    </select>
                   </div>
                   <div class="flex-row justify-between">
                     <button type="button" class="ws-btn ws-btn-sm ws-btn-ghost" data-use-ref-in-image="${escHtml(a.r2_url)}" data-block-when-invalid="1" ${invalid ? "disabled" : ""}>送入平面融合</button>
@@ -278,6 +455,113 @@ export function renderSkuHub() {
             )
             .join("")}
         </div>
+
+        <!-- D. 签约模特眼神母版标签（非直视电影眼神 vs 直视定场） -->
+        ${(() => {
+          const signedModels = (state.models || []).filter(
+            (m) => m && !ELIMINATED_MODEL_CODES.has(String(m.code || "").trim().toUpperCase())
+          );
+          return `
+          <div style="margin-top:12px;padding-top:14px;border-top:1px solid var(--ws-border);" class="stack-md">
+            <div class="flex-row justify-between flex-wrap" style="gap:8px;">
+              <div>
+                <div class="text-xs text-gold" style="font-weight:600;">D. 签约模特眼神母版标签（非直视电影眼神 vs 直视定场）</div>
+                <p class="text-xxs text-muted" style="margin-top:2px;">一键标定签约模特各角度母版的眼神语义；电影叙事镜默认优先推荐「非直视」参考，避免生图时出现AI呆滞凝视镜头感</p>
+              </div>
+              <span class="ws-badge ws-badge-gold">在役签约模特 ${signedModels.length} 位</span>
+            </div>
+            ${
+              signedModels.length === 0
+                ? `<div class="ws-panel-subtle text-xs text-muted">暂无签约模特数据，请先同步 Notion 模特库或检查云端引导数据。</div>`
+                : signedModels
+                    .map((m) => {
+                      const gazeMap = parseModelGazeTags(m);
+                      let parsedAngles = {};
+                      try {
+                        parsedAngles =
+                          typeof m.angles_json === "string"
+                            ? JSON.parse(m.angles_json || "{}")
+                            : m.angles_json || {};
+                      } catch {
+                        parsedAngles = {};
+                      }
+                      const angleEntries = Object.entries(parsedAngles)
+                        .map(([ak, val]) => {
+                          const url = typeof val === "string" ? val : val?.r2_url || "";
+                          const qcStatus = typeof val === "object" && val ? val.qc_status || "" : "";
+                          const explicit =
+                            gazeMap[ak] ||
+                            (url ? gazeMap[url] : "") ||
+                            (typeof val === "object" && val ? val.gaze_tag || "" : "");
+                          return { angleKey: ak, url, qcStatus, gaze: inferLocalGazeTag(ak, url, explicit) };
+                        })
+                        .filter((x) => Boolean(x.url));
+
+                      if (angleEntries.length === 0 && m.primary_r2_url) {
+                        const explicit = gazeMap["00_master"] || gazeMap[m.primary_r2_url] || "";
+                        angleEntries.push({
+                          angleKey: "00_master",
+                          url: m.primary_r2_url,
+                          qcStatus: m.qc_status || "",
+                          gaze: inferLocalGazeTag("00_master", m.primary_r2_url, explicit),
+                        });
+                      }
+
+                      const offCount = angleEntries.filter((x) => x.gaze === "off_camera").length;
+                      const directCount = angleEntries.length - offCount;
+
+                      return `
+                      <div class="ws-panel-subtle stack-sm">
+                        <div class="flex-row justify-between flex-wrap" style="gap:8px;">
+                          <div class="flex-row flex-wrap" style="gap:8px;">
+                            <span class="ws-badge ws-badge-gold">${escHtml(m.code)}</span>
+                            <span class="text-xs" style="font-weight:600;color:var(--ws-ivory);">${escHtml(m.title || m.code)}</span>
+                          </div>
+                          <div class="flex-row flex-wrap" style="gap:6px;">
+                            <span class="ws-badge ws-badge-ok">非直视 ${offCount}</span>
+                            <span class="ws-badge">直视定场 ${directCount}</span>
+                          </div>
+                        </div>
+                        <div class="ws-grid-4">
+                          ${angleEntries
+                            .map((ang) => {
+                              const invalid = isMediaUrlKnownInvalid(ang.url) || ang.qcStatus === "black_frame";
+                              const isOff = ang.gaze === "off_camera";
+                              const nextGaze = isOff ? "direct" : "off_camera";
+                              return `
+                              <div class="media-card ${invalid ? "is-invalid-media" : ""}">
+                                <div class="media-thumb-wrap aspect-4-5">
+                                  <img src="${escHtml(toThumbUrl(ang.url, 360))}" alt="${escHtml(m.code)} ${escHtml(ang.angleKey)}" data-health-probe="${escHtml(ang.url)}" loading="lazy" decoding="async" />
+                                  <div class="media-overlay-top">
+                                    <span class="ws-badge ${isOff ? "ws-badge-ok" : ""}" style="backdrop-filter:blur(4px);${isOff ? "" : "background:rgba(21,18,16,0.78);color:var(--ws-ivory-muted);"}">${escHtml(gazeTagLabel(ang.gaze))}</span>
+                                  </div>
+                                  ${invalid ? `<div class="ws-invalid-media-mask"><span class="ws-badge ws-badge-err">⚠ 素材无效</span></div>` : ""}
+                                </div>
+                                <div class="media-card-body">
+                                  <div class="text-xxs mono" style="color:var(--ws-ivory);word-break:break-all;">${escHtml(ang.angleKey)}</div>
+                                  <div class="flex-row justify-between flex-wrap" style="gap:6px;">
+                                    <button
+                                      type="button"
+                                      class="ws-btn ws-btn-sm ${isOff ? "ws-btn-surface" : "ws-btn-gold"}"
+                                      style="flex:1;justify-content:center;"
+                                      data-toggle-model-gaze="1"
+                                      data-model-code="${escHtml(m.code)}"
+                                      data-angle-key="${escHtml(ang.angleKey)}"
+                                      data-angle-url="${escHtml(ang.url)}"
+                                      data-next-gaze="${nextGaze}"
+                                    >${isOff ? "切换为直视定场" : "设为非直视"}</button>
+                                  </div>
+                                </div>
+                              </div>`;
+                            })
+                            .join("")}
+                        </div>
+                      </div>`;
+                    })
+                    .join("")
+            }
+          </div>`;
+        })()}
       </div>
     </div>
   `;

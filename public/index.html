@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#151210" />
-  <meta name="description" content="望舒 WangShu Creative OS v3.6 — SKU 全域媒资、类 Notion R2 DAM、首尾帧双槽位交互式视频节点画布与多 AI 引擎全自动闭环工作台。" />
+  <meta name="description" content="望舒 WangShu Creative OS v4.0 — 四阶段影棚（筹备/分镜/片场/精剪交付）、多视角 @Element 绑定、3200K LUT 与 4K SeedVR2 母带工作台。" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>望舒 WangShu · SKU 商业视觉、视频节点画布与 R2 DAM 总控台 v3.6</title>
+  <title>望舒 WangShu · SKU 商业视觉、四阶段视频影棚与 R2 DAM 总控台 v4.0</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/css/studio.css" />
@@ -25,9 +25,9 @@
         <div class="brand-monogram">WS</div>
         <div>
           <div class="text-xxs text-gold" style="letter-spacing:0.18em;text-transform:uppercase;font-weight:600;">
-            WANGSHU CREATIVE OS v3.6
+            WANGSHU CREATIVE OS v4.0
           </div>
-          <h1 style="font-size:19px;margin-top:2px;">SKU 商业视觉、视频节点画布与 R2 资产总控台</h1>
+          <h1 style="font-size:19px;margin-top:2px;">SKU 商业视觉、四阶段影棚与 R2 资产总控台</h1>
         </div>
       </div>
 
@@ -43,7 +43,7 @@
         <div id="loginError" class="hidden ws-badge ws-badge-err" style="padding:8px 12px;border-radius:8px;width:100%;"></div>
 
         <button type="submit" id="loginSubmitBtn" class="ws-btn ws-btn-gold" style="width:100%;padding:11px;">
-          登录进入望舒 Creative OS v3.6
+          登录进入望舒 Creative OS v4.0
         </button>
       </form>
 
@@ -359,14 +359,35 @@
     </div>
   </div>
 
-  <!-- 6. 弹窗 C：Final Cut Pro v1.10 导出前检视清单 & 一键打包离线 ZIP 工程包 -->
+  <!-- 6. 弹窗 C：Final Cut Pro v1.10 导出前检视清单 & 1080p 离线 ZIP / 4K 极速同步脚本 -->
   <div id="jsonModal" class="hidden backdrop-overlay">
-    <div class="modal-center stack-md" style="max-width:740px;" role="dialog" aria-modal="true" aria-label="Final Cut Pro 导出前检视清单">
+    <div class="modal-center stack-md" style="max-width:760px;" role="dialog" aria-modal="true" aria-label="Final Cut Pro 导出前检视清单">
       <div class="flex-row justify-between">
         <h3 id="jsonModalTitle" style="font-size:16px;" class="text-gold">导出 Final Cut Pro v1.10 多轨工程</h3>
         <button type="button" id="closeJsonModalBtn" class="ws-btn ws-btn-sm ws-btn-ghost">关闭 ✕</button>
       </div>
       <p id="jsonModalDesc" class="text-xs text-muted"></p>
+
+      <!-- 画质规格切换：1080p 离线 ZIP vs 4K 超分母带 (curl 同步脚本) -->
+      <div class="ws-panel-subtle flex-row justify-between flex-wrap" style="gap:10px;padding:10px 12px;">
+        <div class="flex-row flex-wrap" style="gap:8px;">
+          <label for="fcpQualitySelect" class="text-xs text-gold" style="font-weight:600;">导出媒体规格：</label>
+          <select id="fcpQualitySelect" class="ws-select" style="width:auto;min-width:260px;font-size:12px;">
+            <option value="0">1080p 原片 (支持浏览器一键离线 ZIP)</option>
+            <option value="1">4K 超分母带 (推荐 curl 极速同步脚本)</option>
+          </select>
+          <span id="fcp4kAvailBadge" class="ws-badge" style="font-size:11px;">检测 4K 状态...</span>
+        </div>
+        <div class="flex-row flex-wrap" style="gap:6px;">
+          <button type="button" id="copyFcpSyncScriptBtn" class="ws-btn ws-btn-sm ws-btn-gold">📋 复制 4K 极速同步脚本</button>
+          <button type="button" id="downloadFcpSyncScriptBtn" class="ws-btn ws-btn-sm ws-btn-surface">⬇ 下载 sync_media.sh</button>
+        </div>
+      </div>
+
+      <div id="fcp4kZipHint" class="hidden ws-badge ws-badge-gold" style="padding:7px 12px;border-radius:8px;width:100%;white-space:normal;line-height:1.45;">
+        ✦ 4K 超分母带单镜体积较大，为避免触发浏览器 200 MB 内存上限，推荐使用上方「复制 4K 极速同步脚本」或「下载 sync_media.sh」在本地终端秒速拉齐 media/ 目录后直接打开 .fcpxml。
+      </div>
+
       <div id="fcpManifestSummary" class="ws-panel-subtle text-xs text-muted"></div>
       <div id="fcpZeroTakesAlert" class="hidden qc-alert-banner">
         <span>⚠ 当前项目尚无任何已生成的视频片段（0 段可打包视频），请先在视频工坊为各分镜生成至少一段视频并设为「主选片段」后再打包离线工程包。</span>
@@ -378,8 +399,8 @@
         <textarea id="jsonModalTextarea" rows="8" class="ws-textarea mono" style="font-size:11.5px;margin-top:8px;" readonly></textarea>
       </details>
       <div class="flex-row justify-between flex-wrap" style="gap:10px;">
-        <span class="text-xxs text-muted">ZIP 工程包内含 media/ 全部主选与试演视频片段、俄语配音、透明金标 PNG 与 .fcpxml，解压双击直进 Final Cut Pro。</span>
-        <div class="flex-row">
+        <span class="text-xxs text-muted">1080p 推荐直接打包 ZIP；4K 超分母带推荐下载 .fcpxml + 运行 sync_media.sh 零重连直进 Final Cut Pro。</span>
+        <div class="flex-row flex-wrap" style="gap:8px;">
           <button type="button" id="downloadFcpxmlBtn" class="ws-btn ws-btn-surface">仅下载 .fcpxml</button>
           <button type="button" id="downloadFcpZipBtn" class="ws-btn ws-btn-crimson">📦 一键打包 FCP 离线工程包 (.zip)</button>
         </div>

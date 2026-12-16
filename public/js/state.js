@@ -1,6 +1,6 @@
 /**
- * 望舒 WangShu Creative OS v3.1 — 全局状态仓库与云端 API 客户端
- * 支持 v3.1 节点画布状态、Prompt 预设库、单片与团队成本估算、同源 R2 CORS 代理
+ * 望舒 WangShu Creative OS v4.0 — 全局状态仓库与云端 API 客户端
+ * 支持 v4.0 四阶段影棚工作流（筹备/分镜/片场/精剪交付）、节点画布状态、Prompt 预设库、成本估算与同源 R2 代理
  */
 
 import { INITIAL_SEED } from "./demo_seed.js";
@@ -11,7 +11,10 @@ export const state = {
   token: "",
   user: null,
   activeTab: "sku", // sku | image | video | assets | engines
-  videoViewMode: "cards", // cards | filmstrip | graph
+  videoStage: "storyboard", // prep | storyboard | shoot | finish
+  shootSubView: "graph", // graph | takes
+  lutPreviewEnabled: true,
+  videoViewMode: "cards", // 兼容字段：shoot+graph => "graph", 其余 => "cards"
   imageViewMode: "cards", // cards | compact
   activeSkuId: "WS-LIP-001",
   activeImageProjectId: "IMG-WS001-KV1",
@@ -41,7 +44,7 @@ export const state = {
   graphRevision: 1,
   remoteGraphNotice: "",
 
-  // v3.3 界面持久化偏好与交互护栏
+  // v3.3+ 界面持久化偏好与交互护栏
   uiPrefs: {
     batchGenOpen: false,
     scriptPanelOpen: false,
@@ -70,7 +73,7 @@ export const state = {
   liveLastSyncedAt: "",
   liveSyncing: false,
   activityLogs: [],
-  showActivityDrawer: true,
+  showActivityDrawer: false,
   activityFilter: "all", // all | ai | human
   spotlightTargetId: "",
   livePulseNodeIds: [],
@@ -229,8 +232,19 @@ export async function apiCall(path, method = "GET", bodyObj = null) {
   return data;
 }
 
+export function syncVideoViewMode() {
+  const stg = ["prep", "storyboard", "shoot", "finish"].includes(state.videoStage)
+    ? state.videoStage
+    : "storyboard";
+  state.videoStage = stg;
+  const sub = ["graph", "takes"].includes(state.shootSubView) ? state.shootSubView : "graph";
+  state.shootSubView = sub;
+  state.videoViewMode = stg === "shoot" && sub === "graph" ? "graph" : "cards";
+  return state.videoViewMode;
+}
+
 export function loadLocalDemoStore() {
-  const raw = safeGetStorage("ws_creative_os_demo_v31");
+  const raw = safeGetStorage("ws_creative_os_demo_v40");
   const src = raw ? (() => { try { return JSON.parse(raw); } catch { return null; } })() : null;
   const base = src || JSON.parse(JSON.stringify(INITIAL_SEED));
 
@@ -251,7 +265,7 @@ export function loadLocalDemoStore() {
 
 export function saveLocalDemoStore() {
   if (state.cloudMode) return;
-  safeSetStorage("ws_creative_os_demo_v31", JSON.stringify({
+  safeSetStorage("ws_creative_os_demo_v40", JSON.stringify({
     skus: state.skus,
     skuAssets: state.skuAssets,
     sceneAssets: state.sceneAssets,

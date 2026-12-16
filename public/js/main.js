@@ -1,6 +1,6 @@
 /**
- * 望舒 WangShu Creative OS v3.3 — 前端主控制器
- * 集成五大工作区、URL Hash 路由、全局任务中心、流程化检视抽屉与 FCP 导出前检视清单
+ * 望舒 WangShu Creative OS v4.0 — 前端主控制器
+ * 集成五大工作区、四阶段视频影棚 URL Hash 路由、全局任务中心、流程化检视抽屉与 FCP 1080p/4K 导出中心
  */
 
 import { DEMO_USERS } from "./demo_seed.js";
@@ -26,6 +26,7 @@ import {
   openStudioConfirm,
   openStudioForm,
   closeStudioDialog,
+  syncVideoViewMode,
 } from "./state.js";
 import { renderSkuHub } from "./views/sku_hub.js";
 import { renderImageStudio } from "./views/image_studio.js";
@@ -41,9 +42,10 @@ export function syncUrlHash() {
   const tab = state.activeTab || "sku";
   let nextHash = `#/${tab}`;
   if (tab === "video") {
+    syncVideoViewMode();
     const pid = state.activeVideoProjectId || state.activeProjectId || "";
-    const vm = state.videoViewMode || "cards";
-    nextHash = pid ? `#/video/${encodeURIComponent(pid)}/${encodeURIComponent(vm)}` : `#/video`;
+    const stg = state.videoStage || "storyboard";
+    nextHash = pid ? `#/video/${encodeURIComponent(pid)}/${encodeURIComponent(stg)}` : `#/video`;
   } else if (tab === "image") {
     const pid = state.activeImageProjectId || state.activeProjectId || "";
     nextHash = pid ? `#/image/${encodeURIComponent(pid)}` : `#/image`;
@@ -79,9 +81,16 @@ async function applyHashRoute(hashStr = window.location.hash) {
         targetPid = matched.id;
       }
     }
-    if (parts[2] && ["cards", "filmstrip", "graph"].includes(parts[2])) {
-      state.videoViewMode = parts[2];
+    const rawStage = parts[2] || "";
+    if (["prep", "storyboard", "shoot", "finish"].includes(rawStage)) {
+      state.videoStage = rawStage;
+    } else if (rawStage === "cards" || rawStage === "filmstrip") {
+      state.videoStage = "storyboard";
+    } else if (rawStage === "graph") {
+      state.videoStage = "shoot";
+      state.shootSubView = "graph";
     }
+    syncVideoViewMode();
   } else if (tab === "image" && parts[1]) {
     const matched = state.projects.find((p) => p.id === parts[1]);
     if (matched) {
@@ -675,15 +684,55 @@ function openCampaignModal(defaultType = "video") {
   document.getElementById("campaignModal").classList.remove("hidden");
 }
 
-async function openFcpxmlModal() {
+function buildFallbackSyncScript(pid, manifest = [], preferUpscaled = false) {
+  const safePid = String(pid || "WangShu").replace(/[^A-Za-z0-9_.-]/g, "_");
+  const lines = [
+    "#!/usr/bin/env bash",
+    "set -euo pipefail",
+    `# WangShu Creative OS v4.0 — FCP ${preferUpscaled ? "4K 超分母带" : "1080p 原片"} 极速媒体同步脚本 (${safePid})`,
+    `mkdir -p "${safePid}_FCP/media"`,
+    `cd "${safePid}_FCP"`,
+    `echo ">>> 正在同步 ${manifest.length} 个媒体文件至 media/ ..."`,
+    "",
+  ];
+  manifest.forEach((item) => {
+    const fname = String(item.filename || "clip.mp4").replace(/[^A-Za-z0-9_.-]/g, "_");
+    const url = String(item.r2_url || "").trim();
+    if (!url) return;
+    lines.push(`echo "  ↓ media/${fname}"`);
+    lines.push(`curl -fSL --retry 3 "${url}" -o "media/${fname}"`);
+  });
+  lines.push(
+    "",
+    `echo "✓ 媒体已全部同步至 $(pwd)/media/，将 ${safePid}_WangShu_FCP.fcpxml 放入此目录后双击即可直进 Final Cut Pro！"`
+  );
+  return lines.join("\n") + "\n";
+}
+
+async function openFcpxmlModal(preferUpscaledOverride = null) {
   const pid = state.activeVideoProjectId || state.activeProjectId || "B02-B2_v3";
+  const qualitySel = document.getElementById("fcpQualitySelect");
+  const preferUpscaled =
+    preferUpscaledOverride !== null
+      ? Boolean(preferUpscaledOverride)
+      : qualitySel
+      ? qualitySel.value === "1"
+      : false;
+
   let cfg = null;
   let manifest = [];
+  let has4kUpscaled = false;
+  let syncScriptSh = "";
+
   if (state.cloudMode) {
     try {
-      const res = await apiCall(`/export-fcpxml?project_id=${encodeURIComponent(pid)}`);
+      const res = await apiCall(
+        `/export-fcpxml?project_id=${encodeURIComponent(pid)}&prefer_upscaled=${preferUpscaled ? "1" : "0"}`
+      );
       cfg = res.config;
       manifest = res.media_manifest || [];
+      has4kUpscaled = Boolean(res.has_4k_upscaled);
+      syncScriptSh = String(res.sync_script_sh || "");
     } catch (err) {
       return showToast(err.message, "error");
     }
@@ -691,12 +740,29 @@ async function openFcpxmlModal() {
     const proj = state.projects.find((p) => p.id === pid);
     const projShots = state.shots.filter((s) => s.project_id === pid).sort((a, b) => a.sort_order - b.sort_order);
     const viRow = state.skuAssets.find((a) => a.sku_id === "GLOBAL_VI" && a.sub_key === (proj?.vi_overlay_key || "01_wangshu_wordmark_gold"));
+    const demoManifest = [];
+    if (viRow) {
+      demoManifest.push({ filename: `${viRow.sub_key}.png`, media_path: `media/${viRow.sub_key}.png`, r2_url: viRow.r2_url, kind: "image" });
+    }
+    const audioJobs = state.jobs.filter(
+      (j) => j.project_id === pid && j.status === "SUCCEEDED" && (j.job_type === "audio_gen" || String(j.engine || "").startsWith("elevenlabs:"))
+    );
     cfg = {
       project_name: `${proj?.sku_id || "WS-LIP-001"}_${pid}_WangShu_FCP_Timeline`,
       sku_id: proj?.sku_id || "WS-LIP-001",
       fps: 24,
+      resolution: preferUpscaled ? "2160p" : "1080p",
+      lut_preset: proj?.lut_preset || "wangshu_3200k",
+      room_tone_r2_url: proj?.room_tone_r2_url || "",
       vi_layers: viRow ? [{ key: viRow.sub_key, name: viRow.title, r2_url: viRow.r2_url, path: `media/${viRow.sub_key}.png`, scale: 0.36, pos_y: 30 }] : [],
-      audio_clips: [],
+      audio_clips: audioJobs.map((aj) => ({
+        job_id: aj.id,
+        shot_code: aj.shot_code || "",
+        engine: aj.engine,
+        prompt: aj.prompt || "",
+        audio_offset_sec: Number(aj.audio_offset_sec || 0),
+        r2_url: aj.output_r2_url || "",
+      })),
       shots: projShots.map((s) => {
         const shotTakes = state.jobs.filter(
           (j) =>
@@ -713,17 +779,46 @@ async function openFcpxmlModal() {
           ru_subtitle: s.ru_subtitle || "",
           edit_duration: s.edit_duration || 3.2,
           trim_in: 0.45,
-          takes: shotTakes.map((t) => ({ job_id: t.id, role: t.take_role || "candidate", r2_url: t.output_r2_url, engine: t.engine })),
+          takes: shotTakes.map((t, idx) => {
+            if (t.upscaled_r2_url) has4kUpscaled = true;
+            const chosenUrl = preferUpscaled && t.upscaled_r2_url ? t.upscaled_r2_url : t.output_r2_url;
+            const fname = `${s.code}_${idx + 1}_${preferUpscaled && t.upscaled_r2_url ? "4K" : "1080p"}.mp4`;
+            demoManifest.push({ filename: fname, media_path: `media/${fname}`, r2_url: chosenUrl, kind: "video" });
+            return {
+              job_id: t.id,
+              role: t.take_role || "candidate",
+              r2_url: chosenUrl,
+              upscaled: Boolean(preferUpscaled && t.upscaled_r2_url),
+              engine: t.engine,
+            };
+          }),
         };
       }),
     };
-    if (viRow) manifest = [{ filename: `${viRow.sub_key}.png`, media_path: `media/${viRow.sub_key}.png`, r2_url: viRow.r2_url, kind: "image" }];
+    manifest = demoManifest;
+  }
+
+  if (!syncScriptSh) {
+    syncScriptSh = buildFallbackSyncScript(pid, manifest, preferUpscaled);
   }
 
   const shotsList = cfg.shots || [];
   const totalTakes = shotsList.reduce((s, sh) => s + (sh.takes?.length || 0), 0);
   const readyShots = shotsList.filter((sh) => (sh.takes?.length || 0) > 0).length;
-  latestFcpExportConfig = { pid, cfg, manifest, totalTakes };
+  latestFcpExportConfig = { pid, cfg, manifest, totalTakes, preferUpscaled, has4kUpscaled, syncScriptSh };
+
+  if (qualitySel) {
+    qualitySel.value = preferUpscaled ? "1" : "0";
+  }
+  const badge4k = document.getElementById("fcp4kAvailBadge");
+  if (badge4k) {
+    badge4k.textContent = has4kUpscaled ? "✦ 已有 4K 超分母带" : "当前仅 1080p 原片";
+    badge4k.className = `ws-badge ${has4kUpscaled ? "ws-badge-ok" : "ws-badge-gold"}`;
+  }
+  const hint4k = document.getElementById("fcp4kZipHint");
+  if (hint4k) {
+    hint4k.classList.toggle("hidden", !preferUpscaled);
+  }
 
   const summaryEl = document.getElementById("fcpManifestSummary");
   if (summaryEl) {
@@ -737,7 +832,7 @@ async function openFcpxmlModal() {
         <span class="ws-badge ${totalTakes > 0 ? "ws-badge-ok" : "ws-badge-err"}">可打包视频片段：${totalTakes} 段</span>
         <span class="ws-badge">俄语旁白 / 音效：${(cfg.audio_clips || []).length} 条</span>
         <span class="ws-badge">透明金标层：${(cfg.vi_layers || []).length} 个</span>
-        <span class="ws-badge ws-badge-crimson">离线包待下载媒体：${manifest.length} 个文件</span>
+        <span class="ws-badge ws-badge-crimson">待同步媒体：${manifest.length} 个文件 (${preferUpscaled ? "4K 优先" : "1080p"})</span>
       </div>
     `;
   }
@@ -759,6 +854,7 @@ async function openFcpxmlModal() {
                 .map((sh) => {
                   const cnt = sh.takes?.length || 0;
                   const hasPrimary = (sh.takes || []).some((t) => t.role === "primary" || t.take_role === "primary");
+                  const has4k = (sh.takes || []).some((t) => t.upscaled || t.upscaled_r2_url);
                   const badCnt = blackFrameJobs.filter((j) => j.shot_code === sh.shot_code).length;
                   return `
                     <div class="ws-fcp-check-row">
@@ -766,6 +862,7 @@ async function openFcpxmlModal() {
                         <span class="ws-badge ${cnt > 0 ? "ws-badge-ok" : "ws-badge-err"}">${cnt > 0 ? (hasPrimary ? "✓ 主选就绪" : "◎ 暂用候选") : "✕ 缺视频"}</span>
                         <span class="text-xs text-ivory" style="font-weight:600;">${escHtml(sh.shot_code)} · ${escHtml(sh.title || "")}</span>
                         <span class="text-xxs text-muted mono">${Number(sh.edit_duration || 3.2).toFixed(1)}s</span>
+                        ${has4k ? `<span class="ws-badge ws-badge-gold">4K</span>` : ""}
                         ${badCnt > 0 ? `<span class="ws-badge ws-badge-warn">已拦截 ${badCnt} 条黑帧</span>` : ""}
                       </div>
                       <div class="text-xxs text-muted">${cnt > 0 ? `${cnt} 段视频入轨` : "未生成视频，导出时将跳过"}${sh.ru_subtitle ? ` · 字幕: ${escHtml(sh.ru_subtitle)}` : ""}</div>
@@ -784,12 +881,16 @@ async function openFcpxmlModal() {
   zeroAlert?.classList.toggle("hidden", hasPlayableTakes);
   if (zipBtn) {
     zipBtn.disabled = !hasPlayableTakes;
-    zipBtn.title = hasPlayableTakes ? "一键打包 .fcpxml 与全部离线视频/音频/金标媒体" : "尚无已生成的视频片段，无法打包有效离线工程";
+    zipBtn.title = hasPlayableTakes
+      ? preferUpscaled
+        ? "4K 媒体较大，建议优先使用上方 sync_media.sh 脚本；点击仍可尝试浏览器 ZIP 打包"
+        : "一键打包 .fcpxml 与全部离线视频/音频/金标媒体"
+      : "尚无已生成的视频片段，无法打包有效离线工程";
   }
 
   document.getElementById("jsonModalTitle").textContent = `导出 Final Cut Pro v1.10 多轨工程 (${pid})`;
   document.getElementById("jsonModalDesc").textContent =
-    "自动将主选片段放入主轨、试演片段编入试演集，挂载俄语配音/音效、俄语字幕及透明 WANGSHU 金标层。";
+    "自动将主选片段放入主轨、试演片段编入试演集，挂载 L-Cut 俄语旁白/底噪、俄语字幕及透明 WANGSHU 金标层。";
   document.getElementById("jsonModalTextarea").value = JSON.stringify(cfg, null, 2);
   const progEl = document.getElementById("fcpZipProgress");
   if (progEl) {
@@ -826,7 +927,7 @@ async function downloadFcpOfflineZip() {
   if (!window.JSZip) {
     return showToast("JSZip 库尚未加载完成，请稍后重试", "error");
   }
-  const { pid, manifest } = latestFcpExportConfig;
+  const { pid, manifest, preferUpscaled } = latestFcpExportConfig;
   const progEl = document.getElementById("fcpZipProgress");
   const btn = document.getElementById("downloadFcpZipBtn");
   const MAX_ZIP_BYTES = 200 * 1024 * 1024;
@@ -845,9 +946,12 @@ async function downloadFcpOfflineZip() {
 
     let xmlText = "";
     if (state.cloudMode) {
-      const resp = await fetch(`/api/export-fcpxml?project_id=${encodeURIComponent(pid)}&format=xml`, {
-        headers: { Authorization: `Bearer ${state.token}` },
-      });
+      const resp = await fetch(
+        `/api/export-fcpxml?project_id=${encodeURIComponent(pid)}&format=xml&prefer_upscaled=${preferUpscaled ? "1" : "0"}`,
+        {
+          headers: { Authorization: `Bearer ${state.token}` },
+        }
+      );
       if (!resp.ok) throw new Error(`拉取 .fcpxml 失败 (HTTP ${resp.status})`);
       xmlText = await resp.text();
     } else {
@@ -1093,11 +1197,11 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   // 全局事件委托
   document.body.addEventListener("click", async (e) => {
-    const openDrw = e.target.closest("[data-open-drawer]");
-    if (openDrw) return openDrawer(openDrw.dataset.openDrawer, openDrw.dataset.drawerTab || "");
-
     const quickLock = e.target.closest("[data-quick-lock]");
     if (quickLock) return setVariantStatus(quickLock.dataset.quickLock, "locked", quickLock.dataset.frameRole || "");
+
+    const openDrw = e.target.closest("[data-open-drawer]");
+    if (openDrw) return openDrawer(openDrw.dataset.openDrawer, openDrw.dataset.drawerTab || "");
 
     const cmpToggle = e.target.closest("[data-toggle-compare]");
     if (cmpToggle) {
@@ -1429,10 +1533,46 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
-  // ==================== FCPXML & 一键打包离线 ZIP 工程包弹窗 ====================
+  // ==================== FCPXML & 一键打包离线 ZIP / 4K 极速同步脚本弹窗 ====================
   document.getElementById("closeJsonModalBtn").addEventListener("click", () => document.getElementById("jsonModal").classList.add("hidden"));
   document.getElementById("jsonModal").addEventListener("click", (e) => {
     if (e.target.id === "jsonModal") document.getElementById("jsonModal").classList.add("hidden");
+  });
+  document.getElementById("fcpQualitySelect")?.addEventListener("change", (e) => {
+    openFcpxmlModal(e.target.value === "1");
+  });
+  document.getElementById("copyFcpSyncScriptBtn")?.addEventListener("click", async () => {
+    const script = latestFcpExportConfig?.syncScriptSh || "";
+    if (!script) return showToast("当前暂无可复制的同步脚本", "error");
+    try {
+      await navigator.clipboard.writeText(script);
+      showToast("已复制 4K 极速同步脚本至剪贴板，在终端粘贴运行即可秒速同步 media/", "success");
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = script;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      showToast("已复制同步脚本至剪贴板", "success");
+    }
+  });
+  document.getElementById("downloadFcpSyncScriptBtn")?.addEventListener("click", () => {
+    const script = latestFcpExportConfig?.syncScriptSh || "";
+    const pid = latestFcpExportConfig?.pid || state.activeVideoProjectId || "WangShu";
+    if (!script) return showToast("当前暂无可下载的同步脚本", "error");
+    const blob = new Blob([script], { type: "text/x-shellscript;charset=utf-8" });
+    const dlUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = dlUrl;
+    a.download = `${pid}_sync_media.sh`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(dlUrl);
+    showToast(`已下载 ${pid}_sync_media.sh（运行 chmod +x 后执行即可拉齐媒体）`, "success");
   });
   document.getElementById("downloadFcpZipBtn").addEventListener("click", downloadFcpOfflineZip);
 
@@ -1440,16 +1580,20 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (!state.cloudMode) return showToast("云端模式下支持直接下载原生 .fcpxml 文件", "error");
     try {
       const pid = state.activeVideoProjectId || state.activeProjectId || "B02-B2_v3";
-      const resp = await fetch(`/api/export-fcpxml?project_id=${encodeURIComponent(pid)}&format=xml`, {
-        headers: { Authorization: `Bearer ${state.token}` },
-      });
+      const preferUpscaled = latestFcpExportConfig?.preferUpscaled ? "1" : "0";
+      const resp = await fetch(
+        `/api/export-fcpxml?project_id=${encodeURIComponent(pid)}&format=xml&prefer_upscaled=${preferUpscaled}`,
+        {
+          headers: { Authorization: `Bearer ${state.token}` },
+        }
+      );
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const xmlText = await resp.text();
       const blob = new Blob([xmlText], { type: "application/xml;charset=utf-8" });
       const dlUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = dlUrl;
-      a.download = `${pid}_WangShu_FCP.fcpxml`;
+      a.download = `${pid}_WangShu_FCP${preferUpscaled === "1" ? "_4K" : ""}.fcpxml`;
       document.body.appendChild(a);
       a.click();
       a.remove();

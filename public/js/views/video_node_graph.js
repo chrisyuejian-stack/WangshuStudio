@@ -219,14 +219,143 @@ const IMAGE_MODEL_CATALOG = {
 };
 
 const VIDEO_MODEL_CATALOG = {
+  "fal:seedance-2.5": {
+    name: "Seedance 2.5（物理/原生音画旗舰）",
+    perSec: 0.16,
+    durations: [5, 10, 15],
+    maxRefImages: 6,
+    supportsElements: true,
+    supportsAudio: true,
+  },
+  "fal:seedance-2.5-fast": {
+    name: "Seedance 2.5 Fast（低价极速试拍）",
+    perSec: 0.05,
+    durations: [5, 10],
+    maxRefImages: 2,
+    isDraftTier: true,
+    heroTarget: "fal:seedance-2.5",
+  },
+  "fal:kling-o3-pro": {
+    name: "Kling O3 Pro（@Element / 多镜连拍）",
+    perSec: 0.22,
+    durations: [5, 10, 15],
+    maxRefImages: 4,
+    supportsElements: true,
+    supportsMultiPrompt: true,
+    supportsAudio: true,
+  },
+  "fal:kling-motion-control": {
+    name: "Kling v3 Motion Control（实拍动作迁移）",
+    perSec: 0.18,
+    durations: [5, 10],
+    maxRefImages: 1,
+    isPerformance: true,
+  },
+  "runway:act-two": {
+    name: "Runway Act-Two（微表情/手势表演驱动）",
+    perSec: 0.05,
+    durations: [5, 10],
+    maxRefImages: 1,
+    isPerformance: true,
+  },
   "runway:gen4.5": { name: "Runway Gen-4.5（旗舰电影 I2V）", perSec: 0.12, durations: [5, 10], maxRefImages: 2 },
-  "runway:gen4_turbo": { name: "Runway Gen-4 Turbo（极速试拍）", perSec: 0.05, durations: [5, 10], maxRefImages: 2 },
+  "runway:gen4_turbo": {
+    name: "Runway Gen-4 Turbo（极速试拍）",
+    perSec: 0.05,
+    durations: [5, 10],
+    maxRefImages: 2,
+    isDraftTier: true,
+    heroTarget: "runway:gen4.5",
+  },
   "fal:kling-v3-pro": { name: "可灵 Kling 3.0 Pro（手部持管 / FLF）", perSec: 0.14, durations: [5, 10], maxRefImages: 2 },
-  "fal:veo3.1-fast": { name: "Google Veo 3.1 Fast（自然物理光影）", perSec: 0.10, durations: [4, 6, 8], maxRefImages: 1 },
-  "fal:veo3.1-flf": { name: "Google Veo 3.1 FLF（首尾帧无缝衔接）", perSec: 0.10, durations: [4, 6, 8], maxRefImages: 2 },
+  "fal:veo3.1-fast": {
+    name: "Google Veo 3.1 Fast（自然物理光影）",
+    perSec: 0.10,
+    durations: [4, 6, 8],
+    maxRefImages: 1,
+    supportsAudio: true,
+  },
+  "fal:veo3.1-flf": {
+    name: "Google Veo 3.1 FLF（首尾帧无缝衔接）",
+    perSec: 0.10,
+    durations: [4, 6, 8],
+    maxRefImages: 2,
+    supportsAudio: true,
+  },
   "fal:flux3-extend": { name: "Flux 3 Extend 尾帧无缝续写", perSec: 0.12, durations: [5, 8], maxRefImages: 0 },
   "runway:aleph2": { name: "Runway Aleph 2.0（真品换产品/换场景）", perSec: 0.15, durations: [5], maxRefImages: 1 },
 };
+
+const SHOOT_MODE_DEFS = [
+  {
+    id: "i2v",
+    label: "文字运镜",
+    shortLabel: "文字运镜",
+    badgeCls: "ws-badge-ok",
+    defaultModel: "fal:seedance-2.5",
+    engines: [
+      "fal:seedance-2.5",
+      "fal:seedance-2.5-fast",
+      "fal:kling-o3-pro",
+      "runway:gen4.5",
+      "runway:gen4_turbo",
+      "fal:kling-v3-pro",
+      "fal:veo3.1-fast",
+    ],
+  },
+  {
+    id: "flf",
+    label: "首尾帧 FLF",
+    shortLabel: "首尾帧 FLF",
+    badgeCls: "ws-badge-gold",
+    defaultModel: "fal:veo3.1-flf",
+    engines: [
+      "fal:veo3.1-flf",
+      "fal:seedance-2.5",
+      "fal:kling-o3-pro",
+      "fal:kling-v3-pro",
+      "runway:gen4.5",
+      "runway:gen4_turbo",
+      "fal:seedance-2.5-fast",
+    ],
+  },
+  {
+    id: "performance",
+    label: "实拍驱动",
+    shortLabel: "实拍驱动",
+    badgeCls: "ws-badge-celadon",
+    defaultModel: "runway:act-two",
+    engines: ["runway:act-two", "fal:kling-motion-control"],
+  },
+  {
+    id: "aleph",
+    label: "实拍换景(Aleph)",
+    shortLabel: "实拍换景",
+    badgeCls: "ws-badge-crimson",
+    defaultModel: "runway:aleph2",
+    engines: ["runway:aleph2"],
+  },
+];
+
+const CAMERA_MOTION_PRESETS = [
+  { id: "static_micro", label: "静止微动" },
+  { id: "slow_push", label: "慢推" },
+  { id: "gentle_pan", label: "缓移" },
+  { id: "tracking", label: "跟随" },
+  { id: "orbit", label: "环绕" },
+];
+
+const CAMERA_6_AXES = [
+  { key: "pan", label: "横摇 Pan" },
+  { key: "tilt", label: "俯仰 Tilt" },
+  { key: "dolly", label: "推拉 Dolly" },
+  { key: "zoom", label: "变焦 Zoom" },
+  { key: "orbit", label: "环绕 Orbit" },
+  { key: "roll", label: "滚转 Roll" },
+];
+
+const DEFAULT_NEGATIVE_PROMPT =
+  "duck face, exaggerated pouting, extra fingers, deformed lipstick tube, telescoping cylinder, automatic door opening, face morphing";
 
 const AUDIO_MODEL_CATALOG = {
   "elevenlabs:tts": { name: "ElevenLabs Multilingual v2（俄语高定旁白）", flatCost: 0.05 },
@@ -781,12 +910,11 @@ function synthesizeInitialGraph(activeProj, projShots, projVars, projJobs) {
     (j) =>
       isLiveJob(j) ||
       j.job_type?.startsWith("runway") ||
-      j.job_type === "video_i2v" ||
-      j.job_type === "video_flf" ||
-      j.job_type === "video_extend" ||
+      j.job_type?.startsWith("video_") ||
       String(j.engine || "").startsWith("runway:") ||
       String(j.engine || "").includes("kling") ||
       String(j.engine || "").includes("veo") ||
+      String(j.engine || "").includes("seedance") ||
       String(j.engine || "").includes("extend")
   );
 
@@ -1418,7 +1546,15 @@ function autoWireShotFlfIfReady(shotId, masterNode, gs, activeProj, projShots, p
   }
 
   // 若视频节点尚未提交，自动切到 FLF 优先推荐引擎
-  const flfEngines = ["fal:veo3.1-flf", "fal:kling-v3-pro", "runway:gen4.5", "runway:gen4_turbo"];
+  const flfEngines = [
+    "fal:veo3.1-flf",
+    "fal:seedance-2.5",
+    "fal:kling-o3-pro",
+    "fal:kling-v3-pro",
+    "runway:gen4.5",
+    "runway:gen4_turbo",
+    "fal:seedance-2.5-fast",
+  ];
   if (!vidNode.ref_id || vidNode.config?.status === "DRAFT") {
     if (!flfEngines.includes(vidNode.config?.engine)) {
       vidNode.config = { ...(vidNode.config || {}), engine: "fal:veo3.1-flf" };
@@ -1483,8 +1619,16 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, active
   let mode = "unwired";
   let modeTitle = "待连线（请拖线接入左侧输入端口）";
   let badgeCls = "ws-badge-warn";
-  let defaultModel = "runway:gen4.5";
-  let allowedModels = ["runway:gen4.5", "runway:gen4_turbo", "fal:kling-v3-pro", "fal:veo3.1-fast"];
+  let defaultModel = "fal:seedance-2.5";
+  let allowedModels = [
+    "fal:seedance-2.5",
+    "fal:seedance-2.5-fast",
+    "fal:kling-o3-pro",
+    "runway:gen4.5",
+    "runway:gen4_turbo",
+    "fal:kling-v3-pro",
+    "fal:veo3.1-fast",
+  ];
   let lockedModel = false;
 
   const isFromLiveFootage = extendNode?.node_type === "live_footage";
@@ -1499,14 +1643,23 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, active
       : "Aleph 2.0 真品换产品/换场景模式";
     badgeCls = "ws-badge-crimson";
     defaultModel = "runway:aleph2";
-    allowedModels = ["runway:aleph2", "fal:kling-v3-pro", "runway:gen4.5"];
+    allowedModels = ["runway:aleph2"];
   } else if (extendNodes.length > 0) {
     mode = "extend";
     modeTitle = "尾帧无缝续写模式";
     badgeCls = "ws-badge-crimson";
     defaultModel = "fal:flux3-extend";
-    allowedModels = ["fal:flux3-extend"];
-    lockedModel = true;
+    allowedModels = [
+      "fal:flux3-extend",
+      "fal:seedance-2.5",
+      "fal:seedance-2.5-fast",
+      "fal:kling-o3-pro",
+      "runway:gen4.5",
+      "runway:gen4_turbo",
+      "fal:kling-v3-pro",
+      "fal:veo3.1-fast",
+    ];
+    lockedModel = false;
   } else if (firstNode && lastNode) {
     mode = "flf";
     modeTitle = isSameShotEndPort
@@ -1516,13 +1669,29 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, active
       : "FLF 首尾帧衔接模式";
     badgeCls = "ws-badge-gold";
     defaultModel = "fal:veo3.1-flf";
-    allowedModels = ["fal:veo3.1-flf", "fal:kling-v3-pro", "runway:gen4.5", "runway:gen4_turbo"];
+    allowedModels = [
+      "fal:veo3.1-flf",
+      "fal:seedance-2.5",
+      "fal:kling-o3-pro",
+      "fal:kling-v3-pro",
+      "runway:gen4.5",
+      "runway:gen4_turbo",
+      "fal:seedance-2.5-fast",
+    ];
   } else if (firstNode) {
     mode = "i2v";
     modeTitle = refNodes.length > 0 ? "单帧 I2V 模式 (+ 参考)" : "单帧 I2V 模式";
     badgeCls = "ws-badge-ok";
-    defaultModel = "runway:gen4.5";
-    allowedModels = ["runway:gen4.5", "runway:gen4_turbo", "fal:kling-v3-pro", "fal:veo3.1-fast"];
+    defaultModel = "fal:seedance-2.5";
+    allowedModels = [
+      "fal:seedance-2.5",
+      "fal:seedance-2.5-fast",
+      "fal:kling-o3-pro",
+      "runway:gen4.5",
+      "runway:gen4_turbo",
+      "fal:kling-v3-pro",
+      "fal:veo3.1-fast",
+    ];
   }
 
   return {
@@ -1548,6 +1717,178 @@ function inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, active
     lastInfo,
     extendInfo,
     refInfos,
+  };
+}
+
+/**
+ * 解析项目级 @Element 标签配置（过滤淘汰模特，确保安全合规）
+ */
+function parseProjectElements(activeProj) {
+  const raw = safeParseJson(activeProj?.elements_json, []);
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.elements) ? raw.elements : [];
+  return list
+    .filter((item) => item && (item.tag || item.name))
+    .map((item, idx) => {
+      const rawTag = String(item.tag || item.name || `Element${idx + 1}`).trim();
+      const tag = rawTag.startsWith("@") ? rawTag : `@${rawTag}`;
+      const label = String(item.label || item.title || rawTag.replace(/^@/, "")).trim();
+      const urls = (Array.isArray(item.urls) ? item.urls : item.url ? [item.url] : []).filter(isRenderableRefUrl);
+      return { tag, label, urls };
+    })
+    .filter((el) => !/(EU-02|AS-01|AS-02)/i.test(`${el.tag} ${el.label}`));
+}
+
+/**
+ * 解析视频节点当前生效的 4 模式之一（优先读取用户手动选择的 node.config.shoot_mode，否则按连线语义自动推断）
+ */
+function resolveEffectiveShootMode(node, sem) {
+  const manual = node?.config?.shoot_mode;
+  if (manual && ["i2v", "flf", "performance", "aleph"].includes(manual)) {
+    return manual;
+  }
+  const curEng = node?.config?.engine;
+  if (curEng && VIDEO_MODEL_CATALOG[curEng]?.isPerformance) {
+    return "performance";
+  }
+  if (sem?.mode === "aleph") return "aleph";
+  if (sem?.mode === "flf") return "flf";
+  return "i2v";
+}
+
+/**
+ * 按 4 模式返回可选引擎列表（若已连入续写源视频，i2v 模式下自动附加 fal:flux3-extend）
+ */
+function getEnginesForShootMode(shootMode, sem) {
+  const def = SHOOT_MODE_DEFS.find((m) => m.id === shootMode) || SHOOT_MODE_DEFS[0];
+  const list = [...def.engines];
+  if (shootMode === "i2v" && sem?.extendNodes?.length > 0 && !list.includes("fal:flux3-extend")) {
+    list.push("fal:flux3-extend");
+  }
+  return list;
+}
+
+function normalizeCameraControl(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const clampAxis = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(-5, Math.min(5, Math.round(n)));
+  };
+  return {
+    preset: typeof src.preset === "string" ? src.preset : "",
+    pan: clampAxis(src.pan),
+    tilt: clampAxis(src.tilt),
+    dolly: clampAxis(src.dolly),
+    zoom: clampAxis(src.zoom),
+    orbit: clampAxis(src.orbit),
+    roll: clampAxis(src.roll),
+  };
+}
+
+/**
+ * 汇总项目内全部 SKU 与场景子图，供 Aleph 参考帧钉入列表选用
+ */
+function getProjectSkuAndScenePortfolio(gs, activeProj) {
+  const items = [];
+  const seen = new Set();
+  const pushItem = (url, prefix, title) => {
+    if (!isRenderableRefUrl(url) || seen.has(url)) return;
+    seen.add(url);
+    items.push({ url, label: `[${prefix}] ${title || "参考图"}` });
+  };
+
+  for (const n of gs?.nodes || []) {
+    if (n.node_type === "sku_ref") {
+      for (const it of getPortfolioForNode(n, gs, activeProj)) {
+        pushItem(it.url, "SKU", it.title || it.code);
+      }
+    } else if (n.node_type === "scene_ref") {
+      for (const it of getPortfolioForNode(n, gs, activeProj)) {
+        pushItem(it.url, "场景", it.title || it.code);
+      }
+    }
+  }
+
+  const skuId = activeProj?.sku_id || "WS-LIP-001";
+  for (const a of state.skuAssets || []) {
+    if (a.sku_id === skuId && a.asset_role !== "lineart") {
+      pushItem(a.r2_url, "SKU", a.title || a.sub_key || skuId);
+    }
+  }
+  const scenes =
+    Array.isArray(state.sceneAssets) && state.sceneAssets.length > 0
+      ? state.sceneAssets
+      : INITIAL_SEED.sceneAssets || [];
+  for (const s of scenes) {
+    pushItem(s.r2_url, "场景", s.title || s.scene_code || "场景母版");
+  }
+  if (skuId === "WS-LIP-001" && Array.isArray(INITIAL_SEED.demoPortfolios?.sku_WSLIP001)) {
+    for (const it of INITIAL_SEED.demoPortfolios.sku_WSLIP001) {
+      pushItem(it.url, "SKU", it.title || it.code);
+    }
+  }
+  return items;
+}
+
+/**
+ * 汇总本项目内可用于实拍驱动 / Aleph 换景的实拍原片或视频任务
+ */
+function getProjectPerformanceVideos(activeProj, projJobs, gs) {
+  const list = [];
+  const seen = new Set();
+  const pushVid = (url, title, job) => {
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    list.push({ url, title, job });
+  };
+
+  for (const n of gs?.nodes || []) {
+    if (n.node_type === "live_footage") {
+      const live = resolveNodeLiveInfo(n, [], [], projJobs, gs, activeProj);
+      if (live.r2Url) {
+        pushVid(live.r2Url, `${n.label} (画布实拍)`, live.entity);
+      }
+    }
+  }
+  const allJobs = [...(projJobs || []), ...(state.jobs || []).filter((j) => j.project_id === activeProj?.id)];
+  for (const j of allJobs) {
+    const isLive = j.engine === "live:camera" || j.job_type === "live_footage";
+    if (isLive && j.output_r2_url) {
+      pushVid(j.output_r2_url, `🎥 ${j.prompt || j.shot_code || j.id} (实拍原片)`, j);
+    }
+  }
+  for (const j of allJobs) {
+    if (
+      j.status === "SUCCEEDED" &&
+      j.output_r2_url &&
+      (/\.(mp4|mov|webm)(\?.*)?$/i.test(j.output_r2_url) || String(j.output_r2_url).startsWith("blob:"))
+    ) {
+      pushVid(j.output_r2_url, `▶ ${j.shot_code || "片段"} · ${j.engine || "视频"}`, j);
+    }
+  }
+  return list;
+}
+
+/**
+ * 为 Kling O3 Pro 多镜连拍自动组装相邻 2 镜 multi_prompt
+ */
+function buildMultiPromptForKlingO3(activeShotId, currentPrompt, totalDuration, projShots = []) {
+  const ordered = [...projShots].sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0));
+  const curIdx = ordered.findIndex((s) => s.id === activeShotId);
+  const nextShot = curIdx >= 0 && curIdx + 1 < ordered.length ? ordered[curIdx + 1] : null;
+  const dur = Math.max(4, Number(totalDuration) || 10);
+  const seg1Dur = Math.max(2, Math.floor(dur / 2));
+  const seg2Dur = Math.max(2, dur - seg1Dur);
+  const nextPrompt =
+    nextShot?.default_motion_prompt ||
+    nextShot?.title ||
+    "Smooth editorial continuation shot in the same warm 3200K travertine theater vestibule, matching lighting and wardrobe continuity.";
+  return {
+    nextShot,
+    segments: [
+      { prompt: String(currentPrompt || "").trim(), duration: String(seg1Dur) },
+      { prompt: String(nextPrompt || "").trim(), duration: String(seg2Dur) },
+    ],
   };
 }
 
@@ -1969,7 +2310,23 @@ function renderNodeCardHtml(node, gs, projShots, projVars, projJobs, activeProj 
     }
   } else if (node.node_type === "video_clip") {
     const sem = inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, activeProj);
-    semanticBadgeHtml = `<span class="ws-badge ${sem.badgeCls}" style="font-size:10px;padding:1px 7px;">${escHtml(sem.modeTitle.split("（")[0])}</span>`;
+    const effMode = resolveEffectiveShootMode(node, sem);
+    const modeDef = SHOOT_MODE_DEFS.find((m) => m.id === effMode);
+    const badgeText =
+      node.config?.shoot_mode && modeDef
+        ? modeDef.shortLabel
+        : sem.mode === "unwired" && effMode === "performance"
+        ? "实拍驱动"
+        : sem.modeTitle.split("（")[0];
+    const badgeCls = node.config?.shoot_mode && modeDef ? modeDef.badgeCls : sem.badgeCls;
+    semanticBadgeHtml = `<span class="ws-badge ${badgeCls}" style="font-size:10px;padding:1px 7px;">${escHtml(badgeText)}</span>`;
+    const curEng = live.entity?.engine || node.config?.engine || "";
+    if (VIDEO_MODEL_CATALOG[curEng]?.isDraftTier) {
+      semanticBadgeHtml += `<span class="ws-badge ws-badge-warn" style="font-size:10px;padding:1px 6px;" title="低价试拍档 · 可一键升档旗舰终版">试拍档</span>`;
+    }
+    if (live.entity?.upscaled_r2_url) {
+      semanticBadgeHtml += `<span class="ws-badge ws-badge-gold mono" style="font-size:10px;padding:1px 6px;" title="已完成 4K 超分母带">4K</span>`;
+    }
     if (live.trimBounds?.hasCustomTrim) {
       semanticBadgeHtml += `<span class="ws-badge mono" style="font-size:10px;padding:1px 6px;">✂ ${live.trimBounds.trimIn.toFixed(1)}-${live.trimBounds.trimOut.toFixed(1)}s</span>`;
     }
@@ -2307,20 +2664,26 @@ function renderEdgeInspectorHtml(edge, gs, activeProj, projShots, projVars, proj
 function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVars, projJobs) {
   const sem = inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, activeProj);
   const cfg = node.config || {};
+  const shootMode = resolveEffectiveShootMode(node, sem);
+  const modeDef = SHOOT_MODE_DEFS.find((m) => m.id === shootMode) || SHOOT_MODE_DEFS[0];
+  const modeEngines = getEnginesForShootMode(shootMode, sem);
+  const isManualMode = Boolean(cfg.shoot_mode && ["i2v", "flf", "performance", "aleph"].includes(cfg.shoot_mode));
 
   let activeModel = cfg.engine;
-  if (sem.lockedModel || !sem.allowedModels.includes(activeModel)) {
-    activeModel = sem.defaultModel;
+  if (!modeEngines.includes(activeModel)) {
+    activeModel =
+      shootMode === "i2v" && sem.mode === "extend" && !isManualMode
+        ? "fal:flux3-extend"
+        : modeDef.defaultModel;
     cfg.engine = activeModel;
   }
 
-  const modelMeta = VIDEO_MODEL_CATALOG[activeModel] || VIDEO_MODEL_CATALOG["runway:gen4.5"];
+  const modelMeta = VIDEO_MODEL_CATALOG[activeModel] || VIDEO_MODEL_CATALOG["fal:seedance-2.5"];
   const allowedDurs = modelMeta.durations || [5, 10];
   const activeDuration = allowedDurs.includes(Number(cfg.duration)) ? Number(cfg.duration) : allowedDurs[0];
   cfg.duration = activeDuration;
 
-  const activeShotId =
-    cfg.shot_id || sem.firstInfo?.shot?.id || projShots[0]?.id || "";
+  const activeShotId = cfg.shot_id || sem.firstInfo?.shot?.id || projShots[0]?.id || "";
   const activeShot = projShots.find((s) => s.id === activeShotId);
 
   const defaultPrompt =
@@ -2329,10 +2692,60 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
     activeShot?.default_motion_prompt ||
     "Subtle 50mm cinema push-in, warm 3200K travertine lighting, poised European arthouse atmosphere.";
 
-  const shootoutEnabled = Boolean(cfg.shootout);
-  const flfWhitelist = ["fal:veo3.1-flf", "fal:kling-v3-pro", "runway:gen4.5", "runway:gen4_turbo"];
-  const candidatePool = sem.mode === "flf" ? flfWhitelist : sem.allowedModels;
-  const shootoutCandidates = candidatePool.filter((k) => k !== activeModel);
+  const camCtrl = normalizeCameraControl(cfg.camera_control);
+  const cfgScale =
+    cfg.cfg_scale != null && Number.isFinite(Number(cfg.cfg_scale))
+      ? Math.max(0.1, Math.min(1.0, Number(cfg.cfg_scale)))
+      : 0.5;
+  const negPrompt =
+    typeof cfg.negative_prompt === "string" ? cfg.negative_prompt : DEFAULT_NEGATIVE_PROMPT;
+  const multiShotEnabled = activeModel === "fal:kling-o3-pro" && Boolean(cfg.multi_shot);
+  const genAudioEnabled = Boolean(modelMeta.supportsAudio && cfg.generate_audio);
+
+  const projectElements = parseProjectElements(activeProj);
+  const perfVideos = getProjectPerformanceVideos(activeProj, projJobs, gs);
+
+  // Performance 模式实拍视频源
+  const wiredLiveUrl = sem.extendNode?.node_type === "live_footage" ? sem.extendInfo?.r2Url || "" : "";
+  const perfVideoUrl = cfg.performance_video_url || wiredLiveUrl || perfVideos[0]?.url || "";
+  if (shootMode === "performance" && perfVideoUrl && !cfg.performance_video_url) {
+    cfg.performance_video_url = perfVideoUrl;
+  }
+  const playablePerfUrl = perfVideoUrl
+    ? String(perfVideoUrl).startsWith("blob:")
+      ? perfVideoUrl
+      : toPlayableVideoUrl(perfVideoUrl)
+    : "";
+
+  // Aleph 模式源视频与钉入参考帧 (frame_images, 最多 5 帧)
+  const alephSrcUrl = sem.extendInfo?.r2Url || cfg.aleph_source_video_url || perfVideos[0]?.url || "";
+  const alephSrcJob =
+    sem.extendInfo?.entity ||
+    perfVideos.find((pv) => pv.url === alephSrcUrl)?.job ||
+    (alephSrcUrl
+      ? {
+          id: `${node.id}_aleph_src`,
+          engine: "live:camera",
+          output_r2_url: alephSrcUrl,
+          actual_duration_sec: 5,
+        }
+      : null);
+  const playableAlephSrcUrl = alephSrcUrl
+    ? String(alephSrcUrl).startsWith("blob:")
+      ? alephSrcUrl
+      : toPlayableVideoUrl(alephSrcUrl)
+    : "";
+  const skuScenePortfolio = shootMode === "aleph" ? getProjectSkuAndScenePortfolio(gs, activeProj) : [];
+  const frameImages = Array.isArray(cfg.frame_images)
+    ? cfg.frame_images
+        .filter((f) => f && Number.isFinite(Number(f.timestamp_sec)))
+        .slice(0, 5)
+    : [];
+  const pinnedTimestamps = frameImages.map((f) => Number(f.timestamp_sec));
+
+  const canShootout = modeEngines.length > 1 && shootMode !== "aleph";
+  const shootoutEnabled = canShootout && Boolean(cfg.shootout);
+  const shootoutCandidates = modeEngines.filter((k) => k !== activeModel);
   const shootoutModel =
     cfg.shootout_model && shootoutCandidates.includes(cfg.shootout_model)
       ? cfg.shootout_model
@@ -2341,6 +2754,18 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
   const primaryCost = estimateModelCostUsd(activeModel, activeDuration);
   const secondaryCost = shootoutEnabled ? estimateModelCostUsd(shootoutModel, activeDuration) : 0;
   const totalCost = +(primaryCost + secondaryCost).toFixed(2);
+
+  // 试拍档 → 旗舰终版升档判定
+  const liveEntityEng = live.entity?.engine || "";
+  const liveEntityMeta = VIDEO_MODEL_CATALOG[liveEntityEng];
+  const canUpgradeHero = Boolean(
+    live.entity &&
+      live.entity.status === "SUCCEEDED" &&
+      liveEntityMeta?.isDraftTier &&
+      liveEntityMeta?.heroTarget
+  );
+  const heroTargetId = canUpgradeHero ? liveEntityMeta.heroTarget : "";
+  const heroTargetName = heroTargetId ? VIDEO_MODEL_CATALOG[heroTargetId]?.name || heroTargetId : "";
 
   const allPresets = Array.isArray(state.presets) && state.presets.length > 0 ? state.presets : FALLBACK_PRESETS;
   const videoPresets = allPresets.filter((p) => p.scope === "video" || p.scope === "global");
@@ -2383,26 +2808,67 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
       : toPlayableVideoUrl(live.r2Url)
     : "";
 
+  const canSubmit =
+    shootMode === "performance"
+      ? Boolean(perfVideoUrl)
+      : shootMode === "aleph"
+      ? Boolean(alephSrcUrl)
+      : sem.mode !== "unwired";
+
+  const multiShotPreview = multiShotEnabled
+    ? buildMultiPromptForKlingO3(activeShotId, defaultPrompt, activeDuration, projShots)
+    : null;
+
+  const nonZeroAxesCount = CAMERA_6_AXES.filter((a) => Number(camCtrl[a.key] || 0) !== 0).length;
+
   return `
     <div class="stack-md">
       <div class="flex-row justify-between" style="gap:8px;">
         <div style="min-width:0;">
-          <div class="text-xxs text-muted">视频衔接节点 · 语义直连</div>
+          <div class="text-xxs text-muted">视频衔接节点 · v4.0 导演参数台</div>
           <h4 style="font-size:15px;" class="text-ivory">${escHtml(node.label)}</h4>
         </div>
         <span class="cost-pill" id="ngLiveCostPill">预估费用: $${totalCost.toFixed(2)}</span>
       </div>
 
-      <!-- 自动推断的生成模式徽章 -->
+      <!-- 4 模式分段切换栏（文字运镜 ｜ 首尾帧 FLF ｜ 实拍驱动 ｜ 实拍换景(Aleph)） -->
+      <div class="ws-panel-subtle" style="padding:5px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;" role="tablist" aria-label="视频生成模式">
+        ${SHOOT_MODE_DEFS.map((m) => {
+          const isAct = m.id === shootMode;
+          return `
+            <button type="button"
+                    role="tab"
+                    aria-selected="${isAct ? "true" : "false"}"
+                    data-ng-shoot-mode="${m.id}"
+                    style="padding:6px 4px;border-radius:7px;font-size:11px;font-weight:${isAct ? "700" : "500"};cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:all 0.15s ease;border:1px solid ${
+                      isAct ? "var(--ws-gold)" : "transparent"
+                    };background:${isAct ? "rgba(222,186,118,0.18)" : "transparent"};color:${
+                      isAct ? "var(--ws-gold)" : "var(--ws-ivory-muted)"
+                    };"
+                    title="切换至「${escHtml(m.label)}」模式">
+              ${escHtml(m.label)}
+            </button>`;
+        }).join("")}
+      </div>
+
+      <!-- 连线语义摘要 -->
       <div class="ws-panel-subtle stack-sm">
-        <div class="flex-row justify-between flex-wrap">
-          <span class="text-xxs text-muted">自动推断生成模式</span>
-          <span class="ws-badge ${sem.badgeCls}">${escHtml(sem.modeTitle)}</span>
+        <div class="flex-row justify-between flex-wrap" style="gap:4px;">
+          <span class="text-xxs text-muted">${isManualMode ? "当前拍摄模式（已手动切换）" : "自动推断生成模式"}</span>
+          <span class="ws-badge ${isManualMode ? modeDef.badgeCls : sem.badgeCls}">${escHtml(
+            isManualMode ? modeDef.label : sem.modeTitle
+          )}</span>
         </div>
 
         ${
           sem.mode === "unwired"
-            ? `<div class="text-xs text-muted">请从上方分镜帧、实拍素材、视频或资产母版节点的输出端口拖线至本节点的输入端口，系统将自动解析云端资产。</div>`
+            ? `<div class="text-xs text-muted">${
+                shootMode === "performance"
+                  ? "可选连入分镜帧作为主体肖像参考，并在下方选择或上传实拍表演视频。"
+                  : shootMode === "aleph"
+                  ? "可从实拍原片/视频节点拖线接入「续写/实拍源」端口，或在下方直接选取项目实拍视频。"
+                  : "请从上方分镜帧、实拍素材、视频或资产母版节点的输出端口拖线至本节点的输入端口，系统将自动解析云端资产。"
+              }</div>`
             : `<div class="stack-sm">
                 ${sem.firstNode ? renderSlotChip("首帧 Start Frame", sem.firstNode, sem.firstInfo, sem.firstEdge.id) : ""}
                 ${
@@ -2443,9 +2909,19 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
       ${
         live.mediaKind === "video" && playableVidUrl
           ? `<div class="ws-panel-subtle stack-sm">
-              <div class="flex-row justify-between">
-                <span class="text-xxs text-gold">已成片预览 (${escHtml(live.entity?.engine || activeModel)})</span>
-                ${live.seed != null ? `<span class="ws-badge mono">Seed: ${escHtml(live.seed)}</span>` : ""}
+              <div class="flex-row justify-between flex-wrap" style="gap:6px;">
+                <div class="flex-row" style="gap:6px;min-width:0;">
+                  <span class="text-xxs text-gold">已成片预览 (${escHtml(live.entity?.engine || activeModel)})</span>
+                  ${live.entity?.upscaled_r2_url ? `<span class="ws-badge ws-badge-gold mono" style="font-size:10px;padding:1px 6px;">4K</span>` : ""}
+                </div>
+                <div class="flex-row" style="gap:4px;">
+                  ${live.seed != null ? `<span class="ws-badge mono">Seed: ${escHtml(live.seed)}</span>` : ""}
+                  ${
+                    canUpgradeHero
+                      ? `<button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="ngUpgradeHeroBtn" title="沿用当前构图与提示词升档至 ${escHtml(heroTargetName)}" style="padding:3px 9px;font-size:11px;font-weight:700;">↑ 升档旗舰终版</button>`
+                      : ""
+                  }
+                </div>
               </div>
               <video id="ngInspectorVideoEl" src="${escHtml(playableVidUrl)}" crossorigin="anonymous" controls playsinline preload="metadata" style="width:100%;max-height:220px;border-radius:8px;background:#0A0807;"></video>
               ${
@@ -2475,9 +2951,9 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
         </div>
 
         <div>
-          <label class="ws-label">AI 视频引擎 ${sem.lockedModel ? "（已按连线语义自动锁定）" : "（按连线自动推荐）"}</label>
-          <select id="ngVidModelSelect" class="ws-select" ${sem.lockedModel ? "disabled" : ""}>
-            ${sem.allowedModels
+          <label class="ws-label">AI 视频引擎（${escHtml(modeDef.label)}）</label>
+          <select id="ngVidModelSelect" class="ws-select" ${modeEngines.length <= 1 ? "disabled" : ""}>
+            ${modeEngines
               .map((mid) => {
                 const info = VIDEO_MODEL_CATALOG[mid] || { name: mid };
                 return `<option value="${escHtml(mid)}" ${mid === activeModel ? "selected" : ""}>${escHtml(info.name)}</option>`;
@@ -2485,6 +2961,161 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
               .join("")}
           </select>
         </div>
+
+        ${
+          shootMode === "performance"
+            ? `<!-- 实拍驱动模式：选择实拍表演视频或快捷上传 -->
+               <div class="ws-panel-subtle stack-sm" style="border-color:rgba(126,200,176,0.35);">
+                 <div class="flex-row justify-between flex-wrap" style="gap:6px;">
+                   <span class="text-xs text-gold" style="font-weight:600;">🎭 实拍表演驱动源（微表情 / 手势迁移）</span>
+                   <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" id="ngPerfUploadBtn" style="padding:2px 8px;font-size:11px;">+ 上传实拍表演视频</button>
+                 </div>
+                 <select id="ngPerfVideoSelect" class="ws-select" style="font-size:12px;">
+                   <option value="">选择本项目已上传实拍表演视频…</option>
+                   ${perfVideos
+                     .map(
+                       (pv) =>
+                         `<option value="${escHtml(pv.url)}" ${pv.url === perfVideoUrl ? "selected" : ""}>${escHtml(pv.title)}</option>`
+                     )
+                     .join("")}
+                 </select>
+                 ${
+                   playablePerfUrl
+                     ? `<video src="${escHtml(playablePerfUrl)}" crossorigin="anonymous" controls playsinline preload="metadata" style="width:100%;max-height:150px;border-radius:7px;background:#0A0807;"></video>`
+                     : `<div class="text-xxs text-muted">尚未选择表演视频：点击右上角「+ 上传实拍表演视频」直传 R2，或将画布实拍原片接入「续写/实拍源」端口。</div>`
+                 }
+               </div>`
+            : ""
+        }
+
+        ${
+          shootMode === "aleph"
+            ? `<!-- Aleph 实拍换景模式：源视频 5 帧 QA 抽检条（allowPinAleph） + 钉入参考帧列表 -->
+               <div class="ws-panel-subtle stack-sm" style="border-color:rgba(158,27,36,0.45);">
+                 <div class="flex-row justify-between flex-wrap" style="gap:6px;">
+                   <span class="text-xs text-gold" style="font-weight:600;">🎬 Aleph 2.0 源视频帧级钉图（最多 5 帧）</span>
+                   <button type="button" class="ws-btn ws-btn-surface ws-btn-sm" id="ngAlephUploadBtn" style="padding:2px 8px;font-size:11px;">+ 上传实拍原片</button>
+                 </div>
+                 ${
+                   !sem.extendInfo?.r2Url
+                     ? `<select id="ngAlephSourceSelect" class="ws-select" style="font-size:12px;">
+                          <option value="">选择实拍原片或已出片视频作为 Aleph 换景源…</option>
+                          ${perfVideos
+                            .map(
+                              (pv) =>
+                                `<option value="${escHtml(pv.url)}" ${pv.url === alephSrcUrl ? "selected" : ""}>${escHtml(pv.title)}</option>`
+                            )
+                            .join("")}
+                        </select>`
+                     : ""
+                 }
+                 ${
+                   playableAlephSrcUrl && alephSrcJob
+                     ? `<video id="ngAlephSourceVideoEl" src="${escHtml(playableAlephSrcUrl)}" crossorigin="anonymous" controls playsinline preload="metadata" style="width:100%;max-height:150px;border-radius:7px;background:#0A0807;"></video>
+                        <div id="ngAlephQaWrap">
+                          ${renderVideoQaAndTrimHtml(alephSrcJob, {
+                            compact: true,
+                            targetVideoId: "ngAlephSourceVideoEl",
+                            allowPinAleph: true,
+                            pinnedTimestamps,
+                            hideTrim: true,
+                          })}
+                        </div>`
+                     : `<div class="text-xxs text-muted">请拖线接入实拍原片节点或在上方选择源视频，即可展开 5 帧抽检条并钉入时间点参考图。</div>`
+                 }
+
+                 <div class="stack-xs" style="border-top:1px dashed var(--ws-border);padding-top:6px;">
+                   <div class="flex-row justify-between">
+                     <span class="text-xxs text-ivory" style="font-weight:600;">已钉入参考帧 (frame_images · ${frameImages.length}/5)</span>
+                     <span class="text-xxs text-muted">为各时间点绑定 SKU / 场景子图</span>
+                   </div>
+                   ${
+                     frameImages.length === 0
+                       ? `<div class="text-xxs text-muted">点击上方 5 帧 QA 抽检条中的「+ 钉入参考帧」，即可锁定指定秒数的换景 / 换品参考子图。</div>`
+                       : frameImages
+                           .map((fi, idx) => {
+                             const tsLabel = `${Number(fi.timestamp_sec).toFixed(1)}s`;
+                             const curUrl = fi.url || skuScenePortfolio[0]?.url || "";
+                             return `
+                               <div class="ng-resolved-slot" style="gap:6px;">
+                                 <span class="ws-badge ws-badge-gold mono" style="font-size:10px;padding:2px 6px;flex-shrink:0;">${tsLabel}</span>
+                                 ${
+                                   curUrl
+                                     ? `<img src="${escHtml(toThumbUrl(curUrl, 120))}" class="ng-slot-thumb" style="width:32px;height:32px;" alt="${tsLabel}" />`
+                                     : `<div class="ng-slot-thumb ng-slot-thumb-empty" style="width:32px;height:32px;">◈</div>`
+                                 }
+                                 <select class="ws-select" data-ng-aleph-frame-url-idx="${idx}" style="flex:1;min-width:0;padding:4px 6px;font-size:11px;">
+                                   ${
+                                     skuScenePortfolio.length === 0
+                                       ? `<option value="">暂无可用 SKU/场景子图</option>`
+                                       : skuScenePortfolio
+                                           .map(
+                                             (it) =>
+                                               `<option value="${escHtml(it.url)}" ${it.url === curUrl ? "selected" : ""}>${escHtml(it.label)}</option>`
+                                           )
+                                           .join("")
+                                   }
+                                 </select>
+                                 <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-ng-aleph-frame-remove="${idx}" title="移除此钉入参考帧" style="padding:2px 6px;">×</button>
+                               </div>`;
+                           })
+                           .join("")
+                   }
+                 </div>
+               </div>`
+            : ""
+        }
+
+        ${
+          shootMode === "i2v" || shootMode === "flf"
+            ? `<!-- 1 行 5 颗电影运镜胶囊 -->
+               <div>
+                 <div class="flex-row justify-between" style="margin-bottom:4px;">
+                   <label class="ws-label" style="margin:0;">快捷运镜风格（单选可取消）</label>
+                   ${camCtrl.preset ? `<span class="text-xxs text-gold mono">${escHtml(camCtrl.preset)}</span>` : ""}
+                 </div>
+                 <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;">
+                   ${CAMERA_MOTION_PRESETS.map((cp) => {
+                     const isOn = camCtrl.preset === cp.id;
+                     return `
+                       <button type="button"
+                               data-ng-cam-preset="${cp.id}"
+                               style="padding:5px 3px;border-radius:999px;font-size:11px;font-weight:${isOn ? "700" : "500"};cursor:pointer;white-space:nowrap;transition:all 0.15s ease;border:1px solid ${
+                                 isOn ? "var(--ws-gold)" : "var(--ws-border-strong)"
+                               };background:${isOn ? "rgba(222,186,118,0.18)" : "var(--ws-surface-2)"};color:${
+                                 isOn ? "var(--ws-gold)" : "var(--ws-ivory-muted)"
+                               };">
+                         ${escHtml(cp.label)}
+                       </button>`;
+                   }).join("")}
+                 </div>
+               </div>`
+            : ""
+        }
+
+        ${
+          (shootMode === "i2v" || shootMode === "flf") && projectElements.length > 0
+            ? `<!-- @Element 标签快捷插入芯片 -->
+               <div>
+                 <label class="ws-label" style="margin-bottom:4px;">@Element 资产一致性标签（一键插入提示词）</label>
+                 <div class="flex-row flex-wrap" style="gap:5px;">
+                   ${projectElements
+                     .map((el) => {
+                       const inPrompt = String(defaultPrompt || "").includes(el.tag);
+                       return `
+                         <button type="button"
+                                 class="ws-btn ${inPrompt ? "ws-btn-gold" : "ws-btn-surface"} ws-btn-sm"
+                                 data-ng-insert-element="${escHtml(el.tag)}"
+                                 style="padding:3px 8px;font-size:11px;border-radius:999px;"
+                                 title="点击将 ${escHtml(el.tag)} 插入提示词并在提交时附带 ${el.urls.length} 张资产参考图">
+                           ${inPrompt ? "✓" : "+"} ${escHtml(el.tag)} (${escHtml(el.label)})
+                         </button>`;
+                     })
+                     .join("")}
+                 </div>
+               </div>`
+            : ""
+        }
 
         <!-- 望舒 Prompt 预设词一键追加栏 -->
         <div>
@@ -2526,37 +3157,115 @@ function renderVideoInspectorHtml(node, live, gs, activeProj, projShots, projVar
           </div>
         </div>
 
-        <!-- 双模型并发盲测 (Shootout) -->
-        <div class="ws-panel-subtle stack-sm">
-          <label class="flex-row" style="cursor:pointer;">
-            <input type="checkbox" id="ngShootoutToggle" ${shootoutEnabled ? "checked" : ""} ${sem.lockedModel ? "disabled" : ""} />
-            <span class="text-xs text-gold" style="font-weight:600;">双模型并发盲测</span>
-          </label>
-          ${
-            shootoutEnabled && !sem.lockedModel
-              ? `<div class="shootout-grid">
-                  <div>
-                    <div class="text-xxs text-muted">模型 A (主选)</div>
-                    <div class="text-xs text-ivory" style="font-weight:600;margin-top:3px;">${escHtml(activeModel)}</div>
-                    <div class="text-xxs text-gold">$${primaryCost.toFixed(2)}</div>
-                  </div>
-                  <div>
-                    <div class="text-xxs text-muted">模型 B (盲测对照)</div>
-                    <select id="ngShootoutModelSelect" class="ws-select" style="padding:5px 7px;font-size:11.5px;margin-top:2px;">
-                      ${shootoutCandidates
-                        .map((mid) => `<option value="${escHtml(mid)}" ${mid === shootoutModel ? "selected" : ""}>${escHtml(VIDEO_MODEL_CATALOG[mid]?.name || mid)}</option>`)
-                        .join("")}
-                    </select>
-                    <div class="text-xxs text-gold" style="margin-top:2px;">$${secondaryCost.toFixed(2)}</div>
-                  </div>
-                </div>`
-              : `<div class="text-xxs text-muted">勾选后将使用相同语义输入与运镜提示词，同时向两个视频引擎并发出片，方便盲测选定主选片段。</div>`
-          }
-        </div>
+        ${
+          modelMeta.supportsAudio && (shootMode === "i2v" || shootMode === "flf")
+            ? `<label class="ws-panel-subtle flex-row" style="cursor:pointer;padding:7px 10px;">
+                 <input type="checkbox" id="ngGenAudioToggle" ${genAudioEnabled ? "checked" : ""} />
+                 <span class="text-xs text-ivory" style="font-weight:500;">原生环境音画同步 <span class="text-xxs text-muted">(generate_audio)</span></span>
+               </label>`
+            : ""
+        }
+
+        ${
+          activeModel === "fal:kling-o3-pro" && (shootMode === "i2v" || shootMode === "flf")
+            ? `<div class="ws-panel-subtle stack-xs" style="border-color:rgba(222,186,118,0.34);">
+                 <label class="flex-row" style="cursor:pointer;">
+                   <input type="checkbox" id="ngMultiShotToggle" ${multiShotEnabled ? "checked" : ""} />
+                   <span class="text-xs text-gold" style="font-weight:600;">多镜连拍 (自动合并相邻 2 镜提交 multi_prompt)</span>
+                 </label>
+                 ${
+                   multiShotPreview
+                     ? `<div class="text-xxs text-muted stack-xs" style="padding-left:20px;">
+                          <div>镜 1（${multiShotPreview.segments[0].duration}s）：${escHtml(multiShotPreview.segments[0].prompt.slice(0, 68))}…</div>
+                          <div>镜 2（${multiShotPreview.segments[1].duration}s${
+                            multiShotPreview.nextShot ? ` · ${escHtml(multiShotPreview.nextShot.code)}` : ""
+                          }）：${escHtml(multiShotPreview.segments[1].prompt.slice(0, 68))}…</div>
+                        </div>`
+                     : ""
+                 }
+               </div>`
+            : ""
+        }
+
+        ${
+          shootMode === "i2v" || shootMode === "flf"
+            ? `<!-- 默认折叠的高级摄影参数（6 轴运镜 / CFG / 负向禁词） -->
+               <details id="ngAdvPhotoDetails" class="ws-panel-subtle" style="padding:8px 10px;" ${cfg._advOpen ? "open" : ""}>
+                 <summary class="text-xs text-gold" style="cursor:pointer;font-weight:600;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                   <span>▸ 高级摄影参数（6 轴运镜 / CFG / 负向禁词）</span>
+                   <span class="text-xxs text-muted mono">${nonZeroAxesCount > 0 ? `${nonZeroAxesCount} 轴已调 · ` : ""}CFG ${cfgScale.toFixed(2)}</span>
+                 </summary>
+                 <div class="stack-sm" style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--ws-border);">
+                   <div class="flex-row justify-between">
+                     <span class="text-xxs text-ivory" style="font-weight:600;">6 轴电影摄影机运镜（-5 ~ +5）</span>
+                     <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" id="ngResetCamAxesBtn" style="padding:1px 6px;font-size:10px;">重置归零</button>
+                   </div>
+                   <div class="ws-grid-2" style="gap:8px;">
+                     ${CAMERA_6_AXES.map((ax) => {
+                       const val = Number(camCtrl[ax.key] || 0);
+                       return `
+                         <label style="display:flex;flex-direction:column;gap:2px;">
+                           <div class="flex-row justify-between text-xxs">
+                             <span class="text-muted">${escHtml(ax.label)}</span>
+                             <span class="mono text-gold" data-ng-cam-axis-val="${ax.key}">${val > 0 ? `+${val}` : val}</span>
+                           </div>
+                           <input type="range" min="-5" max="5" step="1" value="${val}" data-ng-cam-axis="${ax.key}" style="width:100%;accent-color:#DEBA76;cursor:pointer;" />
+                         </label>`;
+                     }).join("")}
+                   </div>
+
+                   <div>
+                     <div class="flex-row justify-between text-xxs" style="margin-bottom:3px;">
+                       <span class="text-ivory" style="font-weight:600;">提示词引导强度 (CFG Scale)</span>
+                       <span class="mono text-gold" id="ngVidCfgVal">${cfgScale.toFixed(2)}</span>
+                     </div>
+                     <input type="range" id="ngVidCfgRange" min="0.1" max="1.0" step="0.05" value="${cfgScale.toFixed(2)}" style="width:100%;accent-color:#DEBA76;cursor:pointer;" />
+                   </div>
+
+                   <div>
+                     <label class="ws-label" style="margin-bottom:3px;">负向禁词 (Negative Prompt · 望舒防畸变默认)</label>
+                     <textarea id="ngVidNegPromptInput" class="ws-textarea mono" rows="2" style="font-size:11px;" placeholder="防变形、防多余手指、防口红管畸变…">${escHtml(negPrompt)}</textarea>
+                   </div>
+                 </div>
+               </details>`
+            : ""
+        }
+
+        ${
+          canShootout
+            ? `<!-- 双模型并发盲测 (Shootout) -->
+               <div class="ws-panel-subtle stack-sm">
+                 <label class="flex-row" style="cursor:pointer;">
+                   <input type="checkbox" id="ngShootoutToggle" ${shootoutEnabled ? "checked" : ""} />
+                   <span class="text-xs text-gold" style="font-weight:600;">双模型并发盲测</span>
+                 </label>
+                 ${
+                   shootoutEnabled
+                     ? `<div class="shootout-grid">
+                         <div>
+                           <div class="text-xxs text-muted">模型 A (主选)</div>
+                           <div class="text-xs text-ivory" style="font-weight:600;margin-top:3px;">${escHtml(activeModel)}</div>
+                           <div class="text-xxs text-gold">$${primaryCost.toFixed(2)}</div>
+                         </div>
+                         <div>
+                           <div class="text-xxs text-muted">模型 B (盲测对照)</div>
+                           <select id="ngShootoutModelSelect" class="ws-select" style="padding:5px 7px;font-size:11.5px;margin-top:2px;">
+                             ${shootoutCandidates
+                               .map((mid) => `<option value="${escHtml(mid)}" ${mid === shootoutModel ? "selected" : ""}>${escHtml(VIDEO_MODEL_CATALOG[mid]?.name || mid)}</option>`)
+                               .join("")}
+                           </select>
+                           <div class="text-xxs text-gold" style="margin-top:2px;">$${secondaryCost.toFixed(2)}</div>
+                         </div>
+                       </div>`
+                     : `<div class="text-xxs text-muted">勾选后将使用相同语义输入与运镜提示词，同时向两个视频引擎并发出片，方便盲测选定主选片段。</div>`
+                 }
+               </div>`
+            : ""
+        }
 
         <div class="flex-row justify-between" style="margin-top:4px;gap:8px;">
-          <button type="button" class="ws-btn ws-btn-crimson" style="flex:1;" id="ngSubmitVideoBtn" ${sem.mode === "unwired" ? "disabled" : ""}>
-            ▶ 按连线语义提交生成
+          <button type="button" class="ws-btn ws-btn-crimson" style="flex:1;" id="ngSubmitVideoBtn" ${!canSubmit ? "disabled" : ""}>
+            ▶ 按「${escHtml(modeDef.shortLabel)}」提交生成
           </button>
           ${
             !node.ref_id
@@ -4337,11 +5046,15 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
   // -------------------- A. 视频衔接节点事件 --------------------
   if (node.node_type === "video_clip") {
     const liveVidInfo = resolveNodeLiveInfo(node, projShots, projVars, projJobs, gs, activeProj);
-    const vidQaRoot = hostEl.querySelector("#ngInspector [data-qa-trim-root]");
+    const semInit = inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, activeProj);
+    const curShootMode = resolveEffectiveShootMode(node, semInit);
+
+    // 1. 已成片视频预览的 5 帧 QA & Smart Trim
+    const vidQaRoot = hostEl.querySelector('#ngInspector [data-qa-trim-root][data-qa-video-id="ngInspectorVideoEl"]');
     if (vidQaRoot && (liveVidInfo.entity || liveVidInfo.r2Url)) {
       const qaJob = liveVidInfo.entity || {
         id: node.ref_id || node.id,
-        engine: node.config.engine || "runway:gen4.5",
+        engine: node.config.engine || "fal:seedance-2.5",
         output_r2_url: liveVidInfo.r2Url,
         actual_duration_sec: node.config.duration || 5,
         trim_in_sec: node.config.trim_in_sec ?? 0,
@@ -4361,11 +5074,294 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       });
     }
 
+    // 2. Aleph 模式源视频 5 帧 QA 抽检条（allowPinAleph: true）
+    const alephQaRoot = hostEl.querySelector("#ngAlephQaWrap [data-qa-trim-root]");
+    if (alephQaRoot && curShootMode === "aleph") {
+      const perfVids = getProjectPerformanceVideos(activeProj, projJobs, gs);
+      const alephSrcUrl = semInit.extendInfo?.r2Url || node.config.aleph_source_video_url || perfVids[0]?.url || "";
+      const alephSrcJob =
+        semInit.extendInfo?.entity ||
+        perfVids.find((pv) => pv.url === alephSrcUrl)?.job ||
+        (alephSrcUrl ? { id: `${node.id}_aleph_src`, output_r2_url: alephSrcUrl, actual_duration_sec: 5 } : null);
+      const existingFrames = Array.isArray(node.config.frame_images) ? node.config.frame_images : [];
+      if (alephSrcJob) {
+        mountVideoQaAndTrim(alephQaRoot, {
+          job: alephSrcJob,
+          videoEl: hostEl.querySelector("#ngAlephSourceVideoEl"),
+          autoExtract: true,
+          pinnedTimestamps: existingFrames.map((f) => Number(f.timestamp_sec)),
+          onPinAlephFrame: ({ timestampSec }) => {
+            const curList = Array.isArray(node.config.frame_images) ? [...node.config.frame_images] : [];
+            const already = curList.some((f) => Math.abs(Number(f.timestamp_sec) - Number(timestampSec)) <= 0.15);
+            if (already) {
+              return showToast(`时间点 ${Number(timestampSec).toFixed(1)}s 已钉入，可在下方列表切换参考子图`, "info");
+            }
+            if (curList.length >= 5) {
+              return showToast("Aleph 最多支持钉入 5 个参考帧时间点，请先移除一个再添加", "error");
+            }
+            const portfolio = getProjectSkuAndScenePortfolio(gs, activeProj);
+            const defaultUrl = portfolio[0]?.url || "";
+            curList.push({ timestamp_sec: +Number(timestampSec).toFixed(2), url: defaultUrl });
+            curList.sort((a, b) => Number(a.timestamp_sec) - Number(b.timestamp_sec));
+            node.config.frame_images = curList;
+            gs.dirtyNodeIds.add(node.id);
+            gs.unsaved = true;
+            showToast(`已将 ${Number(timestampSec).toFixed(1)}s 钉入 Aleph 参考帧列表`, "success");
+            rerender();
+          },
+        });
+      }
+    }
+
+    // 3. 4 模式分段切换栏（文字运镜 ｜ 首尾帧 FLF ｜ 实拍驱动 ｜ 实拍换景(Aleph)）
+    hostEl.querySelectorAll("[data-ng-shoot-mode]").forEach((tabBtn) => {
+      tabBtn.addEventListener("click", () => {
+        const nextMode = tabBtn.dataset.ngShootMode;
+        if (!nextMode || !["i2v", "flf", "performance", "aleph"].includes(nextMode)) return;
+        const sem = inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, activeProj);
+        const nextEngines = getEnginesForShootMode(nextMode, sem);
+        const nextDef = SHOOT_MODE_DEFS.find((m) => m.id === nextMode) || SHOOT_MODE_DEFS[0];
+        node.config.shoot_mode = nextMode;
+        if (!nextEngines.includes(node.config.engine)) {
+          node.config.engine =
+            nextMode === "i2v" && sem.mode === "extend" ? "fal:flux3-extend" : nextDef.defaultModel;
+        }
+        if (nextMode === "aleph" || nextEngines.length <= 1) {
+          node.config.shootout = false;
+        }
+        gs.dirtyNodeIds.add(node.id);
+        gs.unsaved = true;
+        rerender();
+      });
+    });
+
+    // 4. 试拍档 → 旗舰终版升档（↑ 升档旗舰终版）
+    hostEl.querySelector("#ngUpgradeHeroBtn")?.addEventListener("click", async () => {
+      const entity = liveVidInfo.entity;
+      if (!entity || entity.status !== "SUCCEEDED") return;
+      const draftMeta = VIDEO_MODEL_CATALOG[entity.engine];
+      const heroTarget = draftMeta?.heroTarget;
+      if (!heroTarget) return;
+      const heroMeta = VIDEO_MODEL_CATALOG[heroTarget] || { name: heroTarget };
+      const dur = Number(entity.actual_duration_sec || node.config.duration || 5);
+      const draftCost = estimateModelCostUsd(entity.engine, dur);
+      const heroCost = estimateModelCostUsd(heroTarget, dur);
+
+      const okHero = await openStudioConfirm({
+        title: "确认升档至旗舰终版渲染",
+        message: `当前试拍档：${draftMeta?.name || entity.engine}（$${draftCost.toFixed(2)}）\n旗舰目标档：${heroMeta.name}（$${heroCost.toFixed(2)}）\n时长：${dur}s${entity.seed != null ? ` ｜ 复用 Seed: ${entity.seed}` : ""}\n差价：+$${Math.max(0, heroCost - draftCost).toFixed(2)}（本次计费 $${heroCost.toFixed(2)}）`,
+        confirmText: `确认升档旗舰 ($${heroCost.toFixed(2)})`,
+        cancelText: "取消",
+        tone: "gold",
+      });
+      if (!okHero) return;
+
+      if (!state.cloudMode) {
+        const heroJob = {
+          ...entity,
+          id: genId("job_hero"),
+          engine: heroTarget,
+          parent_job_id: entity.id,
+          status: "SUCCEEDED",
+          estimated_cost_usd: heroCost,
+          created_by: state.user?.username || "chris",
+          created_at: new Date().toISOString(),
+        };
+        state.jobs.push(heroJob);
+        projJobs.push(heroJob);
+        const prevIds = Array.isArray(node.config.job_ids) ? [...node.config.job_ids] : [];
+        if (node.ref_id && !prevIds.includes(node.ref_id)) prevIds.push(node.ref_id);
+        prevIds.push(heroJob.id);
+        node.ref_id = heroJob.id;
+        node.config = {
+          ...node.config,
+          engine: heroTarget,
+          status: "SUCCEEDED",
+          estimated_cost_usd: heroCost,
+          job_ids: prevIds,
+        };
+        saveLocalDemoStore();
+        showToast(`离线演示模式：已生成旗舰终版模拟任务 (${heroTarget} · $${heroCost.toFixed(2)})`, "success");
+        rerender();
+        return;
+      }
+
+      const upBtn = hostEl.querySelector("#ngUpgradeHeroBtn");
+      if (upBtn) {
+        upBtn.disabled = true;
+        upBtn.textContent = "升档提交中…";
+      }
+      try {
+        const res = await apiCall("/jobs/upgrade-hero", "POST", {
+          job_id: entity.id,
+          target_model: heroTarget,
+        });
+        const newJobId = res?.job_id || res?.job?.id || "";
+        if (newJobId) {
+          const prevIds = Array.isArray(node.config.job_ids) ? [...node.config.job_ids] : [];
+          if (node.ref_id && !prevIds.includes(node.ref_id)) prevIds.push(node.ref_id);
+          if (!prevIds.includes(newJobId)) prevIds.push(newJobId);
+          node.ref_id = newJobId;
+          node.config = {
+            ...node.config,
+            engine: heroTarget,
+            status: "QUEUED",
+            job_ids: prevIds,
+          };
+          await persistGraph(activeProj, gs, true, hostEl);
+        }
+        showToast(`已提交旗舰终版升档任务（${heroTarget}），正在后台渲染`, "success");
+        await refreshWorkspace(activeProj.id);
+      } catch (err) {
+        showToast(err.message || "升档旗舰终版失败", "error");
+      } finally {
+        if (upBtn && upBtn.isConnected) {
+          upBtn.disabled = false;
+          upBtn.textContent = "↑ 升档旗舰终版";
+        }
+      }
+    });
+
+    // 5. Performance 模式（选择实拍表演视频 / 快捷上传）
+    hostEl.querySelector("#ngPerfVideoSelect")?.addEventListener("change", (e) => {
+      node.config.performance_video_url = e.target.value || "";
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
+      rerender();
+    });
+    hostEl.querySelector("#ngPerfUploadBtn")?.addEventListener("click", () => {
+      hostEl.querySelector("#ngAddLiveFootageBtn")?.click();
+    });
+
+    // 6. Aleph 模式（源视频选择 / 上传 / 修改或移除钉入参考帧）
+    hostEl.querySelector("#ngAlephSourceSelect")?.addEventListener("change", (e) => {
+      node.config.aleph_source_video_url = e.target.value || "";
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
+      rerender();
+    });
+    hostEl.querySelector("#ngAlephUploadBtn")?.addEventListener("click", () => {
+      hostEl.querySelector("#ngAddLiveFootageBtn")?.click();
+    });
+    hostEl.querySelectorAll("[data-ng-aleph-frame-url-idx]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const idx = Number(sel.dataset.ngAlephFrameUrlIdx);
+        const list = Array.isArray(node.config.frame_images) ? [...node.config.frame_images] : [];
+        if (list[idx]) {
+          list[idx] = { ...list[idx], url: sel.value || "" };
+          node.config.frame_images = list;
+          gs.dirtyNodeIds.add(node.id);
+          gs.unsaved = true;
+          rerender();
+        }
+      });
+    });
+    hostEl.querySelectorAll("[data-ng-aleph-frame-remove]").forEach((rmBtn) => {
+      rmBtn.addEventListener("click", () => {
+        const idx = Number(rmBtn.dataset.ngAlephFrameRemove);
+        const list = Array.isArray(node.config.frame_images) ? [...node.config.frame_images] : [];
+        if (idx >= 0 && idx < list.length) {
+          list.splice(idx, 1);
+          node.config.frame_images = list;
+          gs.dirtyNodeIds.add(node.id);
+          gs.unsaved = true;
+          rerender();
+        }
+      });
+    });
+
+    // 7. 5 颗运镜风格胶囊
+    hostEl.querySelectorAll("[data-ng-cam-preset]").forEach((capBtn) => {
+      capBtn.addEventListener("click", () => {
+        const presetId = capBtn.dataset.ngCamPreset || "";
+        const cam = normalizeCameraControl(node.config.camera_control);
+        cam.preset = cam.preset === presetId ? "" : presetId;
+        node.config.camera_control = cam;
+        gs.dirtyNodeIds.add(node.id);
+        gs.unsaved = true;
+        rerender();
+      });
+    });
+
+    // 8. @Element 资产一致性标签快捷插入芯片
+    hostEl.querySelectorAll("[data-ng-insert-element]").forEach((elBtn) => {
+      elBtn.addEventListener("click", () => {
+        const tag = elBtn.dataset.ngInsertElement || "";
+        const box = hostEl.querySelector("#ngVidPromptInput");
+        if (!tag || !box) return;
+        const cur = box.value.trim();
+        box.value = cur ? `${cur} ${tag}` : tag;
+        node.config.prompt = box.value;
+        gs.dirtyNodeIds.add(node.id);
+        gs.unsaved = true;
+        showToast(`已插入 ${tag}，提交时将自动附带对应资产参考图集`, "success");
+        rerender();
+      });
+    });
+
+    // 9. 原生音频 / Kling O3 Pro 多镜连拍开关
+    hostEl.querySelector("#ngGenAudioToggle")?.addEventListener("change", (e) => {
+      node.config.generate_audio = Boolean(e.target.checked);
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
+    });
+    hostEl.querySelector("#ngMultiShotToggle")?.addEventListener("change", (e) => {
+      node.config.multi_shot = Boolean(e.target.checked);
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
+      rerender();
+    });
+
+    // 10. 默认折叠的高级摄影参数（6 轴运镜 / CFG / 负向禁词）
+    hostEl.querySelector("#ngAdvPhotoDetails")?.addEventListener("toggle", (e) => {
+      node.config._advOpen = Boolean(e.currentTarget.open);
+    });
+    hostEl.querySelectorAll("[data-ng-cam-axis]").forEach((slider) => {
+      slider.addEventListener("input", () => {
+        const axisKey = slider.dataset.ngCamAxis;
+        const val = Math.max(-5, Math.min(5, Math.round(Number(slider.value) || 0)));
+        const cam = normalizeCameraControl(node.config.camera_control);
+        cam[axisKey] = val;
+        node.config.camera_control = cam;
+        const readout = hostEl.querySelector(`[data-ng-cam-axis-val="${axisKey}"]`);
+        if (readout) readout.textContent = val > 0 ? `+${val}` : String(val);
+        gs.dirtyNodeIds.add(node.id);
+        gs.unsaved = true;
+      });
+    });
+    hostEl.querySelector("#ngResetCamAxesBtn")?.addEventListener("click", () => {
+      const cam = normalizeCameraControl(node.config.camera_control);
+      CAMERA_6_AXES.forEach((ax) => {
+        cam[ax.key] = 0;
+        const slider = hostEl.querySelector(`[data-ng-cam-axis="${ax.key}"]`);
+        if (slider) slider.value = "0";
+        const readout = hostEl.querySelector(`[data-ng-cam-axis-val="${ax.key}"]`);
+        if (readout) readout.textContent = "0";
+      });
+      node.config.camera_control = cam;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
+      showToast("已重置 6 轴运镜参数归零", "info");
+    });
+    hostEl.querySelector("#ngVidCfgRange")?.addEventListener("input", (e) => {
+      const val = Math.max(0.1, Math.min(1.0, Number(e.target.value) || 0.5));
+      node.config.cfg_scale = +val.toFixed(2);
+      const readout = hostEl.querySelector("#ngVidCfgVal");
+      if (readout) readout.textContent = val.toFixed(2);
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
+    });
+    hostEl.querySelector("#ngVidNegPromptInput")?.addEventListener("input", (e) => {
+      node.config.negative_prompt = e.target.value;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
+    });
+
     const updateLiveCostUi = () => {
       const pill = hostEl.querySelector("#ngLiveCostPill");
       if (!pill) return;
       const dur = Number(node.config.duration) || 5;
-      const c1 = estimateModelCostUsd(node.config.engine || "runway:gen4.5", dur);
+      const c1 = estimateModelCostUsd(node.config.engine || "fal:seedance-2.5", dur);
       const c2 = node.config.shootout
         ? estimateModelCostUsd(node.config.shootout_model || "fal:kling-v3-pro", dur)
         : 0;
@@ -4374,17 +5370,20 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
 
     hostEl.querySelector("#ngVidShotSelect")?.addEventListener("change", (e) => {
       node.config.shot_id = e.target.value;
+      if (node.config.multi_shot) rerender();
     });
 
     hostEl.querySelector("#ngVidModelSelect")?.addEventListener("change", (e) => {
       node.config.engine = e.target.value;
+      gs.dirtyNodeIds.add(node.id);
+      gs.unsaved = true;
       rerender();
     });
 
     hostEl.querySelector("#ngVidDurSelect")?.addEventListener("change", (e) => {
       node.config.duration = Number(e.target.value) || 5;
       updateLiveCostUi();
-      if (node.config.shootout) rerender();
+      if (node.config.shootout || node.config.multi_shot) rerender();
     });
 
     hostEl.querySelector("#ngVidPromptInput")?.addEventListener("input", (e) => {
@@ -4436,7 +5435,30 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
 
     hostEl.querySelector("#ngSubmitVideoBtn")?.addEventListener("click", async () => {
       const sem = inferVideoNodeSemantics(node, gs, projShots, projVars, projJobs, activeProj);
-      if (sem.mode === "unwired") {
+      const shootMode = resolveEffectiveShootMode(node, sem);
+      const modeDef = SHOOT_MODE_DEFS.find((m) => m.id === shootMode) || SHOOT_MODE_DEFS[0];
+      const modeEngines = getEnginesForShootMode(shootMode, sem);
+
+      const perfVideos = getProjectPerformanceVideos(activeProj, projJobs, gs);
+      const wiredLiveUrl = sem.extendNode?.node_type === "live_footage" ? sem.extendInfo?.r2Url || "" : "";
+      const perfVideoUrl =
+        shootMode === "performance"
+          ? hostEl.querySelector("#ngPerfVideoSelect")?.value || node.config.performance_video_url || wiredLiveUrl || ""
+          : "";
+      const alephSrcUrl =
+        shootMode === "aleph"
+          ? sem.extendInfo?.r2Url || hostEl.querySelector("#ngAlephSourceSelect")?.value || node.config.aleph_source_video_url || perfVideos[0]?.url || ""
+          : "";
+
+      if (shootMode === "performance") {
+        if (!perfVideoUrl) {
+          return showToast("请先选择或上传一条实拍表演视频作为动作驱动源", "error");
+        }
+      } else if (shootMode === "aleph") {
+        if (!alephSrcUrl) {
+          return showToast("请先连线接入实拍原片/源视频节点，或在面板中选择换景源视频", "error");
+        }
+      } else if (sem.mode === "unwired") {
         return showToast("请先将母板、视频或 SKU/场景参考节点连线至本节点左侧输入端口", "error");
       }
 
@@ -4448,24 +5470,68 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         return showToast(`提示词触发望舒品牌红线拦截：${ciHits.join("、")}`, "error");
       }
 
-      const model = sem.lockedModel
-        ? sem.defaultModel
-        : hostEl.querySelector("#ngVidModelSelect")?.value || sem.defaultModel;
+      const rawModel = hostEl.querySelector("#ngVidModelSelect")?.value || node.config.engine || modeDef.defaultModel;
+      const model = modeEngines.includes(rawModel) ? rawModel : modeDef.defaultModel;
+      const modelMeta = VIDEO_MODEL_CATALOG[model] || {};
       const duration = Number(hostEl.querySelector("#ngVidDurSelect")?.value) || 5;
       const shotId = hostEl.querySelector("#ngVidShotSelect")?.value || projShots[0]?.id || "";
       const seedRaw = (hostEl.querySelector("#ngVidSeedInput")?.value || "").trim();
       const seed = seedRaw !== "" ? Number(seedRaw) : undefined;
-      const shootout = Boolean(hostEl.querySelector("#ngShootoutToggle")?.checked) && !sem.lockedModel;
+      const canShootout = modeEngines.length > 1 && shootMode !== "aleph";
+      const shootout = canShootout && Boolean(hostEl.querySelector("#ngShootoutToggle")?.checked);
       const secondModel = shootout ? hostEl.querySelector("#ngShootoutModelSelect")?.value || "fal:kling-v3-pro" : "";
 
-      if ((sem.mode === "extend" || sem.mode === "aleph") && !sem.extendInfo?.r2Url) {
-        return showToast("续写/换物源视频节点尚未产出 R2 MP4 成片，请先完成上游视频生成", "error");
+      if (model === "fal:flux3-extend" && !sem.extendInfo?.r2Url) {
+        return showToast("尾帧续写源视频节点尚未产出 R2 MP4 成片，请先完成上游视频生成", "error");
       }
+
+      // 采集 v4.0 扩展参数
+      const negPromptRaw =
+        hostEl.querySelector("#ngVidNegPromptInput")?.value ??
+        (typeof node.config.negative_prompt === "string" ? node.config.negative_prompt : DEFAULT_NEGATIVE_PROMPT);
+      const negativePrompt = String(negPromptRaw || "").trim() || undefined;
+
+      const cfgScaleVal = Number(hostEl.querySelector("#ngVidCfgRange")?.value ?? node.config.cfg_scale ?? 0.5);
+      const cfgScale = Number.isFinite(cfgScaleVal) ? +Math.max(0.1, Math.min(1.0, cfgScaleVal)).toFixed(2) : 0.5;
+
+      const camCtrlNorm = normalizeCameraControl(node.config.camera_control);
+      const hasCamCtrl =
+        (shootMode === "i2v" || shootMode === "flf") &&
+        (Boolean(camCtrlNorm.preset) || CAMERA_6_AXES.some((ax) => camCtrlNorm[ax.key] !== 0));
+      const cameraControlPayload = hasCamCtrl ? camCtrlNorm : undefined;
+
+      const allProjElements = parseProjectElements(activeProj);
+      const matchedElements =
+        shootMode === "i2v" || shootMode === "flf"
+          ? allProjElements.filter((el) => prompt.includes(el.tag))
+          : [];
+      const elementsPayload = matchedElements.length > 0 ? matchedElements : undefined;
+
+      const isMultiShot =
+        model === "fal:kling-o3-pro" &&
+        (shootMode === "i2v" || shootMode === "flf") &&
+        Boolean(hostEl.querySelector("#ngMultiShotToggle")?.checked ?? node.config.multi_shot);
+      const multiPromptPayload = isMultiShot
+        ? buildMultiPromptForKlingO3(shotId, prompt, duration, projShots).segments
+        : undefined;
+
+      const validFrameImages =
+        shootMode === "aleph" && Array.isArray(node.config.frame_images)
+          ? node.config.frame_images
+              .filter((f) => f && Number.isFinite(Number(f.timestamp_sec)) && isRenderableRefUrl(f.url))
+              .slice(0, 5)
+              .map((f) => ({ timestamp_sec: +Number(f.timestamp_sec).toFixed(2), url: f.url }))
+          : [];
+      const frameImagesPayload = validFrameImages.length > 0 ? validFrameImages : undefined;
+
+      const generateAudio = modelMeta.supportsAudio
+        ? Boolean(hostEl.querySelector("#ngGenAudioToggle")?.checked ?? node.config.generate_audio)
+        : undefined;
 
       const firstVarId = sem.firstInfo?.entity?.id || "";
       const firstUrl = sem.firstInfo?.r2Url || "";
-      const lastUrl = sem.lastInfo?.r2Url || "";
-      const srcVideoUrl = sem.extendInfo?.r2Url || "";
+      const lastUrl = shootMode === "flf" ? sem.lastInfo?.r2Url || "" : "";
+      const srcVideoUrl = shootMode === "aleph" ? alephSrcUrl : sem.extendInfo?.r2Url || "";
       const rawRefUrls = sem.refInfos
         .flatMap((r) =>
           Array.isArray(r.selectedUrls) && r.selectedUrls.length > 0
@@ -4483,13 +5549,22 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       const cost2 = shootout ? estimateModelCostUsd(secondModel, duration) : 0;
       const totalCost = +(cost1 + cost2).toFixed(2);
 
-      const refNote = skuRefUrls.length > 0 ? `\n挂载参考子图：${skuRefUrls.length} 张（按模型上限传入 ${imageUrls.length} 张）` : "";
+      const extraNotes = [];
+      if (skuRefUrls.length > 0) extraNotes.push(`挂载参考子图：${skuRefUrls.length} 张（实传 ${imageUrls.length} 张）`);
+      if (cameraControlPayload) extraNotes.push(`运镜控制：${cameraControlPayload.preset || "6 轴自定义"}`);
+      if (elementsPayload) extraNotes.push(`@Element 标签：${elementsPayload.map((e) => e.tag).join(" ")}`);
+      if (multiPromptPayload) extraNotes.push(`Kling O3 多镜连拍：2 镜合并（${multiPromptPayload.map((s) => `${s.duration}s`).join(" + ")}）`);
+      if (perfVideoUrl) extraNotes.push(`实拍表演驱动源：已绑定`);
+      if (frameImagesPayload) extraNotes.push(`Aleph 钉入参考帧：${frameImagesPayload.length} 帧`);
+      if (generateAudio) extraNotes.push(`原生音画同步：开启`);
+      const extraBlock = extraNotes.length > 0 ? `\n${extraNotes.join("\n")}` : "";
+
       const confirmText = shootout
-        ? `模式：${sem.modeTitle}\n模型 A：${model} ($${cost1.toFixed(2)})\n模型 B：${secondModel} ($${cost2.toFixed(2)})\n时长：${duration}s${seed != null ? ` ｜ Seed: ${seed}` : ""}${refNote}\n合计预估费用：$${totalCost.toFixed(2)}`
-        : `模式：${sem.modeTitle}\n引擎：${model}\n时长：${duration}s${seed != null ? ` ｜ Seed: ${seed}` : ""}${refNote}\n预估费用：$${totalCost.toFixed(2)}`;
+        ? `模式：${modeDef.label}\n模型 A：${model} ($${cost1.toFixed(2)})\n模型 B：${secondModel} ($${cost2.toFixed(2)})\n时长：${duration}s${seed != null ? ` ｜ Seed: ${seed}` : ""}${extraBlock}\n合计预估费用：$${totalCost.toFixed(2)}`
+        : `模式：${modeDef.label}\n引擎：${model}\n时长：${duration}s${seed != null ? ` ｜ Seed: ${seed}` : ""}${extraBlock}\n预估费用：$${totalCost.toFixed(2)}`;
 
       const okVideo = await openStudioConfirm({
-        title: shootout ? "确认发起双模型并发盲测" : "确认按连线语义提交视频生成",
+        title: shootout ? "确认发起双模型并发盲测" : `确认提交「${modeDef.label}」视频生成`,
         message: confirmText,
         confirmText: `确认提交 ($${totalCost.toFixed(2)})`,
         cancelText: "取消",
@@ -4497,9 +5572,31 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       });
       if (!okVideo) return;
 
+      const savedV4Config = {
+        shoot_mode: shootMode,
+        engine: model,
+        duration,
+        prompt,
+        seed: seed ?? null,
+        shootout,
+        shootout_model: secondModel || node.config?.shootout_model || "",
+        negative_prompt: negPromptRaw,
+        cfg_scale: cfgScale,
+        camera_control: camCtrlNorm,
+        performance_video_url: perfVideoUrl || node.config?.performance_video_url || "",
+        aleph_source_video_url: alephSrcUrl || node.config?.aleph_source_video_url || "",
+        frame_images: Array.isArray(node.config.frame_images) ? node.config.frame_images : [],
+        multi_shot: isMultiShot,
+        generate_audio: Boolean(generateAudio),
+      };
+
       if (!state.cloudMode) {
-        node.config = { ...node.config, engine: model, duration, prompt, seed: seed ?? null, shootout, shootout_model: secondModel };
-        showToast(`静态演示模式：已汇总 ${imageUrls.length} 张参考图，连接 Cloudflare Functions 后即可真实调用云端队列`, "info");
+        node.config = { ...node.config, ...savedV4Config };
+        saveLocalDemoStore();
+        showToast(
+          `静态演示模式：已按「${modeDef.label}」汇总参数（${model}），连接 Cloudflare Functions 后即可真实调用云端队列`,
+          "info"
+        );
         return;
       }
 
@@ -4516,7 +5613,20 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
           model === "fal:flux3-extend" ||
           model === "fal:veo3.1-flf" ||
           secondModel === "fal:veo3.1-flf" ||
+          shootMode === "performance" ||
+          shootMode === "aleph" ||
           !firstVarId;
+
+        const v4Fields = {
+          negative_prompt: negativePrompt,
+          cfg_scale: cfgScale,
+          camera_control: cameraControlPayload,
+          performance_video_url: perfVideoUrl || undefined,
+          elements: elementsPayload,
+          multi_prompt: multiPromptPayload,
+          frame_images: frameImagesPayload,
+          generate_audio: generateAudio,
+        };
 
         const res = !mustUseGenerate
           ? await apiCall("/video", "POST", {
@@ -4533,6 +5643,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
               project_id: activeProj.id,
               sku_ref_urls: skuRefUrls.slice(0, maxRefs),
               image_urls: imageUrls,
+              ...v4Fields,
             })
           : await apiCall("/generate", "POST", {
               provider_id: model,
@@ -4548,6 +5659,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
               duration,
               aspect_ratio: aspectRatio,
               seed,
+              ...v4Fields,
             });
 
         const newJobIds = [
@@ -4570,12 +5682,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         node.config = {
           ...node.config,
           shot_id: shotId,
-          engine: model,
-          duration,
-          prompt,
-          seed: seed ?? null,
-          shootout,
-          shootout_model: secondModel || node.config?.shootout_model || "",
+          ...savedV4Config,
           status: "QUEUED",
           job_ids: mergedJobIds,
         };
@@ -4584,7 +5691,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
         showToast(
           shootoutProviders
             ? `已并发提交双模型盲测（${model} vs ${secondModel}），正在后台出片`
-            : `已按「${sem.modeTitle}」提交至 ${model} 队列（附 ${imageUrls.length} 张参考图）`,
+            : `已按「${modeDef.label}」提交至 ${model} 队列（附 ${imageUrls.length} 张参考图）`,
           "success"
         );
         await refreshWorkspace(activeProj.id);
@@ -4593,7 +5700,7 @@ function bindInspectorEvents(hostEl, activeProj, projShots, projVars, projJobs, 
       } finally {
         if (btn && btn.isConnected) {
           btn.disabled = false;
-          btn.textContent = "▶ 按连线语义提交生成";
+          btn.textContent = `▶ 按「${modeDef.shortLabel}」提交生成`;
         }
       }
     });
@@ -5245,11 +6352,29 @@ export function applyLiveGraphSnapshot(activeProj, srvNodes, srvEdges, srvRevisi
     if (dirtyIds.has(n.id) && local) {
       n.pos_x = local.pos_x;
       n.pos_y = local.pos_y;
-      if (local.config && Object.prototype.hasOwnProperty.call(local.config, "prompt")) {
-        n.config = { ...(n.config || {}), prompt: local.config.prompt };
-      }
-      if (local.config && Array.isArray(local.config.selected_urls)) {
-        n.config = { ...(n.config || {}), selected_urls: local.config.selected_urls };
+      if (local.config) {
+        const preservedKeys = [
+          "prompt",
+          "selected_urls",
+          "shoot_mode",
+          "engine",
+          "camera_control",
+          "cfg_scale",
+          "negative_prompt",
+          "frame_images",
+          "performance_video_url",
+          "aleph_source_video_url",
+          "multi_shot",
+          "generate_audio",
+          "_advOpen",
+        ];
+        const mergedCfg = { ...(n.config || {}) };
+        for (const k of preservedKeys) {
+          if (Object.prototype.hasOwnProperty.call(local.config, k)) {
+            mergedCfg[k] = local.config[k];
+          }
+        }
+        n.config = mergedCfg;
       }
     }
     return n;

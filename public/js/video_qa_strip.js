@@ -176,10 +176,30 @@ export async function extractVideoQaFrames(rawUrl, timestamps = DEFAULT_QA_TIMES
   return task;
 }
 
+function isTimestampPinned(sec, pinnedTimestamps = []) {
+  if (!Array.isArray(pinnedTimestamps) || pinnedTimestamps.length === 0) return false;
+  const target = Number(sec);
+  if (!Number.isFinite(target)) return false;
+  return pinnedTimestamps.some((ts) => {
+    const n = Number(ts);
+    return Number.isFinite(n) && Math.abs(n - target) <= 0.15;
+  });
+}
+
 /**
  * 渲染 5 帧视觉 QA 条 + 无损入点/出点 Smart Trim 控件 HTML
  */
-export function renderVideoQaAndTrimHtml(job, { compact = false, targetVideoId = "", posterUrl = "" } = {}) {
+export function renderVideoQaAndTrimHtml(
+  job,
+  {
+    compact = false,
+    targetVideoId = "",
+    posterUrl = "",
+    allowPinAleph = false,
+    pinnedTimestamps = [],
+    hideTrim = false,
+  } = {}
+) {
   if (!job) return "";
   const bounds = getJobTrimBounds(job);
   const rawUrl = job.output_r2_url || "";
@@ -189,19 +209,28 @@ export function renderVideoQaAndTrimHtml(job, { compact = false, targetVideoId =
   const safeOut = Math.min(displayDur, bounds.trimOut);
   const safeIn = Math.min(bounds.trimIn, Math.max(0, safeOut - 0.1));
   const netDur = Math.max(0.1, safeOut - safeIn);
+  const pinnedList = Array.isArray(pinnedTimestamps) ? pinnedTimestamps : [];
   const frames =
     cached?.frames && cached.frames.length === 5
       ? cached.frames
       : DEFAULT_QA_TIMESTAMPS.map((t) => ({ time: t, dataUrl: "" }));
 
   return `
-    <div class="ws-qa-trim-panel ${compact ? "is-compact" : ""}" data-qa-trim-root="${escHtml(job.id)}" data-qa-video-id="${escHtml(targetVideoId)}" data-qa-video-url="${escHtml(rawUrl)}">
+    <div class="ws-qa-trim-panel ${compact ? "is-compact" : ""}" data-qa-trim-root="${escHtml(job.id)}" data-qa-video-id="${escHtml(targetVideoId)}" data-qa-video-url="${escHtml(rawUrl)}" data-qa-allow-pin-aleph="${allowPinAleph ? "1" : "0"}" data-qa-pinned-ts="${escHtml(JSON.stringify(pinnedList))}">
       <div class="flex-row justify-between flex-wrap" style="gap:6px;">
-        <span class="text-xxs text-gold" style="font-weight:600;">🎞 5 帧视觉 QA 抽检条（点帧定位）</span>
+        <span class="text-xxs text-gold" style="font-weight:600;">${
+          allowPinAleph
+            ? "🎞 5 帧视觉 QA 抽检条（点帧定位 / 钉入 Aleph 参考帧）"
+            : "🎞 5 帧视觉 QA 抽检条（点帧定位）"
+        }</span>
         <div class="flex-row" style="gap:4px;">
-          <span class="ws-badge mono" data-qa-range-badge style="font-size:10px;padding:1px 6px;">
-            ${safeIn.toFixed(1)}s → ${safeOut.toFixed(1)}s（${netDur.toFixed(1)}s）
-          </span>
+          ${
+            !hideTrim
+              ? `<span class="ws-badge mono" data-qa-range-badge style="font-size:10px;padding:1px 6px;">
+                  ${safeIn.toFixed(1)}s → ${safeOut.toFixed(1)}s（${netDur.toFixed(1)}s）
+                </span>`
+              : `<span class="ws-badge ws-badge-gold mono" style="font-size:10px;padding:1px 6px;">已钉 ${pinnedList.length}/5</span>`
+          }
           <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-qa-reextract style="padding:2px 6px;font-size:10.5px;" title="重新按 Range 拉取 5 帧缩略图">⟳ 抽帧</button>
         </div>
       </div>
@@ -209,13 +238,20 @@ export function renderVideoQaAndTrimHtml(job, { compact = false, targetVideoId =
       <div class="ws-qa-strip" data-qa-strip-grid>
         ${frames
           .map((fr, idx) => {
-            const outOfTrim = fr.time < safeIn - 0.05 || fr.time > safeOut + 0.05;
-            return `
+            const outOfTrim = !hideTrim && (fr.time < safeIn - 0.05 || fr.time > safeOut + 0.05);
+            const isPinned = allowPinAleph && isTimestampPinned(fr.time, pinnedList);
+            const frameBtnHtml = `
               <button type="button"
-                      class="ws-qa-frame ${outOfTrim ? "is-trimmed-out" : ""}"
+                      class="ws-qa-frame ${outOfTrim ? "is-trimmed-out" : ""} ${isPinned ? "is-pinned" : ""}"
                       data-qa-seek="${fr.time}"
                       data-qa-idx="${idx}"
+                      style="${isPinned ? "border-color:var(--ws-gold);box-shadow:0 0 0 1.5px rgba(222,186,118,0.55);" : ""}"
                       title="点击跳转至 ${fr.time.toFixed(1)}s 检查画面崩坏 / 穿帮">
+                ${
+                  isPinned
+                    ? `<span class="ws-qa-pin-badge" style="position:absolute;top:2px;right:2px;z-index:2;background:rgba(222,186,118,0.95);color:#151210;font-size:9px;font-weight:700;padding:1px 4px;border-radius:4px;line-height:1.2;">✓ 已钉</span>`
+                    : ""
+                }
                 <div class="ws-qa-frame-thumb">
                   ${
                     fr.dataUrl
@@ -227,45 +263,72 @@ export function renderVideoQaAndTrimHtml(job, { compact = false, targetVideoId =
                 </div>
                 <span class="ws-qa-time mono">${fr.time.toFixed(1)}s</span>
               </button>`;
+            if (!allowPinAleph) return frameBtnHtml;
+            return `
+              <div class="ws-qa-slot" style="display:flex;flex-direction:column;gap:4px;min-width:0;">
+                ${frameBtnHtml}
+                <button type="button"
+                        class="ws-btn ${isPinned ? "ws-btn-gold" : "ws-btn-surface"} ws-btn-sm ws-qa-pin-btn"
+                        data-qa-pin-aleph="${fr.time}"
+                        data-qa-pin-idx="${idx}"
+                        title="${isPinned ? `已钉入 ${fr.time.toFixed(1)}s 参考帧` : `将 ${fr.time.toFixed(1)}s 钉入 Aleph 参考帧`}"
+                        style="padding:2px 3px;font-size:9.5px;line-height:1.25;width:100%;justify-content:center;white-space:nowrap;${isPinned ? "font-weight:700;" : ""}">
+                  ${isPinned ? "✓ 已钉" : "+ 钉入参考帧"}
+                </button>
+              </div>`;
           })
           .join("")}
       </div>
 
-      <div class="ws-trim-box stack-sm">
-        <div class="flex-row justify-between flex-wrap" style="gap:4px;">
-          <span class="text-xxs text-ivory" style="font-weight:600;">✂ Smart Trim 无损入点/出点裁切</span>
-          <span class="text-xxs text-muted">直通粗剪连播 & FCPXML</span>
-        </div>
+      ${
+        hideTrim
+          ? ""
+          : `<div class="ws-trim-box stack-sm">
+              <div class="flex-row justify-between flex-wrap" style="gap:4px;">
+                <span class="text-xxs text-ivory" style="font-weight:600;">✂ Smart Trim 无损入点/出点裁切</span>
+                <span class="text-xxs text-muted">直通粗剪连播 & FCPXML</span>
+              </div>
 
-        <div class="ws-trim-sliders">
-          <label class="ws-trim-field">
-            <span class="text-xxs text-muted">入点 (s)</span>
-            <input type="range" class="ws-trim-range" data-trim-in-range min="0" max="${Math.max(0.5, displayDur - 0.2).toFixed(2)}" step="0.1" value="${safeIn.toFixed(1)}" />
-            <input type="number" class="ws-input mono ws-trim-num" data-trim-in-num min="0" max="${Math.max(0.5, displayDur - 0.1).toFixed(2)}" step="0.1" value="${safeIn.toFixed(1)}" />
-          </label>
-          <label class="ws-trim-field">
-            <span class="text-xxs text-muted">出点 (s)</span>
-            <input type="range" class="ws-trim-range" data-trim-out-range min="0.2" max="${displayDur.toFixed(2)}" step="0.1" value="${safeOut.toFixed(1)}" />
-            <input type="number" class="ws-input mono ws-trim-num" data-trim-out-num min="0.2" max="${displayDur.toFixed(2)}" step="0.1" value="${safeOut.toFixed(1)}" />
-          </label>
-        </div>
+              <div class="ws-trim-sliders">
+                <label class="ws-trim-field">
+                  <span class="text-xxs text-muted">入点 (s)</span>
+                  <input type="range" class="ws-trim-range" data-trim-in-range min="0" max="${Math.max(0.5, displayDur - 0.2).toFixed(2)}" step="0.1" value="${safeIn.toFixed(1)}" />
+                  <input type="number" class="ws-input mono ws-trim-num" data-trim-in-num min="0" max="${Math.max(0.5, displayDur - 0.1).toFixed(2)}" step="0.1" value="${safeIn.toFixed(1)}" />
+                </label>
+                <label class="ws-trim-field">
+                  <span class="text-xxs text-muted">出点 (s)</span>
+                  <input type="range" class="ws-trim-range" data-trim-out-range min="0.2" max="${displayDur.toFixed(2)}" step="0.1" value="${safeOut.toFixed(1)}" />
+                  <input type="number" class="ws-input mono ws-trim-num" data-trim-out-num min="0.2" max="${displayDur.toFixed(2)}" step="0.1" value="${safeOut.toFixed(1)}" />
+                </label>
+              </div>
 
-        <div class="flex-row flex-wrap" style="gap:4px;">
-          <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-trim-preset="0,2.5" style="font-size:10.5px;padding:3px 7px;">只取前 2.5s</button>
-          <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-trim-preset="0.45,${Math.min(displayDur, 3.65).toFixed(2)}" style="font-size:10.5px;padding:3px 7px;">跳 0.45s 解冻</button>
-          <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-trim-preset="0,3.0" style="font-size:10.5px;padding:3px 7px;">前 3.0s</button>
-          <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-trim-preset="0,${displayDur.toFixed(2)}" style="font-size:10.5px;padding:3px 7px;">全长</button>
-          <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" data-trim-save style="margin-left:auto;font-size:11px;padding:3px 10px;">💾 保存裁切</button>
-        </div>
-      </div>
+              <div class="flex-row flex-wrap" style="gap:4px;">
+                <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-trim-preset="0,2.5" style="font-size:10.5px;padding:3px 7px;">只取前 2.5s</button>
+                <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-trim-preset="0.45,${Math.min(displayDur, 3.65).toFixed(2)}" style="font-size:10.5px;padding:3px 7px;">跳 0.45s 解冻</button>
+                <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-trim-preset="0,3.0" style="font-size:10.5px;padding:3px 7px;">前 3.0s</button>
+                <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm" data-trim-preset="0,${displayDur.toFixed(2)}" style="font-size:10.5px;padding:3px 7px;">全长</button>
+                <button type="button" class="ws-btn ws-btn-gold ws-btn-sm" data-trim-save style="margin-left:auto;font-size:11px;padding:3px 10px;">💾 保存裁切</button>
+              </div>
+            </div>`
+      }
     </div>
   `;
 }
 
 /**
- * 绑定 5 帧 QA 抽帧条的自动抽帧、点击跳转播放、以及 Smart Trim 滑块与持久化事件
+ * 绑定 5 帧 QA 抽帧条的自动抽帧、点击跳转播放、Aleph 参考帧钉入、以及 Smart Trim 滑块与持久化事件
  */
-export function mountVideoQaAndTrim(rootEl, { job, videoEl = null, autoExtract = true, onSaved = null } = {}) {
+export function mountVideoQaAndTrim(
+  rootEl,
+  {
+    job,
+    videoEl = null,
+    autoExtract = true,
+    onSaved = null,
+    onPinAlephFrame = null,
+    pinnedTimestamps = null,
+  } = {}
+) {
   if (!rootEl || !job) return;
   const getVideoEl = () => {
     if (videoEl && videoEl.isConnected) return videoEl;
@@ -279,6 +342,17 @@ export function mountVideoQaAndTrim(rootEl, { job, videoEl = null, autoExtract =
   const outNum = rootEl.querySelector("[data-trim-out-num]");
   const badge = rootEl.querySelector("[data-qa-range-badge]");
   const stripGrid = rootEl.querySelector("[data-qa-strip-grid]");
+  const allowPinAleph = rootEl.dataset.qaAllowPinAleph === "1";
+  const parsedPinned = Array.isArray(pinnedTimestamps)
+    ? pinnedTimestamps
+    : (() => {
+        try {
+          const arr = JSON.parse(rootEl.dataset.qaPinnedTs || "[]");
+          return Array.isArray(arr) ? arr : [];
+        } catch {
+          return [];
+        }
+      })();
 
   const getMaxDur = () => Math.max(0.5, Number(outRange?.max || getJobTrimBounds(job).duration || 5.0));
 
@@ -296,10 +370,12 @@ export function mountVideoQaAndTrim(rootEl, { job, videoEl = null, autoExtract =
     if (badge) {
       badge.textContent = `${vIn.toFixed(1)}s → ${vOut.toFixed(1)}s（${Math.max(0.1, vOut - vIn).toFixed(1)}s）`;
     }
-    rootEl.querySelectorAll(".ws-qa-frame").forEach((btn) => {
-      const t = Number(btn.dataset.qaSeek || 0);
-      btn.classList.toggle("is-trimmed-out", t < vIn - 0.05 || t > vOut + 0.05);
-    });
+    if (inRange || outRange) {
+      rootEl.querySelectorAll(".ws-qa-frame").forEach((btn) => {
+        const t = Number(btn.dataset.qaSeek || 0);
+        btn.classList.toggle("is-trimmed-out", t < vIn - 0.05 || t > vOut + 0.05);
+      });
+    }
     return { trimIn: vIn, trimOut: vOut };
   };
 
@@ -336,6 +412,24 @@ export function mountVideoQaAndTrim(rootEl, { job, videoEl = null, autoExtract =
         seekTargetVideo(sec);
       };
     });
+    if (allowPinAleph) {
+      rootEl.querySelectorAll("[data-qa-pin-aleph]").forEach((pinBtn) => {
+        pinBtn.onclick = (e) => {
+          e.stopPropagation();
+          const sec = Number(pinBtn.dataset.qaPinAleph || 0);
+          const idx = Number(pinBtn.dataset.qaPinIdx || 0);
+          const frameBtn = rootEl.querySelector(`.ws-qa-frame[data-qa-idx="${idx}"]`);
+          if (frameBtn) {
+            rootEl.querySelectorAll(".ws-qa-frame.is-active").forEach((x) => x.classList.remove("is-active"));
+            frameBtn.classList.add("is-active");
+          }
+          seekTargetVideo(sec);
+          if (typeof onPinAlephFrame === "function") {
+            onPinAlephFrame({ timestampSec: +sec.toFixed(2), frameIndex: idx });
+          }
+        };
+      });
+    }
   };
   bindFrameClicks();
 
@@ -352,6 +446,7 @@ export function mountVideoQaAndTrim(rootEl, { job, videoEl = null, autoExtract =
       if (outNum) outNum.max = res.duration.toFixed(2);
     }
 
+    const hasTrimControls = Boolean(inRange || outRange);
     const curIn = Number(inNum?.value || 0);
     const curOut = Number(outNum?.value || res.duration || 5);
     res.frames.forEach((fr, idx) => {
@@ -367,7 +462,34 @@ export function mountVideoQaAndTrim(rootEl, { job, videoEl = null, autoExtract =
       } else if (thumbEl && res.failed && !thumbEl.querySelector("img")) {
         thumbEl.innerHTML = `<span class="ws-qa-loading">${fr.time.toFixed(1)}s</span>`;
       }
-      btn.classList.toggle("is-trimmed-out", fr.time < curIn - 0.05 || fr.time > curOut + 0.05);
+      if (hasTrimControls) {
+        btn.classList.toggle("is-trimmed-out", fr.time < curIn - 0.05 || fr.time > curOut + 0.05);
+      }
+      if (allowPinAleph) {
+        const isPinned = isTimestampPinned(fr.time, parsedPinned);
+        btn.classList.toggle("is-pinned", isPinned);
+        btn.style.borderColor = isPinned ? "var(--ws-gold)" : "";
+        btn.style.boxShadow = isPinned ? "0 0 0 1.5px rgba(222,186,118,0.55)" : "";
+        const existingBadge = btn.querySelector(".ws-qa-pin-badge");
+        if (isPinned && !existingBadge) {
+          btn.insertAdjacentHTML(
+            "afterbegin",
+            `<span class="ws-qa-pin-badge" style="position:absolute;top:2px;right:2px;z-index:2;background:rgba(222,186,118,0.95);color:#151210;font-size:9px;font-weight:700;padding:1px 4px;border-radius:4px;line-height:1.2;">✓ 已钉</span>`
+          );
+        } else if (!isPinned && existingBadge) {
+          existingBadge.remove();
+        }
+        const pinBtn = stripGrid.querySelector(`[data-qa-pin-aleph][data-qa-pin-idx="${idx}"]`);
+        if (pinBtn) {
+          pinBtn.dataset.qaPinAleph = String(fr.time);
+          pinBtn.textContent = isPinned ? "✓ 已钉" : "+ 钉入参考帧";
+          pinBtn.classList.toggle("ws-btn-gold", isPinned);
+          pinBtn.classList.toggle("ws-btn-surface", !isPinned);
+          pinBtn.title = isPinned
+            ? `已钉入 ${fr.time.toFixed(1)}s 参考帧`
+            : `将 ${fr.time.toFixed(1)}s 钉入 Aleph 参考帧`;
+        }
+      }
     });
     bindFrameClicks();
   };

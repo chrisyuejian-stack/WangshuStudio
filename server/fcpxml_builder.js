@@ -120,6 +120,30 @@ function compileFcpxmlInternal(cfg = {}) {
     return clampTakeTiming(rawIn, rawDur, fullDurSec);
   };
 
+  const preferUpscaled = cfg.prefer_upscaled !== false;
+  const resolveTakeMedia = (tk) => {
+    const upscaledUrl = String(tk?.upscaled_r2_url || "").trim();
+    const useUpscaled = Boolean(preferUpscaled && upscaledUrl);
+    const r2Url = useUpscaled ? upscaledUrl : String(tk?.r2_url || "").trim();
+    let srcPath = String(tk?.path || "").trim();
+    if (useUpscaled) {
+      if (srcPath) {
+        if (!/_4k\.[^.]+$/i.test(srcPath)) {
+          srcPath = /\.[^.]+$/.test(srcPath)
+            ? srcPath.replace(/\.[^.]+$/, "_4k.mp4")
+            : `${srcPath}_4k.mp4`;
+        }
+      } else {
+        const rawUrl = upscaledUrl.split("?")[0].split("#")[0];
+        const baseName = rawUrl.split("/").pop() || "clip_4k.mp4";
+        srcPath = /_4k\.[^.]+$/i.test(baseName)
+          ? `media/${baseName}`
+          : `media/${baseName.replace(/\.[^.]+$/, "")}_4k.mp4`;
+      }
+    }
+    return { srcPath, r2Url, isUpscaled: useUpscaled };
+  };
+
   shots.forEach((shot) => {
     const editDur = Math.max(1 / fps, Number(shot.edit_duration || 3.2));
     const trimIn = Math.max(0, Number(shot.trim_in ?? 0.45));
@@ -139,7 +163,8 @@ function compileFcpxmlInternal(cfg = {}) {
       const tk = takes[0];
       const fullDurSec = Number(tk.source_duration || 5.0);
       const { safeIn: tkIn, safeDur: clipDur } = resolveTakeTiming(tk, trimIn, editDur, fullDurSec);
-      const rid = registerAsset(tk.path, tk.r2_url, fullDurSec, 1, tk.has_audio ? 1 : 0, "video");
+      const media = resolveTakeMedia(tk);
+      const rid = registerAsset(media.srcPath, media.r2Url, fullDurSec, 1, tk.has_audio ? 1 : 0, "video");
       spineDur = clipDur;
       spineItems.push({
         type: "clip",
@@ -156,9 +181,10 @@ function compileFcpxmlInternal(cfg = {}) {
         editDur,
         firstFullDur
       );
+      const firstMedia = resolveTakeMedia(firstTk);
       const firstRid = registerAsset(
-        firstTk.path,
-        firstTk.r2_url,
+        firstMedia.srcPath,
+        firstMedia.r2Url,
         firstFullDur,
         1,
         firstTk.has_audio ? 1 : 0,
@@ -173,7 +199,8 @@ function compileFcpxmlInternal(cfg = {}) {
           editDur,
           tkFullDur
         );
-        const rid = registerAsset(tk.path, tk.r2_url, tkFullDur, 1, tk.has_audio ? 1 : 0, "video");
+        const media = resolveTakeMedia(tk);
+        const rid = registerAsset(media.srcPath, media.r2Url, tkFullDur, 1, tk.has_audio ? 1 : 0, "video");
         return `              <asset-clip name="${xmlEscape(tk.name)}" ref="${rid}" start="${secToFcpTime(tkIn, fps)}" duration="${secToFcpTime(tkClipDur, fps)}" format="r_fmt"/>`;
       });
       spineItems.push({
@@ -196,7 +223,7 @@ function compileFcpxmlInternal(cfg = {}) {
     timelineCursor += spineDur;
   });
 
-  const anchorStart = spineItems[0]?.start || 0.0;
+  const anchorStart = Math.max(0, spineItems[0]?.start || 0.0);
   const totalDur = timelineCursor || 10.0;
   const connected = [];
 
@@ -208,14 +235,30 @@ function compileFcpxmlInternal(cfg = {}) {
     );
   }
 
-  // 2. 俄语配音 & Foley 音效轨 (lane="-1")
+  // 1B. 环境底噪 / Room Tone 轨 (lane="-3")
+  if (cfg.room_tone && (cfg.room_tone.r2_url || cfg.room_tone.path)) {
+    const rtRid = registerAsset(
+      cfg.room_tone.path || "media/room_tone.mp3",
+      cfg.room_tone.r2_url,
+      Number(cfg.room_tone.source_duration || totalDur + 4),
+      0,
+      1,
+      "audio"
+    );
+    connected.push(
+      `              <asset-clip name="${xmlEscape(cfg.room_tone.name || "WangShu_RoomTone")}" lane="-3" offset="${secToFcpTime(anchorStart, fps)}" ref="${rtRid}" start="0s" duration="${secToFcpTime(totalDur, fps)}" audioRole="effects.room-tone"/>`
+    );
+  }
+
+  // 2. 俄语配音 & Foley 音效轨 (lane="-1") — 支持 L-Cut / J-Cut 安全钳制，杜绝负偏移
   (cfg.audio_clips || []).forEach((ac, idx) => {
-    const atSec = Number(ac.at || 0);
+    const rawAt = Number(ac.at || 0) + Number(ac.audio_offset_sec || 0);
+    const safeAt = Math.max(0, rawAt);
     const durSec = Number(ac.duration || 3.0);
     const role = ac.role || "dialogue";
     const arid = registerAsset(ac.path || `media/audio_${idx + 1}.mp3`, ac.r2_url, Math.max(durSec, 4.0), 0, 1, "audio");
     connected.push(
-      `              <asset-clip name="${xmlEscape(ac.name || `Audio_${idx + 1}`)}" lane="-1" offset="${secToFcpTime(anchorStart + atSec, fps)}" ref="${arid}" start="0s" duration="${secToFcpTime(durSec, fps)}" audioRole="${xmlEscape(role)}"/>`
+      `              <asset-clip name="${xmlEscape(ac.name || `Audio_${idx + 1}`)}" lane="-1" offset="${secToFcpTime(anchorStart + safeAt, fps)}" ref="${arid}" start="0s" duration="${secToFcpTime(durSec, fps)}" audioRole="${xmlEscape(role)}"/>`
     );
   });
 
@@ -304,4 +347,42 @@ export function buildFcpxmlXml(cfg) {
 export function collectFcpxmlMediaManifest(cfg) {
   return compileFcpxmlInternal(cfg).manifest;
 }
+
+function bashSingleQuote(str) {
+  return `'${String(str || "").replace(/'/g, `'\\''`)}'`;
+}
+
+export function buildMediaSyncScript(cfg = {}, manifest = null) {
+  const items = (Array.isArray(manifest) ? manifest : collectFcpxmlMediaManifest(cfg)).filter(
+    (item) => item && item.r2_url && item.filename
+  );
+  const projectName = String(cfg?.project_name || "WangShu_Commercial_Edit").replace(/[\r\n]+/g, " ");
+  const lines = [
+    "#!/usr/bin/env bash",
+    "# WangShu Creative OS v4.0 — Final Cut Pro 离线母带同步脚本（绕开浏览器 200MB ZIP 内存限制）",
+    `# 工程: ${projectName}`,
+    "# 用法: 将本脚本与导出的 .fcpxml 置于同一目录，在 macOS 终端运行: bash sync_media.sh",
+    "set -euo pipefail",
+    "",
+    "mkdir -p media",
+    `echo "[WangShu] 正在同步 ${items.length} 个离线媒资至 ./media/ ..."`,
+  ];
+
+  items.forEach((item, idx) => {
+    const relPath = item.media_path || `media/${item.filename}`;
+    lines.push(
+      `echo "[${idx + 1}/${items.length}] 下载 ${item.filename} ..."`
+    );
+    lines.push(
+      `curl -fSL --retry 3 -o ${bashSingleQuote(relPath)} ${bashSingleQuote(item.r2_url)}`
+    );
+  });
+
+  lines.push(
+    'echo "[WangShu] 全部媒资同步完成！请在 Final Cut Pro 中直接导入同目录下的 .fcpxml 文件。"',
+    ""
+  );
+  return lines.join("\n");
+}
+
 

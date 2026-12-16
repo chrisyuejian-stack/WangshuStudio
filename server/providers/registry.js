@@ -20,6 +20,90 @@ function buildOptionalSeedObj(input) {
   return {};
 }
 
+const CAMERA_PRESET_PHRASES = {
+  static_micro: "locked-off cinema tripod shot with subtle micro-breathing motion",
+  静态微呼吸: "locked-off cinema tripod shot with subtle micro-breathing motion",
+  固定微动: "locked-off cinema tripod shot with subtle micro-breathing motion",
+  微呼吸: "locked-off cinema tripod shot with subtle micro-breathing motion",
+  slow_push: "slow smooth cinema dolly push-in toward subject",
+  缓慢推镜: "slow smooth cinema dolly push-in toward subject",
+  慢推: "slow smooth cinema dolly push-in toward subject",
+  推进: "slow smooth cinema dolly push-in toward subject",
+  gentle_pan: "gentle cinema horizontal pan across the frame",
+  柔和横摇: "gentle cinema horizontal pan across the frame",
+  慢摇: "gentle cinema horizontal pan across the frame",
+  横摇: "gentle cinema horizontal pan across the frame",
+  tracking: "smooth cinematic tracking shot following subject movement",
+  跟随运镜: "smooth cinematic tracking shot following subject movement",
+  跟拍: "smooth cinematic tracking shot following subject movement",
+  跟镜: "smooth cinematic tracking shot following subject movement",
+  orbit: "graceful slow arc orbit around the subject",
+  环绕运镜: "graceful slow arc orbit around the subject",
+  弧形环绕: "graceful slow arc orbit around the subject",
+  环绕: "graceful slow arc orbit around the subject",
+};
+
+export function compileCameraPrompt(cameraControl) {
+  if (!cameraControl) return "";
+  let ctrl = cameraControl;
+  if (typeof ctrl === "string") {
+    const trimmed = ctrl.trim();
+    if (!trimmed) return "";
+    try {
+      ctrl = JSON.parse(trimmed);
+    } catch {
+      const presetHit = CAMERA_PRESET_PHRASES[trimmed] || CAMERA_PRESET_PHRASES[trimmed.toLowerCase()];
+      return presetHit ? `Camera motion: ${presetHit}.` : "";
+    }
+  }
+  if (typeof ctrl !== "object" || Array.isArray(ctrl)) return "";
+
+  const phrases = [];
+  const rawPreset = String(ctrl.preset || "").trim();
+  if (rawPreset) {
+    const presetPhrase =
+      CAMERA_PRESET_PHRASES[rawPreset] || CAMERA_PRESET_PHRASES[rawPreset.toLowerCase()];
+    if (presetPhrase) {
+      phrases.push(presetPhrase);
+    } else if (/^[a-zA-Z0-9 _-]+$/.test(rawPreset)) {
+      phrases.push(`cinematic ${rawPreset.replace(/[_-]+/g, " ")} camera move`);
+    }
+  }
+
+  const addAxis = (val, posLabel, negLabel) => {
+    if (val === undefined || val === null || val === "" || val === 0 || val === "0") return;
+    const num = Number(val);
+    if (!Number.isFinite(num) || num === 0) return;
+    const mag = Math.abs(num);
+    const intensity = mag >= 6 ? "steady" : mag >= 3 ? "smooth" : "subtle";
+    phrases.push(`${intensity} ${num > 0 ? posLabel : negLabel}`);
+  };
+
+  addAxis(ctrl.pan, "pan right", "pan left");
+  addAxis(ctrl.tilt, "tilt up", "tilt down");
+  addAxis(ctrl.dolly, "dolly push-in", "dolly pull-back");
+  addAxis(ctrl.zoom, "optical zoom in", "optical zoom out");
+  addAxis(ctrl.orbit, "clockwise arc orbit", "counter-clockwise arc orbit");
+
+  if (phrases.length === 0) return "";
+  return `Camera motion: ${phrases.join(", ")}.`;
+}
+
+function applyCameraToPrompt(basePrompt, cameraControl, maxLen = 0) {
+  const cam = compileCameraPrompt(cameraControl);
+  let base = String(basePrompt || "").trim();
+  if (!cam) return maxLen > 0 ? base.slice(0, maxLen) : base;
+  if (!base) return maxLen > 0 ? cam.slice(0, maxLen) : cam;
+  if (base.toLowerCase().includes(cam.toLowerCase())) {
+    return maxLen > 0 ? base.slice(0, maxLen) : base;
+  }
+  if (maxLen > 0 && base.length + cam.length + 2 > maxLen) {
+    base = base.slice(0, Math.max(0, maxLen - cam.length - 2)).trim();
+  }
+  const combined = base ? `${base} ${cam}` : cam;
+  return maxLen > 0 ? combined.slice(0, maxLen) : combined;
+}
+
 export function extractFalOutput(provider, resData) {
   const data = resData?.payload && typeof resData.payload === "object" ? resData.payload : resData || {};
   const mediaOutput = provider?.mediaOutput || "";
@@ -321,7 +405,7 @@ export const PROVIDERS = [
       const payload = {
         model: "gen4.5",
         promptImage: promptImagePayload,
-        promptText: String(input.prompt || "").slice(0, 980),
+        promptText: applyCameraToPrompt(input.prompt || "", input.cameraControl, 980),
         duration: Number(input.duration) || 5,
         ratio: ratioToRunway(input.aspectRatio),
         ...buildOptionalSeedObj(input),
@@ -357,6 +441,8 @@ export const PROVIDERS = [
     supportedDurations: [5, 10],
     maxRefImages: 2,
     supportsEndFrame: true,
+    isDraftTier: true,
+    heroUpgradeTarget: "runway:gen4.5",
     pricing: { unit: "second", usd: 0.05 },
     async submit(env, input) {
       const promptImage = input.imageUrls?.[0] || input.imageUrl;
@@ -370,7 +456,7 @@ export const PROVIDERS = [
       const payload = {
         model: "gen4_turbo",
         promptImage: promptImagePayload,
-        promptText: String(input.prompt || "").slice(0, 980),
+        promptText: applyCameraToPrompt(input.prompt || "", input.cameraControl, 980),
         duration: Number(input.duration) || 5,
         ratio: ratioToRunway(input.aspectRatio),
         ...buildOptionalSeedObj(input),
@@ -410,9 +496,13 @@ export const PROVIDERS = [
     async submit(env, input) {
       const startImage = input.imageUrls?.[0] || input.imageUrl;
       if (!startImage) throw new Error("Kling 3.0 Pro 需要提供起始首帧母板 URL");
+      const prompt = applyCameraToPrompt(
+        input.prompt || "Subtle cinematic motion, steady luxury product interaction",
+        input.cameraControl
+      );
       const payload = {
         start_image_url: startImage,
-        prompt: input.prompt || "Subtle cinematic motion, steady luxury product interaction",
+        prompt,
         duration: String(Number(input.duration) || 5),
         generate_audio: Boolean(input.generateAudio),
         ...buildOptionalSeedObj(input),
@@ -420,7 +510,249 @@ export const PROVIDERS = [
       if (input.endImageUrl) {
         payload.end_image_url = input.endImageUrl;
       }
+      if (input.negativePrompt && String(input.negativePrompt).trim()) {
+        payload.negative_prompt = String(input.negativePrompt).trim();
+      }
+      if (input.cfgScale !== undefined && input.cfgScale !== null && input.cfgScale !== "") {
+        const cfgNum = Number(input.cfgScale);
+        if (Number.isFinite(cfgNum)) {
+          payload.cfg_scale = Math.min(Math.max(cfgNum, 0), 1);
+        }
+      }
       return submitFalQueue(env, "fal-ai/kling-video/v3/pro/image-to-video", payload, input.webhookUrl);
+    },
+    async poll(env, job) {
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
+    },
+  },
+  {
+    id: "fal:kling-o3-pro",
+    legacyAliases: [
+      "fal-ai/kling-video/o3/pro/image-to-video",
+      "fal-ai/kling-video/o3/pro/reference-to-video",
+    ],
+    name: "Kling O3 Pro（@Element 元素绑定 / 多镜连拍 / 首尾帧）",
+    vendor: "fal.ai",
+    capability: "video.i2v",
+    mediaOutput: "video",
+    secretKey: "FAL_KEY",
+    badge: "@Element 多镜旗舰",
+    description: "支持 @Element 角色与 SKU 身份锁定、多镜连拍 (multi_prompt) 与首尾帧过渡，最高 15 秒电影级连贯生成。",
+    supportedRatios: ["9:16", "16:9", "1:1"],
+    supportedDurations: [5, 10, 15],
+    maxRefImages: 4,
+    supportsEndFrame: true,
+    supportsElements: true,
+    supportsMultiPrompt: true,
+    pricing: { unit: "second", usd: 0.22 },
+    async submit(env, input) {
+      const startImage = input.imageUrls?.[0] || input.imageUrl || "";
+      const elements = Array.isArray(input.elements) ? input.elements.filter(Boolean) : [];
+      const multiPrompt = Array.isArray(input.multiPrompt) ? input.multiPrompt.filter(Boolean) : [];
+      const imageUrls = Array.isArray(input.imageUrls) ? input.imageUrls.filter(Boolean) : [];
+      const dur = [5, 10, 15].includes(Number(input.duration))
+        ? Number(input.duration)
+        : Math.min(Math.max(Math.round(Number(input.duration) || 5), 5), 15);
+      const promptText = applyCameraToPrompt(
+        input.prompt || "Subtle cinematic motion, steady luxury product interaction",
+        input.cameraControl
+      );
+
+      const useReferenceRoute = elements.length > 0 || multiPrompt.length > 0 || imageUrls.length > 1;
+      if (useReferenceRoute) {
+        const payload = {
+          duration: String(dur),
+          aspect_ratio: input.aspectRatio || "9:16",
+          generate_audio: Boolean(input.generateAudio),
+          ...buildOptionalSeedObj(input),
+        };
+        if (startImage) payload.start_image_url = startImage;
+        if (input.endImageUrl) payload.end_image_url = input.endImageUrl;
+        if (elements.length > 0) payload.elements = elements;
+        if (imageUrls.length > 0) payload.image_urls = imageUrls.slice(0, 4);
+        if (multiPrompt.length > 0) {
+          payload.multi_prompt = multiPrompt;
+          payload.shot_type = "customize";
+        } else {
+          payload.prompt = promptText;
+        }
+        return submitFalQueue(env, "fal-ai/kling-video/o3/pro/reference-to-video", payload, input.webhookUrl);
+      }
+
+      if (!startImage) throw new Error("Kling O3 Pro 需要提供起始首帧母板 URL");
+      const payload = {
+        image_url: startImage,
+        start_image_url: startImage,
+        prompt: promptText,
+        duration: String(dur),
+        generate_audio: Boolean(input.generateAudio),
+        ...buildOptionalSeedObj(input),
+      };
+      if (input.endImageUrl) {
+        payload.end_image_url = input.endImageUrl;
+      }
+      if (input.negativePrompt && String(input.negativePrompt).trim()) {
+        payload.negative_prompt = String(input.negativePrompt).trim();
+      }
+      if (input.cfgScale !== undefined && input.cfgScale !== null && input.cfgScale !== "") {
+        const cfgNum = Number(input.cfgScale);
+        if (Number.isFinite(cfgNum)) {
+          payload.cfg_scale = Math.min(Math.max(cfgNum, 0), 1);
+        }
+      }
+      return submitFalQueue(env, "fal-ai/kling-video/o3/pro/image-to-video", payload, input.webhookUrl);
+    },
+    async poll(env, job) {
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
+    },
+  },
+  {
+    id: "fal:kling-motion-control",
+    legacyAliases: ["fal-ai/kling-video/v3/pro/motion-control"],
+    name: "Kling v3 Motion Control（实拍动作迁移）",
+    vendor: "fal.ai",
+    capability: "video.performance",
+    mediaOutput: "video",
+    secretKey: "FAL_KEY",
+    badge: "实拍动作迁移",
+    description: "输入签约模特首帧母板 + 真人实拍动作视频，精准迁移手持涂抹、转身与肢体表演轨迹。",
+    supportedRatios: ["9:16", "16:9", "1:1"],
+    supportedDurations: [5, 10],
+    maxRefImages: 1,
+    supportsPerformanceVideo: true,
+    supportsSourceVideo: true,
+    pricing: { unit: "second", usd: 0.18 },
+    async submit(env, input) {
+      const startImage = input.imageUrls?.[0] || input.imageUrl;
+      const perfVideo = input.performanceVideoUrl || input.sourceVideoUrl;
+      if (!startImage) throw new Error("Kling Motion Control 需要提供首帧母板 URL");
+      if (!perfVideo) throw new Error("Kling Motion Control 需要提供实拍参考动作视频 URL");
+      const prompt = applyCameraToPrompt(
+        input.prompt || "Natural luxury beauty gesture matching reference video motion",
+        input.cameraControl
+      );
+      return submitFalQueue(
+        env,
+        "fal-ai/kling-video/v3/pro/motion-control",
+        {
+          image_url: startImage,
+          video_url: perfVideo,
+          prompt,
+          character_orientation: "video",
+          keep_original_sound: false,
+          ...buildOptionalSeedObj(input),
+        },
+        input.webhookUrl
+      );
+    },
+    async poll(env, job) {
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
+    },
+  },
+  {
+    id: "fal:seedance-2.5",
+    legacyAliases: [
+      "bytedance/seedance-2.5/image-to-video",
+      "bytedance/seedance-2.5/reference-to-video",
+    ],
+    name: "ByteDance Seedance 2.5（织物液体物理 + 原生音画同步旗舰）",
+    vendor: "fal.ai",
+    capability: "video.i2v",
+    mediaOutput: "video",
+    secretKey: "FAL_KEY",
+    badge: "物理/音画旗舰",
+    description: "丝绸垂坠、釉光流体与膏体物理高度逼真，支持最多 6 张参考图融合与原生环境音画同步。",
+    supportedRatios: ["9:16", "16:9", "1:1", "4:5"],
+    supportedDurations: [5, 10, 15],
+    maxRefImages: 6,
+    supportsEndFrame: true,
+    supportsElements: true,
+    pricing: { unit: "second", usd: 0.16 },
+    async submit(env, input) {
+      const startImage = input.imageUrls?.[0] || input.imageUrl || "";
+      const endImageUrl = String(input.endImageUrl || "").trim();
+      const elements = Array.isArray(input.elements) ? input.elements.filter(Boolean) : [];
+      const elementUrls = elements.flatMap((el) => {
+        if (typeof el === "string") return [el];
+        return [
+          el?.frontal_image_url,
+          el?.image_url,
+          el?.r2_url,
+          el?.url,
+          ...(Array.isArray(el?.reference_image_urls) ? el.reference_image_urls : []),
+        ].filter(Boolean);
+      });
+      const baseRefs = Array.isArray(input.imageUrls) ? input.imageUrls.filter(Boolean) : [];
+      const refUrls = [...new Set([...baseRefs, ...elementUrls].filter(Boolean))];
+      const primaryImage = startImage || refUrls[0] || "";
+      if (!primaryImage && !input.sourceVideoUrl) {
+        throw new Error("Seedance 2.5 需要提供起始首帧或参考图 URL");
+      }
+      const useRefRoute = baseRefs.length > 1 || elements.length > 0 || Boolean(input.sourceVideoUrl);
+      const endpoint = useRefRoute
+        ? "bytedance/seedance-2.5/reference-to-video"
+        : "bytedance/seedance-2.5/image-to-video";
+      const dur = [5, 10, 15].includes(Number(input.duration)) ? Number(input.duration) : Number(input.duration) || 5;
+      const prompt = applyCameraToPrompt(
+        input.prompt || "Luxury cosmetics editorial cinema shot with realistic silk, porcelain, and warm 3200K lighting",
+        input.cameraControl
+      );
+      const payload = {
+        prompt,
+        image_url: primaryImage,
+        ...(endImageUrl ? { end_image_url: endImageUrl } : {}),
+        ...(refUrls.length > 1 ? { reference_image_urls: refUrls.slice(0, 6) } : {}),
+        ...(input.sourceVideoUrl ? { video_url: input.sourceVideoUrl } : {}),
+        aspect_ratio: input.aspectRatio || "9:16",
+        duration: Number(dur),
+        resolution: input.resolution || "1080p",
+        generate_audio: input.generateAudio !== false,
+        ...buildOptionalSeedObj(input),
+      };
+      return submitFalQueue(env, endpoint, payload, input.webhookUrl);
+    },
+    async poll(env, job) {
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
+    },
+  },
+  {
+    id: "fal:seedance-2.5-fast",
+    legacyAliases: [],
+    name: "ByteDance Seedance 2.5 Fast（低价极速试拍档）",
+    vendor: "fal.ai",
+    capability: "video.i2v",
+    mediaOutput: "video",
+    secretKey: "FAL_KEY",
+    badge: "极速试拍",
+    description: "低成本极速验证运镜与织物物理节奏，试拍满意后可一键升级至 Seedance 2.5 旗舰出片。",
+    supportedRatios: ["9:16", "16:9", "1:1", "4:5"],
+    supportedDurations: [5, 10],
+    maxRefImages: 2,
+    supportsEndFrame: true,
+    isDraftTier: true,
+    heroUpgradeTarget: "fal:seedance-2.5",
+    pricing: { unit: "second", usd: 0.05 },
+    async submit(env, input) {
+      const startImage = input.imageUrls?.[0] || input.imageUrl;
+      if (!startImage) throw new Error("Seedance 2.5 Fast 需要提供起始首帧母板 URL");
+      const endImageUrl = String(input.endImageUrl || "").trim();
+      const dur = [5, 10].includes(Number(input.duration)) ? Number(input.duration) : 5;
+      const resolution = input.resolution === "720p" ? "720p" : "480p";
+      const prompt = applyCameraToPrompt(
+        input.prompt || "Luxury cosmetics editorial cinema shot preview",
+        input.cameraControl
+      );
+      const payload = {
+        prompt,
+        image_url: startImage,
+        ...(endImageUrl ? { end_image_url: endImageUrl } : {}),
+        aspect_ratio: input.aspectRatio || "9:16",
+        duration: Number(dur),
+        resolution,
+        generate_audio: false,
+        ...buildOptionalSeedObj(input),
+      };
+      return submitFalQueue(env, "bytedance/seedance-2.5/image-to-video", payload, input.webhookUrl);
     },
     async poll(env, job) {
       return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
@@ -445,12 +777,16 @@ export const PROVIDERS = [
       if (!startImage) throw new Error("Veo 3.1 需要提供首帧母板 URL");
       const durNum = [4, 6, 8].includes(Number(input.duration)) ? Number(input.duration) : 6;
       const ar = input.aspectRatio === "16:9" ? "16:9" : "9:16";
+      const prompt = applyCameraToPrompt(
+        input.prompt || "Smooth cinematic camera motion with warm tungsten reflections",
+        input.cameraControl
+      );
       return submitFalQueue(
         env,
         "fal-ai/veo3.1/fast/image-to-video",
         {
           image_url: startImage,
-          prompt: input.prompt || "Smooth cinematic camera motion with warm tungsten reflections",
+          prompt,
           aspect_ratio: ar,
           duration: `${durNum}s`,
           generate_audio: Boolean(input.generateAudio),
@@ -486,13 +822,17 @@ export const PROVIDERS = [
       }
       const durNum = [4, 6, 8].includes(Number(input.duration)) ? Number(input.duration) : 6;
       const ar = input.aspectRatio === "16:9" ? "16:9" : "9:16";
+      const prompt = applyCameraToPrompt(
+        input.prompt || "Smooth luxury cinema transition between start and end frames",
+        input.cameraControl
+      );
       return submitFalQueue(
         env,
         "fal-ai/veo3.1/fast/first-last-frame-to-video",
         {
           first_frame_url: firstFrame,
           last_frame_url: lastFrame,
-          prompt: input.prompt || "Smooth luxury cinema transition between start and end frames",
+          prompt,
           aspect_ratio: ar,
           duration: `${durNum}s`,
           generate_audio: Boolean(input.generateAudio),
@@ -524,12 +864,16 @@ export const PROVIDERS = [
       if (!input.sourceVideoUrl) {
         throw new Error("Flux 3 Extend Video 必须提供待续写的源视频 R2 URL");
       }
+      const prompt = applyCameraToPrompt(
+        input.prompt || "Continue the cinematic shot smoothly with consistent 3200K warm travertine lighting",
+        input.cameraControl
+      );
       return submitFalQueue(
         env,
         "blackforestlabs/flux-3/extend-video",
         {
           video_url: input.sourceVideoUrl,
-          prompt: input.prompt || "Continue the cinematic shot smoothly with consistent 3200K warm travertine lighting",
+          prompt,
           duration: Number(input.duration) || 5,
           ...buildOptionalSeedObj(input),
         },
@@ -549,22 +893,30 @@ export const PROVIDERS = [
     mediaOutput: "video",
     secretKey: "RUNWAYML_API_SECRET",
     badge: "真品实拍替换",
-    description: "用手机实拍手持真品 WS-LIP-001 抽拉动作视频，结合高定母板首帧一键替换为欧洲剧院电影级光影场景。",
+    description: "用手机实拍手持真品 WS-LIP-001 抽拉动作视频，结合最多 5 张高定关键帧母板一键替换为欧洲剧院电影级光影场景。",
     supportedRatios: ["原视频比例"],
     supportedDurations: [5],
-    maxRefImages: 1,
+    maxRefImages: 5,
     supportsSourceVideo: true,
     pricing: { unit: "second", usd: 0.15 },
     async submit(env, input) {
       if (!input.sourceVideoUrl) throw new Error("Aleph 2.0 模式必须提供原实拍视频 R2 URL");
       const keyframeUri = input.imageUrls?.[0] || input.imageUrl;
+      const frameImages = Array.isArray(input.frameImages)
+        ? input.frameImages.filter((f) => f && f.url)
+        : [];
       const payload = {
         model: "aleph2",
         videoUri: input.sourceVideoUrl,
-        promptText: String(input.prompt || "").slice(0, 980),
+        promptText: applyCameraToPrompt(input.prompt || "", input.cameraControl, 980),
         ...buildOptionalSeedObj(input),
       };
-      if (keyframeUri) {
+      if (frameImages.length > 0) {
+        payload.keyframes = frameImages.slice(0, 5).map((f) => ({
+          uri: f.url,
+          seconds: Math.max(0, Number(f.timestamp_sec || 0)),
+        }));
+      } else if (keyframeUri) {
         payload.keyframes = [{ uri: keyframeUri, seconds: 0 }];
       }
       const resp = await fetch("https://api.dev.runwayml.com/v1/video_to_video", {
@@ -582,6 +934,90 @@ export const PROVIDERS = [
     },
     async poll(env, job) {
       return pollRunwayTask(env, job);
+    },
+  },
+  {
+    id: "runway:act-two",
+    legacyAliases: ["act_two"],
+    name: "Runway Act-Two（实拍表演驱动微表情与手势）",
+    vendor: "Runway",
+    capability: "video.performance",
+    mediaOutput: "video",
+    secretKey: "RUNWAYML_API_SECRET",
+    badge: "微表情表演驱动",
+    description: "通过实拍表演视频驱动签约模特的微表情、眼神流转与上肢手势，适合高定近景情绪演绎。",
+    supportedRatios: ["9:16", "16:9", "1:1", "4:5"],
+    supportedDurations: [5, 10],
+    maxRefImages: 1,
+    supportsPerformanceVideo: true,
+    supportsSourceVideo: true,
+    pricing: { unit: "second", usd: 0.05 },
+    async submit(env, input) {
+      const charImage = input.imageUrls?.[0] || input.imageUrl;
+      const perfVideo = input.performanceVideoUrl || input.sourceVideoUrl;
+      if (!charImage) throw new Error("Runway Act-Two 需要提供角色首帧母板 URL");
+      if (!perfVideo) throw new Error("Runway Act-Two 需要提供实拍表演参考视频 URL");
+      const payload = {
+        model: "act_two",
+        character: { type: "image", uri: charImage },
+        reference: { type: "video", uri: perfVideo },
+        ratio: ratioToRunway(input.aspectRatio),
+        bodyControl: true,
+        expressionIntensity: Number(input.expressionIntensity || 3),
+        ...buildOptionalSeedObj(input),
+      };
+      const resp = await fetch("https://api.dev.runwayml.com/v1/character_performance", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.RUNWAYML_API_SECRET}`,
+          "X-Runway-Version": "2024-11-06",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) throw new Error(`Runway Act-Two 提交失败: ${await resp.text()}`);
+      const task = await resp.json();
+      return { mode: "async", externalId: task.id || "" };
+    },
+    async poll(env, job) {
+      return pollRunwayTask(env, job);
+    },
+  },
+  {
+    id: "fal:seedvr2-upscaler",
+    legacyAliases: ["fal-ai/seedvr/upscale/video"],
+    name: "SeedVR2 视频超分（时序稳定 2K / 4K 母带）",
+    vendor: "fal.ai",
+    capability: "video.upscale",
+    mediaOutput: "video",
+    secretKey: "FAL_KEY",
+    badge: "4K 视频超分",
+    description: "时序一致视频超分模型，将定稿视频无闪烁升频至 2K / 4K 商业交付母带并自动挂接 FCPXML 导出。",
+    supportedRatios: ["原视频比例"],
+    supportedDurations: [],
+    maxRefImages: 0,
+    supportsSourceVideo: true,
+    pricing: { unit: "request", usd: 0.40 },
+    async submit(env, input) {
+      if (!input.sourceVideoUrl) {
+        throw new Error("SeedVR2 视频超分需要提供待升频的源视频 R2 URL");
+      }
+      return submitFalQueue(
+        env,
+        "fal-ai/seedvr/upscale/video",
+        {
+          video_url: input.sourceVideoUrl,
+          upscale_mode: "target",
+          target_resolution: input.targetResolution || "2160p",
+          noise_scale: 0.1,
+          output_format: "mp4",
+          ...buildOptionalSeedObj(input),
+        },
+        input.webhookUrl
+      );
+    },
+    async poll(env, job) {
+      return pollFalQueue(env, job, (d) => extractFalOutput(this, d));
     },
   },
 
@@ -755,6 +1191,11 @@ export function getProvidersCatalog(env) {
     maxRefImages: p.maxRefImages ?? 1,
     supportsEndFrame: Boolean(p.supportsEndFrame),
     supportsSourceVideo: Boolean(p.supportsSourceVideo),
+    supportsElements: Boolean(p.supportsElements),
+    supportsMultiPrompt: Boolean(p.supportsMultiPrompt),
+    supportsPerformanceVideo: Boolean(p.supportsPerformanceVideo),
+    isDraftTier: Boolean(p.isDraftTier),
+    heroUpgradeTarget: p.heroUpgradeTarget || "",
     pricing: p.pricing || { unit: "request", usd: 0 },
   }));
 }

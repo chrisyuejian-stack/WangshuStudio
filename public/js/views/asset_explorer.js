@@ -2642,7 +2642,7 @@ function renderSidePeek(dam) {
                          (log) => `
                          <div class="dam-activity-row">
                            <div class="flex-row justify-between text-xxs">
-                             <span class="${log.actor === "ai-director" ? "ws-badge badge-ai-actor" : "ws-badge badge-human-override"}">${escHtml(log.actor || "system")}</span>
+                             <span class="${log.actor === "ai-director" || String(log.actor || "").startsWith("ai-") ? "ws-badge badge-ai-actor" : "ws-badge badge-human-override"}">${escHtml(log.actor || "system")}</span>
                              <span class="text-muted">${escHtml(formatTimeShort(log.created_at))}</span>
                            </div>
                            <div class="text-xs text-ivory" style="margin-top:3px;">${escHtml(log.summary || log.action_type || "")}</div>

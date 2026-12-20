@@ -766,7 +766,7 @@ function getProjectElementsState(activeProj) {
 function renderDirectorActivityFeedHtml(activeProj) {
   const allLogs = (state.activityLogs || []).filter((l) => !l.project_id || l.project_id === activeProj.id);
   const filtered = allLogs.filter((l) => {
-    const isAi = l.actor === "ai-director" || l.actor === "ai-pipeline";
+    const isAi = l.actor === "ai-director" || l.actor === "ai-pipeline" || String(l.actor || "").startsWith("ai-");
     if (state.activityFilter === "ai") return isAi;
     if (state.activityFilter === "human") return !isAi;
     return true;
@@ -817,13 +817,19 @@ function renderDirectorActivityFeedHtml(activeProj) {
             : filtered
                 .map((log) => {
                   const detail = parseLogDetail(log.detail_json);
-                  const isAi = log.actor === "ai-director" || log.actor === "ai-pipeline";
+                  const isAi =
+                    log.actor === "ai-director" ||
+                    log.actor === "ai-pipeline" ||
+                    String(log.actor || "").startsWith("ai-");
+                  const aiLabel = String(log.actor || "").startsWith("ai-mcp:")
+                    ? `🤖 AI (${log.actor.slice(7)})`
+                    : "🤖 AI 导演";
                   const isHumanOverride =
                     log.action_type === "human_override" ||
                     log.action_type === "ai_paused" ||
                     Number(detail.manual_override || 0) === 1;
                   const badgeHtml = isAi
-                    ? `<span class="ws-badge badge-ai-actor" style="font-size:10px;padding:1px 6px;">🤖 AI 导演</span>`
+                    ? `<span class="ws-badge badge-ai-actor" style="font-size:10px;padding:1px 6px;">${escHtml(aiLabel)}</span>`
                     : isHumanOverride
                     ? `<span class="ws-badge badge-human-override" style="font-size:10px;padding:1px 6px;">✋ 主理人接管</span>`
                     : `<span class="ws-badge ws-badge-gold" style="font-size:10px;padding:1px 6px;">👤 ${escHtml(log.actor || "主理人")}</span>`;

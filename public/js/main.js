@@ -38,6 +38,7 @@ import { renderImageStudio } from "./views/image_studio.js";
 import { renderVideoStudio } from "./views/video_studio.js";
 import { renderAssetExplorer } from "./views/asset_explorer.js";
 import { renderEnginesAndCi } from "./views/engines_ci.js";
+import { renderMcpHub } from "./views/mcp_hub.js";
 
 let latestFcpExportConfig = null;
 let suppressHashSync = false;
@@ -73,7 +74,7 @@ async function applyHashRoute(hashStr = window.location.hash) {
   const parts = clean.split("/").map((p) => {
     try { return decodeURIComponent(p); } catch { return p; }
   });
-  const validTabs = ["sku", "image", "video", "assets", "engines"];
+  const validTabs = ["sku", "image", "video", "assets", "engines", "hub"];
   const tab = validTabs.includes(parts[0]) ? parts[0] : "sku";
   let targetPid = "";
 
@@ -162,6 +163,11 @@ function renderTopBar() {
   setBadge("navVidCount", vidCount);
   setBadge("navAssetCount", state.counts.r2Objects || state.skuAssets.length);
   setBadge("navJobCount", activeJobs || state.jobs.length);
+  const kActive = state.counts?.knowledgeActive || (state.brandKnowledge || []).filter((k) => k.status === "active").length;
+  const kPending =
+    state.counts?.knowledgePending ||
+    (state.brandKnowledge || []).filter((k) => k.status === "proposed" || k.has_pending_proposal).length;
+  setBadge("navKnowledgeCount", kPending > 0 ? `${kActive} · ${kPending}待审` : kActive);
 
   const taskBtn = document.getElementById("openTaskCenterBtn");
   const taskBadge = document.getElementById("taskCenterBadge");
@@ -257,6 +263,7 @@ export function switchWorkspaceTab(tabName, { skipHash = false } = {}) {
     video: "viewVideoStudio",
     assets: "viewAssetExplorer",
     engines: "viewEnginesCi",
+    hub: "viewMcpHub",
   };
   Object.entries(views).forEach(([k, domId]) => {
     document.getElementById(domId)?.classList.toggle("hidden", k !== tabName);
@@ -279,6 +286,7 @@ export function renderAll() {
   else if (state.activeTab === "video") renderVideoStudio();
   else if (state.activeTab === "assets") renderAssetExplorer();
   else if (state.activeTab === "engines") renderEnginesAndCi();
+  else if (state.activeTab === "hub") renderMcpHub();
 
   if (state.drawerVariantId) populateDrawer(state.drawerVariantId);
   const taskModal = document.getElementById("taskCenterModal");

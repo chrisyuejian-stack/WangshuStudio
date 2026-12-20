@@ -21,7 +21,9 @@ const RATE_LOCK_MS = 15 * 60 * 1000;
 export const CORS_HEADERS = {
   "Access-Control-Allow-Origin": DEFAULT_ALLOWED_ORIGIN,
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Actor",
+  "Access-Control-Allow-Headers":
+    "Content-Type, Authorization, X-API-Key, X-Actor, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID, Accept",
+  "Access-Control-Expose-Headers": "Mcp-Session-Id, MCP-Protocol-Version",
   Vary: "Origin",
 };
 
@@ -42,13 +44,39 @@ function isAllowedOrigin(origin, env) {
   return false;
 }
 
+function hasApiKeyHeader(request) {
+  const auth = String(request?.headers?.get?.("Authorization") || "").trim();
+  const xKey = String(request?.headers?.get?.("X-API-Key") || "").trim();
+  return auth.startsWith("Bearer ws_live_") || xKey.startsWith("ws_live_");
+}
+
 export function getCorsHeaders(request, env) {
   const origin = request?.headers?.get?.("Origin") || "";
-  const allowOrigin = isAllowedOrigin(origin, env) ? origin : DEFAULT_ALLOWED_ORIGIN;
+  let allowOrigin = DEFAULT_ALLOWED_ORIGIN;
+  if (isAllowedOrigin(origin, env)) {
+    allowOrigin = origin;
+  } else if (origin && hasApiKeyHeader(request)) {
+    // 外部 AI 客户端（MCP Inspector / Dify Web / Custom Actions）通过显式 ws_live_ 密钥调用（无 Cookie 凭据泄露风险）
+    allowOrigin = origin;
+  }
   return {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Actor",
+    "Access-Control-Allow-Headers":
+      "Content-Type, Authorization, X-API-Key, X-Actor, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID, Accept",
+    "Access-Control-Expose-Headers": "Mcp-Session-Id, MCP-Protocol-Version",
+    Vary: "Origin",
+  };
+}
+
+export function getMcpCorsHeaders(request) {
+  const origin = String(request?.headers?.get?.("Origin") || "").trim();
+  return {
+    "Access-Control-Allow-Origin": origin || "*",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers":
+      "Content-Type, Authorization, X-API-Key, X-Actor, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID, Accept",
+    "Access-Control-Expose-Headers": "Mcp-Session-Id, MCP-Protocol-Version",
     Vary: "Origin",
   };
 }
@@ -325,21 +353,262 @@ export async function issueToken(env, username, role, actorType = "human") {
   return `${body}.${sig}`;
 }
 
+export const ALL_API_SCOPES = [
+  {
+    id: "brand:read",
+    label: "品牌与产品知识读取",
+    desc: "读取品牌宪章、红线、VI 字标印章、SKU 物理规格、签约模特与知识库",
+  },
+  {
+    id: "assets:read",
+    label: "数字资产库检索",
+    desc: "检索 R2 全域数字资产（图片/视频/实拍底片/音频）与 Notion 镜像库",
+  },
+  {
+    id: "projects:read",
+    label: "企划与审片读取",
+    desc: "读取平面/视频项目、分镜表、候选母板、视频 Take 与审片进度摘要",
+  },
+  {
+    id: "knowledge:write",
+    label: "品牌知识与预设共创",
+    desc: "沉淀实战经验、Prompt 配方与市场文案（核心红线/VI/物理规格变更自动转入待审批）",
+  },
+  {
+    id: "assets:write",
+    label: "资产整理与审片批注",
+    desc: "为 R2 资产打标签、标记生活比例/眼神标签、修改筛选状态与提交审片批注",
+  },
+  {
+    id: "projects:write",
+    label: "剧本与分镜编排",
+    desc: "新建/更新广告企划、发布三轨分镜包、调整镜头轨道模式与画布拓扑（受人工锁保护）",
+  },
+  {
+    id: "generation:run",
+    label: "付费 AI 生图/生视频执行",
+    desc: "调用 Flux / GPT Image 2.6 / Runway / Kling / Seedance 引擎生成物料（受每日美元限额风控）",
+  },
+  {
+    id: "admin:manage",
+    label: "主理人治理与密钥签发",
+    desc: "签发/吊销团队 API Key、审批核心品牌红线提案、回滚知识版本与新建 SKU 主档案",
+  },
+];
+
+const VALID_SCOPE_SET = new Set(ALL_API_SCOPES.map((s) => s.id));
+
+export const ROLE_PRESET_META = {
+  viewer: {
+    id: "viewer",
+    label: "只读检索员 (Viewer)",
+    defaultBudgetUsd: 0,
+    scopes: ["brand:read", "assets:read", "projects:read"],
+    desc: "适合文案/运营/外部协作 AI：可查全套品牌规范、SKU 规格、R2 物料与项目进度，不可改动数据或产生费用。",
+  },
+  contributor: {
+    id: "contributor",
+    label: "知识与物料共创 (Contributor)",
+    defaultBudgetUsd: 0,
+    scopes: ["brand:read", "assets:read", "projects:read", "knowledge:write", "assets:write"],
+    desc: "适合设计师/策划/本地化运营 AI：可沉淀品牌实战经验、提议新标准、整理资产标签与写审片批注，零生成花销。",
+  },
+  producer: {
+    id: "producer",
+    label: "AI 制作编导 (Producer)",
+    defaultBudgetUsd: 10,
+    scopes: [
+      "brand:read",
+      "assets:read",
+      "projects:read",
+      "knowledge:write",
+      "assets:write",
+      "projects:write",
+      "generation:run",
+    ],
+    desc: "适合核心编导/视觉设计师 AI：可发布分镜、调用生图/换物/生视频引擎，受单日美元额度与人工接管锁双重保护。",
+  },
+  admin: {
+    id: "admin",
+    label: "主理人全权 (Admin)",
+    defaultBudgetUsd: 50,
+    scopes: ALL_API_SCOPES.map((s) => s.id),
+    desc: "主理人专属权限：可审批定版核心品牌红线、维护 SKU 主档案并管理团队密钥。",
+  },
+};
+
+export function normalizeScopesList(rawScopes, fallbackPreset = "viewer") {
+  let arr = [];
+  if (Array.isArray(rawScopes)) {
+    arr = rawScopes;
+  } else if (typeof rawScopes === "string" && rawScopes.trim()) {
+    try {
+      const parsed = JSON.parse(rawScopes);
+      if (Array.isArray(parsed)) arr = parsed;
+    } catch {}
+  }
+  const filtered = Array.from(
+    new Set(arr.map((x) => String(x || "").trim()).filter((x) => VALID_SCOPE_SET.has(x)))
+  );
+  if (filtered.length > 0) return filtered;
+  const preset = ROLE_PRESET_META[fallbackPreset] || ROLE_PRESET_META.viewer;
+  return [...preset.scopes];
+}
+
+export async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(String(text || ""));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const arr = new Uint8Array(digest);
+  let hex = "";
+  for (let i = 0; i < arr.length; i++) {
+    hex += arr[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+export async function generateTeamApiKey() {
+  const rand = crypto.getRandomValues(new Uint8Array(24));
+  let hex = "";
+  for (let i = 0; i < rand.length; i++) {
+    hex += rand[i].toString(16).padStart(2, "0");
+  }
+  const rawKey = `ws_live_${hex}`;
+  const keyPrefix = `${rawKey.slice(0, 12)}...${rawKey.slice(-4)}`;
+  const keyHash = await sha256Hex(rawKey);
+  return { rawKey, keyPrefix, keyHash };
+}
+
+export function isStudioAdmin(user, env = null) {
+  if (!user) return false;
+  if (Array.isArray(user.scopes) && user.scopes.includes("admin:manage")) return true;
+  if (user.rolePreset === "admin") return true;
+  if (user.actorType === "ai") return false;
+
+  const uname = String(user.username || "").trim().toLowerCase();
+  const urole = String(user.role || "").trim();
+  const adminPattern = /(主理人|管理员|创始人|总监|admin|owner|founder)/i;
+  if (uname === "chris" || uname === "admin" || uname === "owner" || adminPattern.test(urole)) {
+    return true;
+  }
+
+  // 安全兜底：若 STUDIO_USERS_JSON 中没有任何账号命中上述主理人特征，则将首个非 AI 人类账号视为主理人，防止被锁在门外
+  if (env) {
+    const users = getUsersMap(env);
+    if (users && typeof users === "object") {
+      const entries = Object.entries(users).filter(([k, v]) => {
+        const isAi = (typeof v === "object" && v?.actor === "ai") || k === "ai-director";
+        return !isAi;
+      });
+      const anyExplicitAdmin = entries.some(([k, v]) => {
+        const kl = k.toLowerCase();
+        const rl = typeof v === "object" ? String(v?.role || "") : "";
+        return kl === "chris" || kl === "admin" || kl === "owner" || adminPattern.test(rl);
+      });
+      if (!anyExplicitAdmin && entries.length > 0 && entries[0][0].toLowerCase() === uname) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function hasScope(user, requiredScope, env = null) {
+  if (!user) return false;
+  if (!requiredScope) return true;
+  if (user.authMethod === "session") {
+    if (requiredScope === "admin:manage") return isStudioAdmin(user, env);
+    return true;
+  }
+  if (Array.isArray(user.scopes)) {
+    if (user.scopes.includes("admin:manage")) return true;
+    return user.scopes.includes(requiredScope);
+  }
+  return false;
+}
+
+export function canAccessSku(user, skuId) {
+  if (!user) return false;
+  const target = String(skuId || "").trim();
+  if (!target || target === "GLOBAL" || target === "GLOBAL_VI" || target === "ALL") return true;
+  if (!Array.isArray(user.allowedSkuIds) || user.allowedSkuIds.length === 0) return true;
+  return user.allowedSkuIds.includes(target);
+}
+
+export function extractBearerOrApiKey(request) {
+  const hdr = String(request?.headers?.get?.("Authorization") || "").trim();
+  if (hdr.toLowerCase().startsWith("bearer ")) {
+    const tok = hdr.slice(7).trim();
+    if (tok) return tok;
+  }
+  const xKey = String(request?.headers?.get?.("X-API-Key") || "").trim();
+  if (xKey) return xKey;
+  return "";
+}
+
 export async function verifyAuth(request, env) {
-  const hdr = request?.headers?.get?.("Authorization") || "";
-  const token = hdr.startsWith("Bearer ") ? hdr.slice(7).trim() : "";
+  const token = extractBearerOrApiKey(request);
   if (!token) return null;
 
+  // 1. v4.6 团队成员专属 API Key (ws_live_...) — 基于 SHA-256 查表 + Scope + 过期/吊销校验
+  if (token.startsWith("ws_live_")) {
+    if (!env?.DB || token.length < 24) return null;
+    try {
+      const keyHash = await sha256Hex(token);
+      const row = await env.DB.prepare("SELECT * FROM api_keys WHERE key_hash = ? LIMIT 1")
+        .bind(keyHash)
+        .first();
+      if (!row || row.status !== "active") return null;
+      if (row.expires_at && String(row.expires_at).trim()) {
+        const expMs = Date.parse(String(row.expires_at).trim());
+        if (Number.isFinite(expMs) && expMs <= Date.now()) return null;
+      }
+      const rolePreset = ROLE_PRESET_META[row.role_preset] ? row.role_preset : "viewer";
+      const scopes = normalizeScopesList(row.scopes_json, rolePreset);
+      let allowedSkuIds = [];
+      try {
+        const parsedSkus = JSON.parse(row.allowed_sku_ids_json || "[]");
+        if (Array.isArray(parsedSkus)) {
+          allowedSkuIds = parsedSkus.map((s) => String(s || "").trim()).filter(Boolean);
+        }
+      } catch {}
+      const isAdminKey = rolePreset === "admin" || scopes.includes("admin:manage");
+      return {
+        username: row.member_name || "team-member",
+        displayName: row.name || row.member_name || "Team AI",
+        role: ROLE_PRESET_META[rolePreset]?.label || rolePreset,
+        rolePreset,
+        actorType: isAdminKey ? "human" : "ai",
+        isMcpAgent: true,
+        authMethod: "api_key",
+        apiKeyId: row.id,
+        keyPrefix: row.key_prefix || "",
+        scopes,
+        allowedSkuIds,
+        dailyBudgetUsd: Number(row.daily_budget_usd ?? 0),
+        jti: row.id,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // 2. 独立静态 AI_DIRECTOR_TOKEN 兼容
   const aiDirectorToken = String(env?.AI_DIRECTOR_TOKEN || "").trim();
   if (aiDirectorToken && timingSafeEqualStr(token, aiDirectorToken)) {
     return {
       username: "ai-director",
       role: "AI 导演",
+      rolePreset: "producer",
       actorType: "ai",
+      authMethod: "static_ai_token",
+      scopes: [...ROLE_PRESET_META.producer.scopes],
+      allowedSkuIds: [],
+      dailyBudgetUsd: -1,
       jti: "ai-static",
     };
   }
 
+  // 3. 工作台网页端用户名+密码登录签发的 HMAC-SHA256 会话令牌
   const secret = String(env?.AUTH_HMAC_SECRET || "").trim();
   if (!secret || secret === FORBIDDEN_DEFAULT_SECRET) return null;
 
@@ -356,12 +625,22 @@ export async function verifyAuth(request, env) {
     const data = JSON.parse(b64urlDecodeText(body));
     if (!data || !data.u || !data.exp || Date.now() > data.exp) return null;
     const actorType = data.at === "ai" || data.u === "ai-director" ? "ai" : "human";
-    return {
+    const baseUser = {
       username: data.u,
       role: data.r || "成员",
       actorType,
+      authMethod: "session",
       jti: data.jti || "",
+      allowedSkuIds: [],
+      dailyBudgetUsd: -1,
     };
+    const adminFlag = isStudioAdmin(baseUser, env);
+    baseUser.isAdmin = adminFlag;
+    baseUser.rolePreset = adminFlag ? "admin" : actorType === "ai" ? "producer" : "producer";
+    baseUser.scopes = adminFlag
+      ? [...ROLE_PRESET_META.admin.scopes]
+      : [...ROLE_PRESET_META.producer.scopes];
+    return baseUser;
   } catch {
     return null;
   }
@@ -377,7 +656,7 @@ export function hasEnvKey(env, keyName) {
 export function getCloudStatus(env) {
   const authCheck = checkAuthConfig(env);
   return {
-    version: "3.2.0",
+    version: "4.6.0",
     authConfigured: authCheck.ok,
     weakSecret: Boolean(authCheck.weakSecret),
     hasD1: Boolean(env?.DB),
@@ -388,6 +667,7 @@ export function getCloudStatus(env) {
     hasElevenLabsKey: hasEnvKey(env, "ELEVENLABS_API_KEY"),
     hasOpenAiKey: hasEnvKey(env, "OPENAI_API_KEY"),
     hasGeminiKey: hasEnvKey(env, "GEMINI_API_KEY"),
+    mcpEnabled: true,
     r2PublicDomain: env?.R2_PUBLIC_DOMAIN || "https://pub-cb8085d07cfe416b8c57376aa354818b.r2.dev",
   };
 }

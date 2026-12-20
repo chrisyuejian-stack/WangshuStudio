@@ -35,9 +35,12 @@ export const state = {
   ciReports: [],
   providers: [],
   presets: [],
+  brandKnowledge: [],
+  knowledgeCategories: [],
+  mcpHub: null,
   costSummary: { project_cost_usd: 0, today_team_cost_usd: 0, total_cost_usd: 0 },
   cloudStatus: null,
-  counts: { notionAssets: 0, r2Objects: 0 },
+  counts: { notionAssets: 0, r2Objects: 0, knowledgeActive: 0, knowledgePending: 0 },
 
   // 视频节点画布状态（按项目缓存）
   graphState: null,
@@ -294,6 +297,7 @@ export function loadLocalDemoStore() {
   state.jobs = base.jobs || [];
   state.models = base.models || INITIAL_SEED.models;
   state.presets = base.presets || INITIAL_SEED.presets;
+  state.brandKnowledge = base.brandKnowledge || INITIAL_SEED.brandKnowledge || [];
   state.costSummary = base.costSummary || INITIAL_SEED.costSummary;
   state.activityLogs = Array.isArray(base.activityLogs) && base.activityLogs.length > 0 ? base.activityLogs : INITIAL_SEED.activityLogs || [];
   state.providers = INITIAL_SEED.providers;
@@ -312,6 +316,7 @@ export function saveLocalDemoStore() {
     jobs: state.jobs,
     models: state.models,
     presets: state.presets,
+    brandKnowledge: state.brandKnowledge,
     costSummary: state.costSummary,
     activityLogs: state.activityLogs,
   }));
@@ -356,6 +361,7 @@ export async function refreshWorkspace(targetProjectId = "") {
       project_id: state.activeProjectId || "",
     });
     const data = await apiCall(`/bootstrap?${qs.toString()}`);
+    if (data.user) state.user = data.user;
     state.skus = data.skus || [];
     state.skuAssets = data.skuAssets || [];
     state.sceneAssets = data.sceneAssets || [];
@@ -369,10 +375,12 @@ export async function refreshWorkspace(targetProjectId = "") {
     state.ciReports = data.ciReports || [];
     state.providers = data.providers || [];
     state.presets = data.presets || INITIAL_SEED.presets;
+    state.brandKnowledge = data.brandKnowledge || [];
+    state.knowledgeCategories = data.knowledgeCategories || [];
     state.costSummary = data.costSummary || { project_cost_usd: 0, today_team_cost_usd: 0, total_cost_usd: 0 };
     state.activityLogs = data.activityLogs || [];
     state.cloudStatus = data.cloudStatus || null;
-    state.counts = data.counts || { notionAssets: 0, r2Objects: 0 };
+    state.counts = data.counts || { notionAssets: 0, r2Objects: 0, knowledgeActive: 0, knowledgePending: 0 };
 
     if (prevPid !== state.activeProjectId) {
       state.graphState = null;

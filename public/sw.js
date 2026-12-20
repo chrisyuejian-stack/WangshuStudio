@@ -1,4 +1,4 @@
-const CACHE_NAME = "wangshu-studio-pwa-v4.5.2";
+const CACHE_NAME = "wangshu-studio-pwa-v4.6.0";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
@@ -17,6 +17,7 @@ const SHELL_ASSETS = [
   "/js/views/video_node_graph.js",
   "/js/views/asset_explorer.js",
   "/js/views/engines_ci.js",
+  "/js/views/mcp_hub.js",
 ];
 
 self.addEventListener("install", (e) => {

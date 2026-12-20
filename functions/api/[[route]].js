@@ -14,6 +14,7 @@
 import {
   CORS_HEADERS,
   getCorsHeaders,
+  getMcpCorsHeaders,
   jsonResp,
   issueToken,
   verifyAuth,
@@ -26,6 +27,9 @@ import {
   checkLoginRateLimit,
   recordLoginFailure,
   clearLoginFailures,
+  isStudioAdmin,
+  ALL_API_SCOPES,
+  ROLE_PRESET_META,
 } from "../../server/auth.js";
 import {
   evaluateBrandCi,
@@ -78,6 +82,29 @@ import {
   extractFalOutput,
   formatFalErrorMessage,
 } from "../../server/providers/registry.js";
+import {
+  KNOWLEDGE_CATEGORIES,
+  listBrandKnowledge,
+  getBrandKnowledgeById,
+  getBrandKnowledgeRevisions,
+  upsertBrandKnowledge,
+  reviewBrandKnowledgeProposal,
+  rollbackBrandKnowledge,
+  archiveBrandKnowledge,
+  compileBrandBibleBundle,
+  evaluateDynamicBrandCi,
+  recordApiAccessLog,
+  listTeamApiKeys,
+  createTeamApiKey,
+  updateTeamApiKey,
+  revokeTeamApiKey,
+} from "../../server/brand_knowledge.js";
+import {
+  handleMcpHttpRequest,
+  enforceApiKeyRouteGuard,
+  buildMcpCallerInfo,
+  buildOpenApiSpec,
+} from "../../server/mcp_hub.js";
 
 function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -378,6 +405,9 @@ function isAiActorRequest(request, user, body = null) {
 }
 
 function resolveActor(request, user, body = null) {
+  if (user?.authMethod === "api_key" && user?.username) {
+    return user.actorType === "ai" ? `ai-mcp:${user.username}` : user.username;
+  }
   if (isAiActorRequest(request, user, body)) return "ai-director";
   return user?.username || "chris";
 }
@@ -610,7 +640,10 @@ async function finalizeCompletedJob(env, job, { remoteUrl = "", ext = "", conten
         : [];
 
     let shouldAutoLock = false;
-    const isAiJob = current.created_by_actor === "ai" || current.created_by === "ai-director";
+    const isAiJob =
+      current.created_by_actor === "ai" ||
+      current.created_by === "ai-director" ||
+      String(current.created_by || "").startsWith("ai-");
     if (params.auto_lock && qcStatus !== "black_frame" && current.shot_id) {
       let blockedByHuman = false;
       if (isAiJob) {
@@ -999,16 +1032,87 @@ async function pollSingleJob(env, job, requestUrl = null) {
 }
 
 export async function onRequest(context) {
+  let authedUserRef = null;
+  const reqStartedIso = new Date(Date.now() - 2000).toISOString();
+  const resp = await handleCoreApiRequest(context, (u) => {
+    authedUserRef = u;
+  });
+
+  // v4.6：若调用方使用团队 API Key (ws_live_...)，自动回填新建任务的 api_key_id 并记录直接 REST 审计日志
+  if (authedUserRef?.authMethod === "api_key" && authedUserRef.apiKeyId && context.env?.DB) {
+    try {
+      const route = "/" + (context.params?.route ? context.params.route.join("/") : "");
+      const method = String(context.request?.method || "GET").toUpperCase();
+      let estCost = 0;
+
+      if (method === "POST" && resp.status >= 200 && resp.status < 300) {
+        const ct = String(resp.headers.get("Content-Type") || "");
+        if (ct.includes("application/json")) {
+          const clonedData = await resp.clone().json().catch(() => null);
+          if (clonedData && typeof clonedData === "object") {
+            estCost = Number(
+              clonedData.estimated_cost_usd || clonedData.total_estimated_cost_usd || 0
+            );
+            const jobIds = new Set();
+            if (typeof clonedData.job_id === "string" && clonedData.job_id) jobIds.add(clonedData.job_id);
+            if (Array.isArray(clonedData.job_ids)) {
+              for (const id of clonedData.job_ids) if (typeof id === "string" && id) jobIds.add(id);
+            }
+            if (Array.isArray(clonedData.jobs)) {
+              for (const j of clonedData.jobs) {
+                const jid = typeof j === "string" ? j : j?.id;
+                if (typeof jid === "string" && jid) jobIds.add(jid);
+              }
+            }
+            if (jobIds.size > 0) {
+              const idList = Array.from(jobIds);
+              const placeholders = idList.map(() => "?").join(",");
+              await context.env.DB.prepare(
+                `UPDATE jobs SET api_key_id = ? WHERE id IN (${placeholders})`
+              )
+                .bind(authedUserRef.apiKeyId, ...idList)
+                .run()
+                .catch(() => {});
+            } else {
+              const actorTag = resolveActor(context.request, authedUserRef, null);
+              await context.env.DB.prepare(
+                "UPDATE jobs SET api_key_id = ? WHERE COALESCE(api_key_id, '') = '' AND created_by = ? AND created_at >= ?"
+              )
+                .bind(authedUserRef.apiKeyId, actorTag, reqStartedIso)
+                .run()
+                .catch(() => {});
+            }
+          }
+        }
+      }
+
+      if (!context._isInternalMcpSubcall && route !== "/mcp") {
+        await recordApiAccessLog(context.env, {
+          user: authedUserRef,
+          channel: "rest",
+          actionName: `${method} /api${route}`,
+          estimatedCostUsd: estCost,
+          statusCode: resp.status,
+          summary: resp.ok ? "REST 调用成功" : `HTTP ${resp.status}`,
+        });
+      }
+    } catch {}
+  }
+
+  return resp;
+}
+
+async function handleCoreApiRequest(context, onUserVerified = null) {
   const { request, env, params } = context;
-  const corsHeaders = getCorsHeaders(request, env);
+  const route = "/" + (params.route ? params.route.join("/") : "");
+  const url = new URL(request.url);
+  const isMcpOrSpec = route === "/mcp" || route === "/openapi.json";
+  const corsHeaders = isMcpOrSpec ? getMcpCorsHeaders(request) : getCorsHeaders(request, env);
   const jResp = (data, status = 200) => jsonResp(data, status, corsHeaders);
 
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders });
   }
-
-  const route = "/" + (params.route ? params.route.join("/") : "");
-  const url = new URL(request.url);
 
   // 0. 公开轻量探针
   if (route === "/health" && request.method === "GET") {
@@ -1016,10 +1120,23 @@ export async function onRequest(context) {
     return jResp({
       ok: true,
       mode: "cloudflare-pages-functions",
-      version: "3.2.0",
+      version: "4.6.0",
+      mcpEndpoint: `${url.origin}/api/mcp`,
+      openApiSpec: `${url.origin}/api/openapi.json`,
       hasD1: Boolean(env.DB),
       hasR2: Boolean(env.ASSETS_BUCKET),
       authConfigured: authCfg.ok,
+    });
+  }
+
+  // 0A. OpenAPI 3.1.0 契约描述文档（仅包含接口 Schema，零敏感数据，供 ChatGPT Actions / Dify / Coze 导入）
+  if (route === "/openapi.json" && request.method === "GET") {
+    return new Response(JSON.stringify(buildOpenApiSpec(url.origin), null, 2), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        ...getMcpCorsHeaders(request),
+      },
     });
   }
 
@@ -1401,6 +1518,41 @@ export async function onRequest(context) {
     return jResp({ ok: false, error: authCfg.error }, 503);
   }
 
+  // 0D. v4.6 全云端 Streamable HTTP MCP Server（支持 Cursor / Claude / Windsurf / Antigravity / Dify 等任意 AI 凭 ws_live_... 密钥直连）
+  if (route === "/mcp") {
+    const internalApiCall = async (subPath, method = "GET", bodyObj = null) => {
+      const cleanPath = subPath.startsWith("/") ? subPath : `/${subPath}`;
+      const subUrl = new URL(`/api${cleanPath}`, url.origin);
+      const segs = subUrl.pathname
+        .replace(/^\/api\/?/, "")
+        .split("/")
+        .filter(Boolean);
+      const hdrs = new Headers(request.headers);
+      hdrs.set("Content-Type", "application/json");
+      const upperMethod = String(method || "GET").toUpperCase();
+      const subReq = new Request(subUrl.toString(), {
+        method: upperMethod,
+        headers: hdrs,
+        body:
+          bodyObj !== null && bodyObj !== undefined && upperMethod !== "GET" && upperMethod !== "HEAD"
+            ? JSON.stringify(bodyObj)
+            : undefined,
+      });
+      const subResp = await onRequest({
+        ...context,
+        request: subReq,
+        params: { route: segs },
+        _isInternalMcpSubcall: true,
+      });
+      const data = await subResp.json().catch(() => ({}));
+      if (!subResp.ok || data?.ok === false) {
+        throw new Error(data?.error || `内部执行 ${upperMethod} ${cleanPath} 失败 (${subResp.status})`);
+      }
+      return data;
+    };
+    return handleMcpHttpRequest(context, { internalApiCall });
+  }
+
   // 1. 登录接口（基础用户名 + 密码，带限速 + PBKDF2 / 常数时间比对，严禁 Cloudflare Access）
   if (route === "/auth/login" && request.method === "POST") {
     const { username, password } = await request.json().catch(() => ({}));
@@ -1740,11 +1892,25 @@ export async function onRequest(context) {
     });
   }
 
-  // 统一鉴权拦截
+  // 统一鉴权拦截（支持网页端 HMAC Token、AI_DIRECTOR_TOKEN 与团队成员 ws_live_... API Key）
   const user = await verifyAuth(request, env);
   if (!user) {
-    return jResp({ ok: false, error: "登录已过期或未授权，请重新登录" }, 401);
+    return jResp({ ok: false, error: "登录已过期或未提供有效的望舒 API Key，请重新登录或检查 Authorization 请求头" }, 401);
   }
+  if (typeof onUserVerified === "function") {
+    onUserVerified(user);
+  }
+
+  // v4.6：对使用 ws_live_... API Key 直接访问 REST 接口的请求强制执行 Scope + SKU 范围 + 单日美元预算校验
+  const apiKeyGuardResp = await enforceApiKeyRouteGuard({
+    request,
+    route,
+    user,
+    env,
+    url,
+    corsHeaders,
+  });
+  if (apiKeyGuardResp) return apiKeyGuardResp;
 
   if (route === "/auth/me" && request.method === "GET") {
     return jResp({ ok: true, user, cloudStatus: getCloudStatus(env), providers: getProvidersCatalog(env) });
@@ -1869,9 +2035,16 @@ export async function onRequest(context) {
       };
     });
 
+    const brandKnowledge = await listBrandKnowledge(env, { includeArchived: false, limit: 150, user }).catch(
+      () => []
+    );
+    const knowledgePendingCount = brandKnowledge.filter(
+      (k) => k.status === "proposed" || k.has_pending_proposal
+    ).length;
+
     return jResp({
       ok: true,
-      user,
+      user: { ...user, isAdmin: isStudioAdmin(user, env) },
       cloudStatus: getCloudStatus(env),
       providers: getProvidersCatalog(env),
       skus,
@@ -1887,11 +2060,20 @@ export async function onRequest(context) {
       models: normalizedModels,
       ciReports,
       presets,
+      brandKnowledge,
+      knowledgeCategories: KNOWLEDGE_CATEGORIES,
+      rolePresets: ROLE_PRESET_META,
+      scopesCatalog: ALL_API_SCOPES,
       costSummary,
       activityLogs,
       latestActivitySeq: Number(maxSeqRow?.ms || 0),
       serverTime: new Date().toISOString(),
-      counts: { notionAssets: notionAssetCount, r2Objects: r2Count },
+      counts: {
+        notionAssets: notionAssetCount,
+        r2Objects: r2Count,
+        knowledgeActive: brandKnowledge.filter((k) => k.status === "active").length,
+        knowledgePending: knowledgePendingCount,
+      },
     });
   }
 
@@ -5112,13 +5294,20 @@ export async function onRequest(context) {
     const nowShort = now.replace("T", " ").slice(0, 16);
 
     if (body.mode === "text" || typeof body.text === "string") {
-      const issues = evaluateBrandCi(body.title || "在线草稿", body.text || "");
+      const dynCi = await evaluateDynamicBrandCi(env, {
+        title: body.title || "在线草稿",
+        text: body.text || "",
+        skuId: body.sku_id || "GLOBAL",
+        checkLength: true,
+      });
+      const issues = dynCi.issues;
       return jResp({
         ok: true,
         mode: "text",
         passed: issues.length === 0,
         issues,
-        summary: issues.length === 0 ? `✅ CI PASS (${nowShort}) · 符合望舒品牌视觉红线` : `❌ CI FAIL (${nowShort}): ${issues.join("；")}`,
+        all_forbidden_words: dynCi.all_forbidden_words,
+        summary: issues.length === 0 ? `✅ CI PASS (${nowShort}) · 符合望舒品牌视觉红线与活体知识库标准` : `❌ CI FAIL (${nowShort}): ${issues.join("；")}`,
       });
     }
 
@@ -5140,7 +5329,8 @@ export async function onRequest(context) {
         if (v?.type === "title") title = (v.title || []).map((x) => x.plain_text || "").join("");
       }
       const { text: pageText } = await extractNotionPageTextAndImages(env, p.id, true);
-      const issues = evaluateBrandCi(title, pageText);
+      const dynCi = await evaluateDynamicBrandCi(env, { title, text: pageText, checkLength: true });
+      const issues = dynCi.issues;
       const passed = issues.length === 0;
       const msg = passed ? `✅ CI PASS (${nowShort})` : `❌ CI FAIL (${nowShort}): ${issues.join("；")}`;
 
@@ -8140,6 +8330,153 @@ export async function onRequest(context) {
       has_4k_upscaled: has4kUpscaled,
       sync_script_sh: syncScriptSh,
     });
+  }
+
+  // ==================== v4.6 活体品牌数字知识库 & 团队 AI (MCP / API Key) 管理接口 ====================
+
+  if (route === "/mcp/info" && request.method === "GET") {
+    const info = await buildMcpCallerInfo(env, user, url.origin);
+    return jResp(info);
+  }
+
+  if (route === "/brand/bible" && request.method === "GET") {
+    const skuId = (url.searchParams.get("sku_id") || "").trim();
+    const bundle = await compileBrandBibleBundle(env, { skuId, user });
+    return jResp({ ok: true, ...bundle });
+  }
+
+  if (route === "/knowledge" && request.method === "GET") {
+    const items = await listBrandKnowledge(env, {
+      category: url.searchParams.get("category") || "",
+      skuId: url.searchParams.get("sku_id") || "",
+      status: url.searchParams.get("status") || "",
+      governanceTier: url.searchParams.get("governance_tier") || "",
+      q: url.searchParams.get("q") || "",
+      pendingOnly: url.searchParams.get("pending_only") === "1",
+      includeArchived: url.searchParams.get("include_archived") === "1",
+      limit: Number(url.searchParams.get("limit") || 120),
+      user,
+    });
+    return jResp({
+      ok: true,
+      categories: KNOWLEDGE_CATEGORIES,
+      is_admin: isStudioAdmin(user, env),
+      count: items.length,
+      items,
+    });
+  }
+
+  const knowledgeRevMatch = route.match(/^\/knowledge\/([^/]+)\/revisions$/);
+  if (knowledgeRevMatch && request.method === "GET") {
+    const kid = decodeURIComponent(knowledgeRevMatch[1]);
+    const item = await getBrandKnowledgeById(env, kid);
+    if (!item) return jResp({ ok: false, error: `未找到知识条目：${kid}` }, 404);
+    const revisions = await getBrandKnowledgeRevisions(env, kid);
+    return jResp({ ok: true, item, revisions });
+  }
+
+  if (route === "/knowledge/upsert" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    try {
+      const res = await upsertBrandKnowledge(env, user, body);
+      return jResp({ ok: true, ...res });
+    } catch (err) {
+      return jResp({ ok: false, error: err.message || "保存品牌知识失败" }, 400);
+    }
+  }
+
+  if (route === "/knowledge/review" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    try {
+      const item = await reviewBrandKnowledgeProposal(env, user, {
+        id: body.id || body.knowledge_id,
+        decision: body.decision || body.action,
+        review_note: body.review_note || body.note || "",
+      });
+      return jResp({ ok: true, item });
+    } catch (err) {
+      const status = /主理人/.test(err.message || "") ? 403 : 400;
+      return jResp({ ok: false, error: err.message || "审批操作失败" }, status);
+    }
+  }
+
+  if (route === "/knowledge/rollback" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    try {
+      const item = await rollbackBrandKnowledge(env, user, {
+        id: body.id || body.knowledge_id,
+        target_version: body.target_version,
+        change_note: body.change_note || body.note || "",
+      });
+      return jResp({ ok: true, item });
+    } catch (err) {
+      const status = /主理人/.test(err.message || "") ? 403 : 400;
+      return jResp({ ok: false, error: err.message || "版本回滚失败" }, status);
+    }
+  }
+
+  if (route === "/knowledge" && request.method === "DELETE") {
+    const body = await request.json().catch(() => ({}));
+    const id = url.searchParams.get("id") || body.id || "";
+    try {
+      const out = await archiveBrandKnowledge(env, user, { id, reason: body.reason || "" });
+      return jResp(out);
+    } catch (err) {
+      const status = /主理人/.test(err.message || "") ? 403 : 400;
+      return jResp({ ok: false, error: err.message || "归档知识条目失败" }, status);
+    }
+  }
+
+  if (route === "/keys" && request.method === "GET") {
+    const admin = isStudioAdmin(user, env);
+    if (!admin) {
+      return jResp({
+        ok: true,
+        is_admin: false,
+        keys: [],
+        recent_logs: [],
+        role_presets: ROLE_PRESET_META,
+        scopes_catalog: ALL_API_SCOPES,
+      });
+    }
+    const data = await listTeamApiKeys(env, { includeLogs: true });
+    return jResp({ ok: true, is_admin: true, ...data });
+  }
+
+  if (route === "/keys" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    try {
+      const created = await createTeamApiKey(env, user, body);
+      return jResp({ ok: true, key: created });
+    } catch (err) {
+      const status = /主理人/.test(err.message || "") ? 403 : 400;
+      return jResp({ ok: false, error: err.message || "签发团队 API Key 失败" }, status);
+    }
+  }
+
+  const keyRevokeMatch = route.match(/^\/keys\/([^/]+)\/revoke$/);
+  if (keyRevokeMatch && request.method === "POST") {
+    const kid = decodeURIComponent(keyRevokeMatch[1]);
+    try {
+      const res = await revokeTeamApiKey(env, user, kid);
+      return jResp(res);
+    } catch (err) {
+      const status = /主理人/.test(err.message || "") ? 403 : 400;
+      return jResp({ ok: false, error: err.message || "吊销密钥失败" }, status);
+    }
+  }
+
+  const keyPatchMatch = route.match(/^\/keys\/([^/]+)$/);
+  if (keyPatchMatch && request.method === "PATCH") {
+    const kid = decodeURIComponent(keyPatchMatch[1]);
+    const body = await request.json().catch(() => ({}));
+    try {
+      const updated = await updateTeamApiKey(env, user, kid, body);
+      return jResp({ ok: true, key: updated });
+    } catch (err) {
+      const status = /主理人/.test(err.message || "") ? 403 : 400;
+      return jResp({ ok: false, error: err.message || "更新密钥配置失败" }, status);
+    }
   }
 
   return jResp({ ok: false, error: `未知 API 路由: ${route}` }, 404);

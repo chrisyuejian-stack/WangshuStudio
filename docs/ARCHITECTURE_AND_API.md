@@ -113,3 +113,25 @@
 | `elevenlabs:tts` | `audio.tts` | `ELEVENLABS_API_KEY` | \$0.05/次 | 俄语高定旁白 MP3 直存 R2 入 FCP 音轨 |
 | `elevenlabs:sfx` | `audio.sfx` | `ELEVENLABS_API_KEY` | \$0.05/次 | 开盖磁吸 / 环境 Foley 拟音直入 FCP 音轨 |
 | `wangshu:director` | `assist.prompt` | 内置常驻 | \$0 | SKU 物理锚点合规分镜与摄影 Prompt 编排器 |
+
+---
+
+## 5. v4.6 团队全员 AI 接入网关（Streamable HTTP MCP + OpenAPI 3.1）与活体品牌知识库
+
+### 5.1 协议端点与鉴权
+- **Streamable HTTP MCP 端点**：`POST /api/mcp`（兼容根路径别名 `POST /mcp`），支持 JSON-RPC 2.0 单条/批处理与 MCP `2024-11-05` / `2025-03-26` / `2025-06-18` / `2025-11-25` / `2026-07-28` 协议握手；`GET / DELETE` 按无状态规范返回 `405 Method Not Allowed`。
+- **OpenAPI 3.1 规范文档**：`GET /api/openapi.json`（供 ChatGPT Custom GPT Actions、Dify、Coze 直接 URL 导入）。
+- **认证头**：`Authorization: Bearer ws_live_<48位随机十六进制>` 或 `X-API-Key: ws_live_<48位随机十六进制>`。服务端 `api_keys` 表仅保存 WebCrypto `SHA-256` 摘要，不落库明文。
+
+### 5.2 四级角色预设与 8 大细粒度 Scopes
+| 角色预设 | 默认日预算 | 默认包含 Scopes | 适用成员与能力边界 |
+| --- | --- | --- | --- |
+| `viewer` | `\$0.00` | `brand:read`, `assets:read`, `projects:read` | 只读查品牌宪章、SKU 规格、模特眼神母版、R2 物料与项目审片进度 |
+| `contributor` | `\$0.00` | `viewer` + `knowledge:write`, `assets:write` | 可沉淀实战经验/配方、提议新核心标准、整理 R2 标签与写审片批注 |
+| `producer` | `\$10.00` | `contributor` + `projects:write`, `generation:run` | 可发布三轨分镜包、调用生图/C 轨真品换物/多引擎视频（受日限额与主理人锁保护） |
+| `admin` | `\$50.00` | 全部 8 项（含 `admin:manage`） | 主理人专属：签发/吊销团队密钥、审批核心品牌标准转正、版本回滚、维护 SKU 主档案 |
+
+### 5.3 活体品牌知识库双层防污染治理（`brand_knowledge` & `brand_knowledge_revisions`）
+- **核心受控层 (`governance_tier = 'core'`)**：`brand_redline`、`vi_standard`、`sku_physical_spec`、`model_policy`。非主理人 AI 提交新建或修订时自动进入待审状态（对已生效条目的修改暂存于 `pending_proposal_json`，绝不污染线上现行标准）；主理人通过 `POST /api/knowledge/review`（或 MCP `review_knowledge_proposal`）批准后立即转正并动态接入全站 CI（如 `extra_forbidden_words`）与品牌宪章。
+- **实战共创层 (`governance_tier = 'operational'`)**：`product_selling_point`、`prompt_recipe`、`pitfall_lesson`、`market_copy_ru`、`shoot_sop`。具备 `knowledge:write` 的成员 AI 调用 `contribute_brand_knowledge` 后即时全员共享生效，每一次变更均写入 `brand_knowledge_revisions` 支持 `POST /api/knowledge/rollback` 一键回滚。
+

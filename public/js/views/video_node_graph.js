@@ -2364,8 +2364,12 @@ function renderNodeCardHtml(node, gs, projShots, projVars, projJobs, activeProj 
   if (node.node_type === "master_image" || node.node_type === "video_clip") {
     if (live.manualOverride) {
       semanticBadgeHtml += `<span class="ws-badge badge-human-override" style="font-size:9.5px;padding:1px 6px;">✋ 主理人锁定</span>`;
-    } else if (live.createdBy === "ai-director" || live.createdBy === "ai-pipeline") {
-      semanticBadgeHtml += `<span class="ws-badge badge-ai-actor" style="font-size:9.5px;padding:1px 6px;">🤖 AI 导演</span>`;
+    } else if (
+      live.createdBy === "ai-director" ||
+      live.createdBy === "ai-pipeline" ||
+      String(live.createdBy || "").startsWith("ai-")
+    ) {
+      semanticBadgeHtml += `<span class="ws-badge badge-ai-actor" style="font-size:9.5px;padding:1px 6px;">🤖 AI 协同</span>`;
     }
   }
 
